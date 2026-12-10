@@ -6,13 +6,65 @@ use crate::{
   session::InputMode,
   storage::{
     blobs::{self, is_blob_id},
-    management::ManagementStore,
+    management::{ManagementStore, blobs::BlobKind},
   },
 };
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::HashSet, path::Path, sync::Arc};
+
+const MAX_JS_SAFE_INT: u64 = 9_007_199_254_740_991;
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReferenceRegion {
+  pub x: f64,
+  pub y: f64,
+  pub width: f64,
+  pub height: f64,
+  #[serde(rename = "sourceWidth")]
+  pub source_width: f64,
+  #[serde(rename = "sourceHeight")]
+  pub source_height: f64,
+  pub unit: String,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct InputReference {
+  pub id: String,
+  pub session: String,
+  pub source: String,
+  pub label: String,
+  pub text: String,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub seq: Option<u64>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub block: Option<u64>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub start: Option<u64>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub end: Option<u64>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub blob: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none", rename = "fileName")]
+  pub file_name: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none", rename = "lineStart")]
+  pub line_start: Option<u64>,
+  #[serde(default, skip_serializing_if = "Option::is_none", rename = "lineEnd")]
+  pub line_end: Option<u64>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub version: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none", rename = "imageId")]
+  pub image_id: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub page: Option<u64>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub time: Option<f64>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub region: Option<ReferenceRegion>,
+}
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -38,6 +90,8 @@ pub struct Input {
   pub text: String,
   #[serde(default)]
   pub attachments: Vec<Attachment>,
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub references: Vec<InputReference>,
   #[serde(default)]
   pub metadata: Value,
 }
@@ -46,33 +100,108 @@ pub struct Input {
 enum Part {
   Text { text: String },
   Attachment { index: usize },
+  Reference { index: usize },
+}
+fn validate_references(owner: &str, references: &[InputReference]) -> Result<(), ApplicationError> {
+  if references.len() > 8 {
+    return Err(ApplicationError::invalid("at most 8 references are allowed per message"));
+  }
+  let mut ids = HashSet::new();
+  for r in references {
+    if !is_blob_id(&r.id) || !ids.insert(r.id.as_str()) {
+      return Err(ApplicationError::invalid("invalid or duplicate reference id"));
+    }
+    if r.session != owner {
+      return Err(ApplicationError::invalid("reference session does not match target session"));
+    }
+    if r.source.is_empty()
+      || r.source.len() > 128
+      || !r.source.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    {
+      return Err(ApplicationError::invalid("invalid reference source"));
+    }
+    if r.label.len() > 2048 || r.text.encode_utf16().count() > 16000 {
+      return Err(ApplicationError::invalid("reference label or text exceeds limit"));
+    }
+    if r.blob.as_deref().is_some_and(|id| !is_blob_id(id)) {
+      return Err(ApplicationError::invalid("invalid reference blob id"));
+    }
+    if r.image_id.as_deref().is_some_and(|id| !is_blob_id(id)) {
+      return Err(ApplicationError::invalid("invalid reference image id"));
+    }
+    if r.seq.is_some_and(|v| v > MAX_JS_SAFE_INT) || r.block.is_some_and(|v| v > MAX_JS_SAFE_INT) {
+      return Err(ApplicationError::invalid("invalid reference message coordinate"));
+    }
+    match (r.start, r.end) {
+      (Some(a), Some(b)) if a <= b && b <= MAX_JS_SAFE_INT => {}
+      (None, None) => {}
+      _ => return Err(ApplicationError::invalid("invalid reference source range")),
+    }
+    match (r.line_start, r.line_end) {
+      (Some(a), Some(b)) if a > 0 && a <= b && b <= MAX_JS_SAFE_INT => {}
+      (None, None) => {}
+      _ => return Err(ApplicationError::invalid("invalid reference line range")),
+    }
+    if r.time.is_some_and(|t| !t.is_finite() || t < 0.0) {
+      return Err(ApplicationError::invalid("invalid reference timestamp"));
+    }
+    if let Some(region) = &r.region {
+      let coords =
+        [region.x, region.y, region.width, region.height, region.source_width, region.source_height];
+      if !matches!(region.unit.as_str(), "px" | "pt")
+        || coords.iter().any(|v| !v.is_finite() || *v < 0.0)
+      {
+        return Err(ApplicationError::invalid("invalid reference region"));
+      }
+    }
+  }
+  Ok(())
 }
 fn ordered_parts(input: &Input) -> Result<Vec<Part>, ApplicationError> {
+  #[derive(Clone, Copy)]
+  enum TokenKind {
+    Attachment(usize),
+    Reference(usize),
+  }
   let mut tokens = HashSet::new();
-  let mut occurrences = Vec::new();
+  let mut occurrences: Vec<(usize, usize, TokenKind)> = Vec::new();
   for (index, attachment) in input.attachments.iter().enumerate() {
     if let Some(token) = &attachment.placeholder {
       let prefix = format!("<{}-", attachment.kind);
       let digest = token.strip_prefix(&prefix).and_then(|s| s.strip_suffix('>'));
       if !matches!(attachment.kind.as_str(), "image" | "file")
         || !digest.is_some_and(|s| is_blob_id(s) && s == attachment.id)
-        || !tokens.insert(token)
+        || !tokens.insert(token.clone())
       {
         return Err(ApplicationError::invalid("invalid or duplicate attachment placeholder"));
       }
       for (offset, _) in input.text.match_indices(token) {
-        occurrences.push((offset, token.len(), index));
+        occurrences.push((offset, token.len(), TokenKind::Attachment(index)));
       }
+    }
+  }
+  let mut placed_references = HashSet::new();
+  for (index, reference) in input.references.iter().enumerate() {
+    let token = format!("<reply-{}>", reference.id);
+    if !tokens.insert(token.clone()) {
+      return Err(ApplicationError::invalid("duplicate reference placeholder"));
+    }
+    for (offset, _) in input.text.match_indices(&token) {
+      occurrences.push((offset, token.len(), TokenKind::Reference(index)));
+      placed_references.insert(index);
     }
   }
   occurrences.sort_unstable_by_key(|item| item.0);
   let mut parts = Vec::new();
   let mut offset = 0;
-  for (start, length, index) in occurrences {
+  for (start, length, kind) in occurrences {
     if start > offset {
       parts.push(Part::Text { text: input.text[offset..start].into() });
     }
-    parts.push(Part::Attachment { index });
+    match kind {
+      TokenKind::Attachment(index) => parts.push(Part::Attachment { index }),
+      TokenKind::Reference(index) => parts.push(Part::Reference { index }),
+    }
     offset = start + length;
   }
   if offset < input.text.len() {
@@ -84,7 +213,128 @@ fn ordered_parts(input: &Input) -> Result<Vec<Part>, ApplicationError> {
       parts.push(Part::Attachment { index });
     }
   }
+  // Direct API callers may supply references without inline `<reply-...>` tokens.
+  for index in 0..input.references.len() {
+    if !placed_references.contains(&index) {
+      parts.push(Part::Reference { index });
+    }
+  }
   Ok(parts)
+}
+
+async fn render_reference(
+  management: &Arc<ManagementStore>,
+  owner: &str,
+  blob_dir: &Path,
+  reference: &InputReference,
+  uses: usize,
+  expanded_bytes: &mut usize,
+) -> Result<Vec<ContentBlock>, ApplicationError> {
+  let file_spec = if let Some(blob_id) = &reference.blob {
+    let db = management.clone();
+    let owner_id = owner.to_owned();
+    let id = blob_id.clone();
+    let directory = blob_dir.to_path_buf();
+    super::error::blocking(move || {
+      let Some(record) = db.get_blob(&owner_id, &id)? else {
+        return Ok(Some(format!("file={id}")));
+      };
+      let aliases = super::env_aliases::Aliases::open(&directory)?;
+      let alias = aliases.blob(&id)?;
+      let spec = match record.kind {
+        BlobKind::Website => match record.url {
+          Some(url) => format!("file={alias}; url={}", json!(url)),
+          None => format!("file={alias}"),
+        },
+        BlobKind::Link => match record.source_path {
+          Some(path) => format!("file={alias}; path={}", json!(path)),
+          None => format!("file={alias}"),
+        },
+        BlobKind::File => format!("file={alias}"),
+      };
+      Ok(Some(spec))
+    })
+    .await?
+  } else {
+    None
+  };
+
+  if let Some(region) = &reference.region {
+    let target = file_spec.unwrap_or_else(|| "browser viewport".to_owned());
+    let page = reference.page.map(|p| format!("; page={p}")).unwrap_or_default();
+    let time = reference.time.map(|t| format!("; time={t}s")).unwrap_or_default();
+    let region_json = serde_json::to_string(region).map_err(ApplicationError::internal)?;
+    let mut blocks = vec![ContentBlock::Text {
+      text: format!(
+        "[Reference: {}; {target}{page}{time}; coordinates(top-left, {})={region_json}; the following image is the selected region.]\n",
+        reference.label, region.unit
+      ),
+    }];
+    if let Some(image_id) = &reference.image_id {
+      let blob = blobs::read_description(management, owner, blob_dir, image_id).await?;
+      *expanded_bytes =
+        expanded_bytes.saturating_add(blob.byte_count.saturating_mul(uses.max(1)));
+      if *expanded_bytes > 128 * 1024 * 1024 {
+        return Err(ApplicationError::invalid("expanded input images exceed 128 MiB"));
+      }
+      if !blob.mime_type.starts_with("image/") {
+        return Err(ApplicationError::invalid("reference image is not a supported image"));
+      }
+      let prepared = crate::utils::model_image::prepare_file(std::path::Path::new(&blob.path))
+        .await
+        .map_err(ApplicationError::invalid)?;
+      let directory = blob_dir.to_path_buf();
+      let db = management.clone();
+      let owner_id = owner.to_owned();
+      let image_block = crate::utils::blocking::io(move || {
+        blobs::save_image_bytes(&db, &owner_id, &directory, &prepared.bytes)?;
+        Ok::<_, crate::storage::repository_error::RepositoryError>(ContentBlock::ImageRef {
+          mime_type: prepared.mime.into(),
+          blob_id: blobs::blob_id(&prepared.bytes),
+          byte_count: prepared.bytes.len(),
+          dimensions: Some(prepared.output_dimensions),
+        })
+      })
+      .await
+      .map_err(ApplicationError::internal)??;
+      blocks.push(image_block);
+    }
+    return Ok(blocks);
+  }
+
+  let header = if reference.source == "webpage" {
+    let name = reference.file_name.as_deref().unwrap_or(&reference.label);
+    match file_spec {
+      Some(spec) => format!("[Webpage reference: {}; {spec}]", json!(name)),
+      None => format!("[Webpage reference: {}]", json!(name)),
+    }
+  } else if let Some(spec) = file_spec {
+    let name = reference.file_name.as_deref().unwrap_or(&reference.label);
+    let lines = match (reference.line_start, reference.line_end) {
+      (Some(s), Some(e)) => format!("; lines={s}:{e}"),
+      _ => String::new(),
+    };
+    let range = match (reference.start, reference.end) {
+      (Some(s), Some(e)) => format!("; source range {s}:{e}"),
+      _ => String::new(),
+    };
+    format!("[Reference: {}; {spec}{lines}{range}]", json!(name))
+  } else {
+    let seq = reference.seq.map(|n| n.to_string()).unwrap_or_default();
+    let block = reference.block.map(|n| n.to_string()).unwrap_or_default();
+    let range = match (reference.start, reference.end) {
+      (Some(s), Some(e)) => format!(", source range {s}:{e}"),
+      _ => String::new(),
+    };
+    format!("[Reply to message {seq}, text block {block}{range}]")
+  };
+  let quoted = reference
+    .text
+    .split('\n')
+    .map(|line| format!("> {line}"))
+    .collect::<Vec<_>>()
+    .join("\n");
+  Ok(vec![ContentBlock::Text { text: format!("{header}\n{quoted}\n") }])
 }
 
 /// The message an input makes, its attachments read from the session's blobs.
@@ -102,6 +352,7 @@ pub async fn message(
       "input exceeds limits: text 2 MiB, metadata 64 KiB, attachments 32",
     ));
   }
+  validate_references(owner, &input.references)?;
   let parts = ordered_parts(&input)?;
   let mut expanded_bytes = 0usize;
   let mut attachments = Vec::new();
@@ -182,17 +433,34 @@ pub async fn message(
     };
     attachments.push(block);
   }
-  let content: Vec<_> = parts
-    .iter()
-    .map(|part| match part {
-      Part::Text { text } => ContentBlock::Text { text: text.clone() },
-      Part::Attachment { index } => attachments[*index].clone(),
-    })
-    .collect();
+  let mut rendered_references = Vec::with_capacity(input.references.len());
+  for (index, reference) in input.references.iter().enumerate() {
+    let uses = parts
+      .iter()
+      .filter(|part| matches!(part, Part::Reference { index: i } if *i == index))
+      .count();
+    rendered_references.push(
+      render_reference(management, owner, blob_dir, reference, uses, &mut expanded_bytes).await?,
+    );
+  }
+  let mut content = Vec::new();
+  for part in &parts {
+    match part {
+      Part::Text { text } => content.push(ContentBlock::Text { text: text.clone() }),
+      Part::Attachment { index } => content.push(attachments[*index].clone()),
+      Part::Reference { index } => content.extend(rendered_references[*index].iter().cloned()),
+    }
+  }
   if content.is_empty() {
     return Err(ApplicationError::invalid("message is empty"));
   }
   let mut metadata = json!({"custom":input.metadata,"attachments":input.attachments,"input_text":input.text,"input_parts":parts});
+  if !input.references.is_empty() {
+    let sources: serde_json::Map<String, Value> =
+      input.references.iter().map(|r| (r.source.clone(), json!(true))).collect();
+    metadata["references"] = json!(input.references);
+    metadata["reference_sources"] = Value::Object(sources);
+  }
   if let Some(id) = input.request_id {
     metadata["input_request_id"] = json!(id);
   }
@@ -269,6 +537,7 @@ impl InitialInput {
         mode: InputMode::Steer,
         text: self.text,
         attachments,
+        references: Vec::new(),
         metadata: Value::Null,
       },
     )

@@ -66,10 +66,14 @@ impl SessionReader {
           if let Some(reply) = visible_reply {
             let metadata: serde_json::Value =
               serde_json::from_str(&hit.metadata).map_err(StorageError::from)?;
+            let references = metadata
+              .get("references")
+              .filter(|value| value.is_array())
+              .unwrap_or(&metadata["custom"]["reply_references"]);
             links.push(serde_json::json!({
               "input": hit.input,
               "reply": reply,
-              "references": metadata["custom"]["reply_references"],
+              "references": references,
             }));
           }
         }

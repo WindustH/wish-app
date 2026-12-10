@@ -62,8 +62,8 @@ impl Transaction<'_> {
         SELECT list, sequence, metadata FROM wish_history_index
         WHERE list=(SELECT id FROM wish_list_keys WHERE name=?1)
           AND sequence < ?2 AND sequence < ?3 AND message_type='user'
-          AND json_type(metadata, ?4) IS NOT NULL
-        ORDER BY sequence DESC LIMIT ?5
+          AND (json_type(metadata, ?4) IS NOT NULL OR json_type(metadata, ?5) IS NOT NULL)
+        ORDER BY sequence DESC LIMIT ?6
       ), finishes AS MATERIALIZED (
         SELECT inputs.*, (SELECT sequence FROM wish_history_index f
           WHERE f.list=inputs.list AND f.sequence>inputs.sequence AND f.sequence<?2
@@ -80,6 +80,7 @@ impl Transaction<'_> {
         list.0,
         to_integer(end)?,
         to_integer(before)?,
+        format!("$.reference_sources.{source}"),
         format!("$.custom.reply_sources.{source}"),
         limit as i64,
       ],

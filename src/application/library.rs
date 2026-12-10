@@ -4,9 +4,10 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 
 pub(crate) fn attachments(metadata: &Value) -> BTreeMap<String, Entry> {
-  let crops: HashSet<&str> = metadata["custom"]["reply_references"]
+  let crops: HashSet<&str> = metadata["references"]
     .as_array()
     .into_iter()
+    .chain(metadata["custom"]["reply_references"].as_array())
     .flatten()
     .filter(|reference| reference["region"].is_object())
     .filter_map(|reference| reference["imageId"].as_str())

@@ -73,17 +73,19 @@ fn user(metadata: &Value, content: &[ContentBlock]) -> Vec<Option<String>> {
     }
     parts
   } else if let Some(parts) = metadata["input_parts"].as_array() {
+    let references = metadata["references"].as_array();
     parts
       .iter()
-      .filter_map(|part| {
-        if part["type"] == "text" {
-          part["text"].as_str().map(|s| Some(s.to_owned()))
-        } else {
-          part["index"]
-            .as_u64()
-            .and_then(|index| attachments.and_then(|a| a.get(index as usize)))
-            .map(|_| None)
-        }
+      .filter_map(|part| match part["type"].as_str() {
+        Some("text") => part["text"].as_str().map(|s| Some(s.to_owned())),
+        Some("reference") => part["index"]
+          .as_u64()
+          .and_then(|index| references.and_then(|r| r.get(index as usize)))
+          .map(|_| None),
+        _ => part["index"]
+          .as_u64()
+          .and_then(|index| attachments.and_then(|a| a.get(index as usize)))
+          .map(|_| None),
       })
       .collect()
   } else {
