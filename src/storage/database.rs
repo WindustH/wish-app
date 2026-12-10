@@ -14,7 +14,7 @@ pub struct StorageOptions {
 }
 impl Default for StorageOptions {
   fn default() -> Self {
-    Self { cache_capacity_bytes: 32 * 1024 * 1024 }
+    Self { cache_capacity_bytes: 8 * 1024 * 1024 }
   }
 }
 struct Database {
@@ -260,6 +260,10 @@ impl Storage {
       db.pragma_update(None, "busy_timeout", timeout)?;
       Ok(checkpoint? == 0)
     })?
+  }
+  /// Drop all entries from the in-memory LRU cache without touching SQLite.
+  pub fn clear_cache(&self) -> Result<(), StorageError> {
+    self.dispatch(|database| database.cache.clear())
   }
   /// A read-only handle on the list `id`; opening it reads nothing.
   pub fn open_list<T: StoredValue>(&self, id: &ListId) -> ReadList<T> {

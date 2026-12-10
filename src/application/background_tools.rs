@@ -7,7 +7,7 @@ use super::{
 use crate::{
   executor::{ExecutionControl, tool::ToolInput},
   protocol::{ContentBlock, Message},
-  session::{SessionEvent, SessionSender, ToolCall, ToolOutcome},
+  session::{SessionSender, ToolCall, ToolOutcome},
 };
 use serde_json::{Value, json};
 use std::{
@@ -266,33 +266,30 @@ pub async fn recover(slot: &SessionSlot) -> Result<(), ApplicationError> {
   let reader = slot.reader.clone();
   let sender = &slot.sender;
   let (unfinished, shells) = blocking(move || {
-    let mut pending = HashMap::<String, ToolCall>::new();
-    let mut shells = HashMap::<String, Value>::new();
-    for page in reader.get_events().pages(0) {
-      for event in page?.items {
-        if let SessionEvent::Application(value) = event.as_ref() {
-          let Some(id) = value["id"].as_str() else { continue };
-          match value["type"].as_str() {
-            Some("background_execution_started") => {
-              shells.insert(id.to_owned(), value["command"].clone());
-            }
-            Some("background_execution_finished") => {
-              shells.remove(id);
-            }
-            Some("background_tool_started") => {
-              let call = serde_json::from_value(value["call"].clone())
-                .map_err(ApplicationError::internal)?;
-              pending.insert(id.to_owned(), call);
-            }
-            Some("background_tool_finished") => {
-              pending.remove(id);
-            }
-            _ => {}
+    reader.fold_application_events(
+      (HashMap::<String, ToolCall>::new(), HashMap::<String, Value>::new()),
+      |(pending, shells), value| {
+        let Some(id) = value["id"].as_str() else { return Ok(()) };
+        match value["type"].as_str() {
+          Some("background_execution_started") => {
+            shells.insert(id.to_owned(), value["command"].clone());
           }
+          Some("background_execution_finished") => {
+            shells.remove(id);
+          }
+          Some("background_tool_started") => {
+            let call =
+              serde_json::from_value(value["call"].clone()).map_err(ApplicationError::internal)?;
+            pending.insert(id.to_owned(), call);
+          }
+          Some("background_tool_finished") => {
+            pending.remove(id);
+          }
+          _ => {}
         }
-      }
-    }
-    Ok((pending, shells))
+        Ok(())
+      },
+    )
   })
   .await?;
   for (id, command) in shells {

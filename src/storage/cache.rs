@@ -51,6 +51,10 @@ impl Cache {
       self.used -= value.weight;
     }
   }
+  pub fn clear(&mut self) {
+    self.values.clear();
+    self.used = 0;
+  }
   pub fn invalidate_namespace(&mut self, namespace: &str, prefix: &str) {
     self.invalidate_matching(|key| {
       let name = match key {

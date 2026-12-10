@@ -151,6 +151,36 @@ impl SessionReader {
   pub fn get_event(&self, id: EventId) -> Result<Option<Arc<SessionEvent>>, SessionError> {
     Ok(self.get_events().get(id.0)?)
   }
+  /// Fold over every `SessionEvent::Application` payload in history order using the history index,
+  /// without populating the storage LRU cache.
+  pub fn fold_application_events<S, E>(
+    &self,
+    mut state: S,
+    mut fold: impl FnMut(&mut S, serde_json::Value) -> Result<(), E> + Send + 'static,
+  ) -> Result<S, E>
+  where
+    S: Send + 'static,
+    E: From<StorageError> + Send + 'static,
+  {
+    use crate::session::HistoryItem;
+    let history = self.history.clone();
+    let events = self.events.clone();
+    self.storage.transaction(move |tx| {
+      for seq in tx.event_sequences(&history, "Application")? {
+        let Some(record) = tx.get_item_uncached::<HistoryRecord>(&history, seq)? else {
+          continue;
+        };
+        let HistoryItem::Event(event_id) = record.item else { continue };
+        let Some(event) = tx.get_item_uncached::<SessionEvent>(&events, event_id.0)? else {
+          continue;
+        };
+        if let SessionEvent::Application(value) = event {
+          fold(&mut state, value)?;
+        }
+      }
+      Ok(state)
+    })
+  }
   pub fn get_generations(&self) -> ReadList<Generation> {
     self.storage.open_list(&self.generations)
   }

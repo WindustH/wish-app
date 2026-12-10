@@ -47,6 +47,22 @@ impl Transaction<'_> {
     Ok(rows)
   }
 
+  /// Sequences of history records matching `event_type`, ordered ascending via `wish_history_by_event`.
+  pub(crate) fn event_sequences(
+    &self,
+    list: &ListId,
+    event_type: &str,
+  ) -> Result<Vec<u64>, StorageError> {
+    let mut statement = self.sql.prepare(concat!(
+      "SELECT sequence FROM wish_history_index WHERE list=",
+      list_key!(),
+      " AND event_type=?2 ORDER BY sequence ASC"
+    ))?;
+    let rows = statement
+      .query_map(params![list.0, event_type], |row| Ok(row.get::<_, i64>(0)? as u64))?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+  }
+
   /// Bounded indexed lookups in one snapshot. Return input metadata without loading
   /// user message bodies; the session layer interprets completion outcomes.
   pub(crate) fn reply_history_index(

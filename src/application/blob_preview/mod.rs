@@ -8,7 +8,7 @@ use tokio::{
   io::AsyncReadExt,
   sync::{Mutex, Semaphore},
 };
-const MAX_CACHE_BYTES: usize = 128 * 1024 * 1024;
+const MAX_CACHE_BYTES: usize = 48 * 1024 * 1024;
 const CACHE_IDLE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 #[derive(Clone)]
 enum CachedPreview {

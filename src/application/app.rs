@@ -31,8 +31,8 @@ use std::{
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
-const SESSION_CACHE_LIMIT: usize = 128;
-const SESSION_IDLE_SECONDS: u64 = 15 * 60;
+const SESSION_CACHE_LIMIT: usize = 32;
+const SESSION_IDLE_SECONDS: u64 = 5 * 60;
 
 pub struct App {
   pub(super) storage: Storage,
@@ -53,8 +53,8 @@ pub struct App {
   pub(super) creation_lock: Arc<AsyncMutex<()>>,
   pub(super) drafts: Arc<AsyncMutex<super::draft_uploads::DraftInventory>>,
   session_open_locks: Mutex<BTreeMap<String, std::sync::Weak<AsyncMutex<()>>>>,
-  /// Recently used sessions. Inactive, unreferenced slots expire after fifteen minutes;
-  /// above 128 cached slots they are retired in least-recently-used order. Active work is pinned.
+  /// Recently used sessions. Inactive, unreferenced slots expire after five minutes;
+  /// above 32 cached slots they are retired in least-recently-used order. Active work is pinned.
   pub(super) sessions: AsyncMutex<BTreeMap<String, Arc<SessionSlot>>>,
   /// A weak promotion can race cache retirement. Reuse that owner rather than opening
   /// a second state machine for the same session. Dead weak entries are pruned on reaping.
@@ -222,6 +222,7 @@ impl App {
     let reaper = app.clone();
     app.lifecycle.tasks.spawn(async move {
       let mut reclaimed_at = std::time::Instant::now();
+      let mut last_active = 0u64;
       loop {
         tokio::select! {
           _ = reaper.lifecycle.stop.cancelled() => break,
@@ -239,9 +240,29 @@ impl App {
               let slots: Vec<_> = reaper.sessions.lock().await.values().cloned().collect();
               futures_util::future::join_all(slots.iter().map(|slot| slot.tools.browser.reap_idle())).await;
               super::blob_preview::reap().await;
-              let idle = reaper.sessions.lock().await.values().all(|slot| !slot.get_status().status.running);
+              let now = reaper.started.elapsed().as_secs();
+              let (idle, newest_access) = {
+                let sessions = reaper.sessions.lock().await;
+                let idle = sessions.values().all(|slot| !slot.get_status().status.running);
+                let newest_access = sessions
+                  .values()
+                  .map(|slot| slot.last_access.load(std::sync::atomic::Ordering::Relaxed))
+                  .max();
+                (idle, newest_access)
+              };
+              if !idle {
+                last_active = now;
+              } else if let Some(access) = newest_access {
+                last_active = last_active.max(access);
+              }
+              let drop_storage_cache =
+                idle && now.saturating_sub(last_active) >= SESSION_IDLE_SECONDS;
+              let storage = reaper.storage.clone();
               let _ = crate::utils::blocking::io(move || {
                 crate::utils::model_image::reap();
+                if drop_storage_cache {
+                  let _ = storage.clear_cache();
+                }
                 if idle { crate::utils::memory::release_unused(); }
               }).await;
             }

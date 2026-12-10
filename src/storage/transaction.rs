@@ -117,6 +117,26 @@ impl Transaction<'_> {
     self.cache_value(key, value.clone(), bytes.len());
     Ok(Some(value))
   }
+  /// Read one item directly from SQLite without populating the LRU cache.
+  /// Returns None if the position does not exist or was released.
+  pub(crate) fn get_item_uncached<T: StoredValue>(
+    &self,
+    list: &ListId,
+    position: u64,
+  ) -> Result<Option<T>, StorageError> {
+    let bytes: Option<Vec<u8>> = self
+      .sql
+      .query_row(
+        concat!("SELECT value FROM wish_items WHERE list=", list_key!(), " AND position=?2"),
+        params![list.0, position as i64],
+        |row| row.get(0),
+      )
+      .optional()?;
+    match bytes {
+      Some(bytes) if !bytes.is_empty() => Ok(Some(serde_json::from_slice::<T>(&bytes)?)),
+      _ => Ok(None),
+    }
+  }
   pub fn append_item<T: StoredValue>(
     &mut self,
     list: &ListId,

@@ -23,7 +23,7 @@ impl ShellTool {
   pub async fn new(config: TaskConfig) -> Result<Self, TaskError> {
     Ok(Self { tasks: TaskManager::new(config).await? })
   }
-  pub fn get_specifications(&self) -> Vec<Tool> {
+  pub fn specifications() -> Vec<Tool> {
     vec![Tool {
       name: "shell".into(),
       description: format!(
@@ -32,6 +32,10 @@ impl ShellTool {
       ),
       input_schema: serde_json::json!({"type":"object","additionalProperties":false,"required":["command"],"properties":{"command":{"type":"string"},"edit":{"type":"array","items":{"type":"string"},"description":"Absolute paths to compare before and after the command."},"check_diff":{"type":"boolean","default":false,"description":"Include bounded file diffs in the result; omitted portions remain in the task record. Otherwise return change summaries."},"timeout":{"type":"number","exclusiveMinimum":0,"description":"Hard timeout in seconds. Omit for no timeout."}}}),
     }]
+  }
+  #[allow(dead_code)] // external integration fixtures
+  pub fn get_specifications(&self) -> Vec<Tool> {
+    Self::specifications()
   }
 }
 #[derive(Deserialize)]

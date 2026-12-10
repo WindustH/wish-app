@@ -1,7 +1,8 @@
 //! Return unused allocator pages after bursts of image, JSON and history processing.
 
 /// Bound glibc's per-thread arena retention before the runtime starts its workers.
-/// Eight arenas balance concurrent image/JSON processing against idle heap retention.
+/// Two arenas avoid multi-arena fragmentation and THP retention on high-core hosts
+/// while keeping local request throughput unchanged.
 /// Explicit allocator settings remain authoritative; other allocators are untouched.
 pub fn configure() {
   #[cfg(all(target_os = "linux", target_env = "gnu"))]
@@ -16,7 +17,7 @@ pub fn configure() {
     // SAFETY: mallopt takes integer settings only; this runs before runtime threads start.
     // A failure simply leaves glibc's default policy in place.
     unsafe {
-      libc::mallopt(libc::M_ARENA_MAX, 8);
+      libc::mallopt(libc::M_ARENA_MAX, 2);
     }
   }
 }

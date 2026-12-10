@@ -21,7 +21,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     return application::blob_preview::worker::run();
   }
   utils::memory::configure();
-  tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(server::run())
+  let workers = std::thread::available_parallelism().map_or(4, |count| count.get().clamp(2, 8));
+  tokio::runtime::Builder::new_multi_thread()
+    .worker_threads(workers)
+    .enable_all()
+    .build()?
+    .block_on(server::run())
 }
 
 mod capability;

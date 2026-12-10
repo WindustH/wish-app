@@ -43,8 +43,8 @@ impl From<ToolOutcome> for PublishedOutcome {
 
 pub struct SessionTools {
   pub background: crate::application::background_tools::BackgroundTools,
-  /// Started the first time the shell is switched on, and kept while it is off so background
-  /// commands finish and report as usual.
+  /// Initialized lazily on the first shell, task, terminal, or recovery operation, and kept
+  /// while the shell is switched off so background commands finish and report as usual.
   tasks: tokio::sync::OnceCell<crate::task::TaskManager>,
   shell_config: TaskConfig,
   shell_on: AtomicBool,
@@ -70,7 +70,9 @@ impl SessionTools {
       Capability::Blob => vec![crate::application::blob_access::specification()],
       Capability::Sessions => vec![crate::application::session_access::specification()],
       Capability::Task => vec![crate::application::task_access::specification()],
-      Capability::Shell => self.shell().map(|shell| shell.get_specifications()).unwrap_or_default(),
+      Capability::Shell => {
+        self.shell_on.load(Ordering::Acquire).then(ShellTool::specifications).unwrap_or_default()
+      }
       Capability::Browser => vec![crate::application::browser::specification()],
       Capability::AskUser => vec![self.ask_user.get_specification()],
       Capability::ExtensionDiscovery => vec![extensions::specification()],
@@ -153,10 +155,6 @@ impl SessionTools {
   pub(super) fn update_working_directory(&self, cwd: std::path::PathBuf) {
     *self.shell_config.cwd.write().unwrap() = cwd;
   }
-  /// The shell tool, once it has been switched on.
-  pub fn shell(&self) -> Option<ShellTool> {
-    self.tasks.get().cloned().map(ShellTool::from_tasks)
-  }
   pub async fn task_manager(&self) -> Result<&crate::task::TaskManager, ApplicationError> {
     self
       .tasks
@@ -164,15 +162,8 @@ impl SessionTools {
       .await
       .map_err(|_| ApplicationError::shell_start_failed())
   }
-  /// Applies the session's switches, starting the shell tool the first time it is on.
+  /// Applies the session's tool switches without eagerly loading historical shell tasks.
   pub async fn switch(&self, switches: ToolSwitches) -> Result<(), ApplicationError> {
-    if switches.shell {
-      self
-        .tasks
-        .get_or_try_init(|| crate::task::TaskManager::new(self.shell_config.clone()))
-        .await
-        .map_err(|_| ApplicationError::shell_start_failed())?;
-    }
     self.browser.set_enabled(switches.browser).await;
     self.history_on.store(switches.history_search, Ordering::Release);
     self.shell_on.store(switches.shell, Ordering::Release);
@@ -183,15 +174,19 @@ impl SessionTools {
     Ok(())
   }
   async fn execute_shell(&self, call: &ToolCall, control: &ExecutionControl) -> ToolOutcome {
-    let Some(shell) = self.shell().filter(|_| self.shell_on.load(Ordering::Acquire)) else {
+    if !self.shell_on.load(Ordering::Acquire) {
       return ToolOutcome::Failed("shell is not enabled for this session".into());
-    };
+    }
     let Some(slot) = self.slot.upgrade() else {
       return ToolOutcome::Failed("the session is closed".into());
     };
     if let Err(error) = slot.ensure_working_directory().await {
       return ToolOutcome::Failed(error.to_string());
     }
+    let shell = match self.task_manager().await {
+      Ok(tasks) => ShellTool::from_tasks(tasks.clone()),
+      Err(error) => return ToolOutcome::Failed(error.to_string()),
+    };
     let epoch = Some(slot.get_schedule_epoch());
     let outcome = shell.execute(call, control).await;
     if let ToolOutcome::Success(output)
@@ -367,8 +362,12 @@ impl ToolExecutor for SessionTools {
       return self.retain_publication(call, self.execute_published(call, control).await);
     };
     if matches!(call.name.as_str(), "shell" | "shell_edit") {
-      let Some(shell) = self.shell().filter(|_| self.shell_on.load(Ordering::Acquire)) else {
+      if !self.shell_on.load(Ordering::Acquire) {
         return ToolOutcome::Failed("shell is not enabled for this session".into());
+      }
+      let shell = match self.task_manager().await {
+        Ok(tasks) => ShellTool::from_tasks(tasks.clone()),
+        Err(error) => return ToolOutcome::Failed(error.to_string()),
       };
       let epoch = self.slot.upgrade().map(|slot| slot.get_schedule_epoch());
       let outcome = shell.execute_with_input(call, control, Some(input)).await;
