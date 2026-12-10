@@ -319,7 +319,7 @@ fn build_summary_request(
     (start..end).find_map(describe).unwrap_or_else(|| "the first unsummarized entry".into());
   let last = (start..end).rev().find_map(describe).unwrap_or_else(|| first.clone());
   let instruction = format!(
-    "Produce compact replacement context for one span of the conversation above.\n\nStart at {first}. Stop after {last}.\n\nPreserve goals, constraints, decisions, useful facts, tool outcomes and unfinished work that later development needs. Do not summarize or restate entries before the start boundary or after the end boundary. Do not call tools or continue the task. Return only the replacement summary."
+    "Produce compact replacement context for one span of the conversation above.\n\nStart at {first}. Stop after {last}.\n\nPreserve the information you consider important. Do not summarize or restate entries before the start boundary or after the end boundary. Do not call tools or continue the task. Return only the replacement summary."
   );
   let prompt = Message::User {
     metadata: serde_json::json!({"source":"wish_request_compaction","instruction_title":"上下文压缩指令"}),
