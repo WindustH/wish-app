@@ -131,6 +131,8 @@ pub async fn cleanup(
     let _package_guard;
     if request.archive && !request.dry_run {
       let preview = library::cleanup(
+        &app.management,
+        &owner,
         &directory,
         &retained,
         library::CleanupOptions {
@@ -150,7 +152,7 @@ pub async fn cleanup(
           None,
           false,
         )?;
-        super::archives::library_files(&mut w, &directory, &preview.ids)?;
+        super::archives::library_files(&app, &owner, &mut w, &directory, &preview.ids)?;
         let manifest = w.finish()?;
         package_lock = super::archives::package_lock(super::archives::package_id(&manifest)?);
         _package_guard = package_lock.lock().map_err(ApplicationError::internal)?;
@@ -162,6 +164,8 @@ pub async fn cleanup(
     {
       let mut removed_file = false;
       let result = library::cleanup_tracked(
+        &app.management,
+        &owner,
         &directory,
         &retained,
         library::CleanupOptions {

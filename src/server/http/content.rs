@@ -126,7 +126,7 @@ pub async fn download(
   serve_file(attachments::open(&app, &id, &blob).await?, request).await
 }
 pub(super) async fn serve_file(
-  mut opened: attachments::BlobReader,
+  opened: attachments::BlobReader,
   request: HeaderMap,
 ) -> Result<axum::response::Response, ApiError> {
   use axum::{body::Body, response::IntoResponse};
@@ -167,27 +167,34 @@ pub(super) async fn serve_file(
     (0, length, StatusCode::OK)
   };
   headers.insert(header::CONTENT_LENGTH, (end - start).to_string().parse().unwrap());
-  opened
-    .file
-    .seek(std::io::SeekFrom::Start(start))
-    .await
-    .map_err(crate::application::error::ApplicationError::internal)?;
-  let stream = futures_util::stream::try_unfold(
-    (opened.file, end - start),
-    |(mut file, remaining)| async move {
-      if remaining == 0 {
-        return Ok::<_, std::io::Error>(None);
-      }
-      let mut chunk = vec![0u8; remaining.min(64 * 1024) as usize];
-      let read = file.read(&mut chunk).await?;
-      if read == 0 {
-        return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "blob truncated"));
-      }
-      chunk.truncate(read);
-      Ok(Some((chunk, (file, remaining - read as u64))))
-    },
-  );
-  Ok((status, headers, Body::from_stream(stream)).into_response())
+  match opened.content {
+    attachments::BlobContent::Bytes(bytes) => {
+      let slice = bytes[start as usize..end as usize].to_vec();
+      Ok((status, headers, Body::from(slice)).into_response())
+    }
+    attachments::BlobContent::File(mut file) => {
+      file
+        .seek(std::io::SeekFrom::Start(start))
+        .await
+        .map_err(crate::application::error::ApplicationError::internal)?;
+      let stream = futures_util::stream::try_unfold(
+        (file, end - start),
+        |(mut file, remaining)| async move {
+          if remaining == 0 {
+            return Ok::<_, std::io::Error>(None);
+          }
+          let mut chunk = vec![0u8; remaining.min(64 * 1024) as usize];
+          let read = file.read(&mut chunk).await?;
+          if read == 0 {
+            return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "blob truncated"));
+          }
+          chunk.truncate(read);
+          Ok(Some((chunk, (file, remaining - read as u64))))
+        },
+      );
+      Ok((status, headers, Body::from_stream(stream)).into_response())
+    }
+  }
 }
 pub(super) fn byte_range(value: &str, length: u64) -> Option<(u64, u64)> {
   if length == 0 {

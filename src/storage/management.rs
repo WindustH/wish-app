@@ -4,6 +4,7 @@
 //! - `folders`: the folders the list is arranged in, and where everything is;
 //! - `usage`: every session's model calls and one-second stream samples, for the statistics.
 pub mod archives;
+pub mod blobs;
 mod folders;
 pub(crate) mod restore;
 pub mod sampling;
@@ -63,6 +64,7 @@ impl ManagementStore {
     db.execute("UPDATE sessions SET folder=NULL,pinned=0 WHERE parent_id IS NOT NULL AND (folder IS NOT NULL OR pinned!=0)", [])?;
     db.execute_batch(archives::SCHEMA)?;
     db.execute_batch(restore::SCHEMA)?;
+    db.execute_batch(blobs::SCHEMA)?;
     Ok(Self { db: Mutex::new(db), sample_limit: AtomicU64::new(0) })
   }
   /// How the index's file is used: its pages by table and index, and what is free.

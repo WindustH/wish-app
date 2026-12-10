@@ -34,6 +34,9 @@ impl DraftInventory {
 /// the ledger immediately on successful removal, or on the next admission after an I/O error.
 pub(super) async fn discard(app: &App, id: &str) {
   let removed = tokio::fs::remove_dir_all(app.data_dir.blobs(id)).await;
+  let management = app.management.clone();
+  let owner = id.to_owned();
+  let _ = blocking(move || Ok(management.delete_owner_blobs(&owner)?)).await;
   let mut inventory = app.drafts.lock().await;
   match removed {
     Ok(()) => inventory.adopted(id),
@@ -111,6 +114,7 @@ async fn inspect(
         && guard.owners.get(&id).is_none_or(|owner| owner.strong_count() == 0)
       {
         std::fs::remove_dir_all(entry.path()).map_err(ApplicationError::internal)?;
+        let _ = management.delete_owner_blobs(&id);
         continue;
       }
       let mut bytes = 0u64;
@@ -177,7 +181,9 @@ where
   let mut reservation = Reservation { reconciled: false, active, dirty: inventory.dirty.clone() };
   drop(inventory);
   let directory = app.data_dir.blobs(&id);
-  let blob = blobs::save_upload_stream(&directory, stream, allowance as usize).await?;
+  let blob =
+    blobs::save_upload_stream(&app.management, &id, &directory, stream, allowance as usize)
+      .await?;
   let size = blocking(move || {
     let mut size = 0u64;
     for file in std::fs::read_dir(directory).map_err(ApplicationError::internal)? {

@@ -33,6 +33,8 @@ pub struct SessionModel {
   sticky_account: super::account_pool::Affinity,
   /// The session's blobs, where its images are saved for the model to be pointed at.
   blob_dir: PathBuf,
+  owner: String,
+  management: Arc<crate::storage::management::ManagementStore>,
   /// Set once the upstream refused an image.
   rejected: AtomicBool,
   history: TurnHistory,
@@ -43,6 +45,8 @@ impl SessionModel {
   /// A model calling through `client`, the provider's own dressed for the session.
   pub fn new(
     provider: Arc<Provider>,
+    management: Arc<crate::storage::management::ManagementStore>,
+    owner: String,
     blob_dir: PathBuf,
     decorate: impl Fn(&ModelClient) -> ModelClient,
   ) -> Self {
@@ -56,6 +60,8 @@ impl SessionModel {
       clients,
       sticky_account: Default::default(),
       blob_dir,
+      owner,
+      management,
       rejected: AtomicBool::new(false),
       history: Default::default(),
       pending: Default::default(),
@@ -102,11 +108,11 @@ impl SessionModel {
   }
   async fn prepare(&self, request: &Request) -> Result<(Request, bool), Error> {
     let (mut request, images, deliveries) =
-      self.prepare_projection(request, ImageProjection::Send).await?;
+      Box::pin(self.prepare_projection(request, ImageProjection::Send)).await?;
     // Sending is a durable lifecycle action. The pure projection below never invents
     // prompt text; only committed admission events may supply an omission explanation.
     if let Some(observer) = &self.instruction_observer {
-      request.conversation.extend(observer.record_images(deliveries).await?);
+      request.conversation.extend(Box::pin(observer.record_images(deliveries)).await?);
     }
     Ok((request, images))
   }
@@ -117,20 +123,23 @@ impl SessionModel {
   ) -> Result<(Request, bool, Vec<ImageDelivery>), Error> {
     let mut request = request.clone();
     compaction_item::project(&mut request.conversation, &self.provider.id);
-    let (images, deliveries) = project_images(
+    let (images, deliveries) = Box::pin(project_images(
       &self.provider.config.models,
       &request.model,
+      &self.management,
+      &self.owner,
       &self.blob_dir,
       self.rejected.load(Ordering::Relaxed),
       &mut request.conversation,
       projection,
-    )
+    ))
     .await?;
     Ok((request, images, deliveries))
   }
   /// Read-only projection for inspection. This is current context, not a past wire request.
   pub async fn inspect(&self, request: &Request) -> Result<Value, Error> {
-    let (projected, _, _) = self.prepare_projection(request, ImageProjection::Inspect).await?;
+    let (projected, _, _) =
+      Box::pin(self.prepare_projection(request, ImageProjection::Inspect)).await?;
     let mut value =
       serde_json::to_value(projected).map_err(|error| Error::Build(error.to_string()))?;
     if let Some(messages) = value["conversation"].as_array_mut() {
@@ -145,15 +154,15 @@ impl SessionModel {
     original: &Request,
     client: &ModelClient,
   ) -> Result<CallResponse<<ModelClient as ModelCaller>::Stream>, Error> {
-    let (request, images) = self.prepare(original).await?;
-    self.record_instructions(original, &request).await?;
-    let result = match client.call(&request).await {
+    let (request, images) = Box::pin(self.prepare(original)).await?;
+    Box::pin(self.record_instructions(original, &request)).await?;
+    let result = match Box::pin(client.call(&request)).await {
       // Client has not handed out any event; partial stream failures never enter this branch.
       Err(error) if images && crate::protocol::http_error::rejects_image_input(&error) => {
         self.rejected.store(true, Ordering::Relaxed);
-        let (request, _) = self.prepare(original).await?;
-        self.record_instructions(original, &request).await?;
-        client.call(&request).await
+        let (request, _) = Box::pin(self.prepare(original)).await?;
+        Box::pin(self.record_instructions(original, &request)).await?;
+        Box::pin(client.call(&request)).await
       }
       result => result,
     };

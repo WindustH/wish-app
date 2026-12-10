@@ -175,7 +175,7 @@ impl App {
     };
     let first_message = if let Some(first_input) = input.first_input {
       let directory = self.data_dir.blobs(&descriptor.id);
-      match first_input.prepare(&directory).await {
+      match first_input.prepare(&self.management, &descriptor.id, &directory).await {
         Ok(message) => Some(message),
         Err(error) => {
           super::draft_uploads::discard(self, &descriptor.id).await;
@@ -223,6 +223,7 @@ impl App {
     let origins = std::iter::repeat_n(EntryOrigin::Imported, inserted).chain(input.initial_origins);
     let initial: Vec<_> = input.initial_messages.into_iter().zip(origins).collect();
     let storage = self.storage.clone();
+    let management = self.management.clone();
     let id = descriptor.id.clone();
     let blob_directory = self.data_dir.blobs(&id);
     let shell_directory = self.data_dir.shell(&id);
@@ -230,7 +231,7 @@ impl App {
     let session = blocking(move || {
       let aliases = super::env_aliases::Aliases::open(&aliases_directory)?;
       if let Some(source) = source {
-        aliases.inherit(&source.aliases)?;
+        aliases.inherit(&source.aliases, &management)?;
       }
       let session = Session::create_initialized(
         storage,

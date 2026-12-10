@@ -219,6 +219,25 @@ pub(super) fn write_session(
   records(app, id, w, None, include.include_transcript)?;
   if include.include_blobs {
     w.tree(&app.data_dir.blobs(id), Path::new(""), "blobs")?;
+    let snapshot = app.management.owner_blob_snapshot(id)?;
+    if let Some(links) = w.manifest["external_links"].as_array_mut() {
+      for blob in &snapshot.blobs {
+        if blob.kind == crate::storage::management::blobs::BlobKind::Link
+          && let Some(path) = &blob.source_path
+        {
+          links.push(json!({"id":blob.blob_id,"path":path}));
+        }
+      }
+      for folder in &snapshot.folders {
+        if let Some(path) = &folder.linked_path {
+          links.push(json!({"id":folder.id,"path":path,"kind":"folder"}));
+        }
+      }
+    }
+    if !snapshot.blobs.is_empty() || !snapshot.folders.is_empty() || !snapshot.bookmarks.is_empty()
+    {
+      w.json("blobs/.blobs.json", &serde_json::to_value(&snapshot).map_err(Error::internal)?)?;
+    }
   }
   if include.include_shell {
     w.tree(&app.data_dir.shell(id), Path::new(""), "shell")?;

@@ -459,7 +459,7 @@ pub async fn submit_input(
   if mode.is_steer() {
     slot.execution_provider(&app)?;
   }
-  let message = input::message(&app.data_dir.blobs(&id), input).await?;
+  let message = input::message(&app.management, &id, &app.data_dir.blobs(&id), input).await?;
   // Queue the message before releasing the foreground wait, so the next model step sees it.
   let (entry, appended) = slot.enqueue_input(message, mode, request, publication, true).await?;
   if !appended {

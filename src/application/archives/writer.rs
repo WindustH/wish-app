@@ -207,35 +207,6 @@ impl Writer {
           .ok_or_else(|| Error::invalid("invalid archive filename"))?
           .replace(std::path::MAIN_SEPARATOR, "/")
       );
-      if prefix == "blobs" && len <= 65536 && relative.extension().is_some_and(|ext| ext == "json")
-      {
-        file.rewind().map_err(Error::internal)?;
-        file.read_exact(&mut buf[..len as usize]).map_err(Error::internal)?;
-        if let Ok(blob) =
-          serde_json::from_slice::<crate::storage::blobs::Blob>(&buf[..len as usize])
-          && blob.linked
-          && let Some(links) = self.manifest["external_links"].as_array_mut()
-        {
-          links.push(json!({"id":blob.id,"path":blob.path}));
-        }
-      }
-      if prefix == "blobs" && relative == Path::new(".library.json") {
-        file.rewind().map_err(Error::internal)?;
-        if len > 16 * 1024 * 1024 {
-          return Err(Error::invalid("oversized Library metadata"));
-        }
-        let metadata: Value =
-          serde_json::from_reader((&mut file).take(len)).map_err(Error::internal)?;
-        if let (Some(folders), Some(links)) =
-          (metadata["folders"].as_object(), self.manifest["external_links"].as_array_mut())
-        {
-          for (id, folder) in folders {
-            if let Some(path) = folder["linked_path"].as_str() {
-              links.push(json!({"id":id,"path":path,"kind":"folder"}));
-            }
-          }
-        }
-      }
       self.entry(&name, stored)?;
       file.rewind().map_err(Error::internal)?;
       let mut left = len;

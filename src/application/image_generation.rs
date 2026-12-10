@@ -310,6 +310,8 @@ impl ImageHub {
     &self,
     request: &crate::tool::image_generate::ImageRequest,
     accounts: &AccountRegistry,
+    management: &crate::storage::management::ManagementStore,
+    owner: &str,
     directory: &Path,
   ) -> Result<Value, crate::tool::paid_operation::Failure> {
     let crate::tool::image_generate::ImageRequest {
@@ -459,7 +461,7 @@ impl ImageHub {
         .chain(references.iter().map(|r| r.image.clone()))
         .chain(overlay_id.cloned())
         .collect::<Vec<_>>();
-      let mut images = load_references(directory, &ids).await?;
+      let mut images = load_references(management, owner, directory, &ids).await?;
       let overlay = if overlay_id.is_some() {
         match images.pop() {
           Some(wire::ReferenceInput::Inline(image)) => Some(if mask.is_some() {
@@ -595,7 +597,11 @@ impl ImageHub {
       }
       let mut stored = Vec::new();
       for bytes in decoded {
-        stored.push(blobs::save_upload(directory, &bytes).await.map_err(|e| e.to_string())?);
+        stored.push(
+          blobs::save_upload(management, owner, directory, &bytes)
+            .await
+            .map_err(|e| e.to_string())?,
+        );
       }
       Ok::<Value, String>(json!({"provider":id,"model":service.config.model,"images":stored}))
     };
@@ -613,6 +619,8 @@ impl ImageHub {
 }
 /// Read bounded, session-owned inputs; paths and remote URLs are not accepted.
 async fn load_references(
+  management: &crate::storage::management::ManagementStore,
+  owner: &str,
   directory: &Path,
   ids: &[String],
 ) -> Result<Vec<wire::ReferenceInput>, String> {
@@ -640,7 +648,8 @@ async fn load_references(
     if !blobs::is_blob_id(id) {
       return Err("reference image must be a session blob ID".into());
     }
-    let path = blobs::linked::resolve(root, id).await.map_err(|e| e.to_string())?;
+    let path =
+      blobs::linked::resolve(management, owner, root, id).await.map_err(|e| e.to_string())?;
     let file = tokio::fs::File::open(path).await.map_err(|e| e.to_string())?;
     if file.metadata().await.map_err(|e| e.to_string())?.len() > remaining {
       return Err("reference images exceed the combined 12 MiB limit".into());

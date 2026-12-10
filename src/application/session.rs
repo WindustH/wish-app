@@ -235,10 +235,6 @@ impl SessionSlot {
     };
     super::session_temp::ensure(&temp_dir).await?;
     descriptor.temp_dir = Some(temp_dir.clone());
-    let data = app.data_dir.clone();
-    let owner = descriptor.id.clone();
-    let storage = app.storage.clone();
-    blocking(move || Ok(super::library::ensure(&data, &storage, &owner)?)).await?;
     if !session.get_state().is_stable() {
       session.settle_interrupted().map_err(ApplicationError::internal)?;
     }
@@ -532,7 +528,9 @@ impl SessionSlot {
   ) -> Result<(EntryId, bool), ApplicationError> {
     let admission = self.admit()?;
     let slot = self.clone();
-    super::model_images::retain_input(&self.blob_dir, &mut message).await?;
+    let owner = self.get_descriptor().id;
+    super::model_images::retain_input(&self.management, &owner, &self.blob_dir, &mut message)
+      .await?;
     blocking(move || {
       let _guards = (admission, publication);
       if user_submission && let Some(app) = slot.app.upgrade() {

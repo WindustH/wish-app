@@ -4,12 +4,15 @@ use crate::{
   application::error::ApplicationError,
   protocol::{ContentBlock, Message},
   session::InputMode,
-  storage::blobs::{self, is_blob_id},
+  storage::{
+    blobs::{self, is_blob_id},
+    management::ManagementStore,
+  },
 };
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::HashSet, path::Path};
+use std::{collections::HashSet, path::Path, sync::Arc};
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -85,7 +88,12 @@ fn ordered_parts(input: &Input) -> Result<Vec<Part>, ApplicationError> {
 }
 
 /// The message an input makes, its attachments read from the session's blobs.
-pub async fn message(blob_dir: &Path, mut input: Input) -> Result<Message, ApplicationError> {
+pub async fn message(
+  management: &Arc<ManagementStore>,
+  owner: &str,
+  blob_dir: &Path,
+  mut input: Input,
+) -> Result<Message, ApplicationError> {
   if input.text.len() > 2 * 1024 * 1024
     || input.metadata.to_string().len() > 64 * 1024
     || input.attachments.len() > 32
@@ -101,7 +109,7 @@ pub async fn message(blob_dir: &Path, mut input: Input) -> Result<Message, Appli
     if !is_blob_id(&attachment.id) {
       return Err(ApplicationError::invalid("invalid attachment id"));
     }
-    let blob = blobs::read_description(blob_dir, &attachment.id).await?;
+    let blob = blobs::read_description(management, owner, blob_dir, &attachment.id).await?;
     let uses = parts
       .iter()
       .filter(|part| matches!(part, Part::Attachment { index } if *index == attachments.len()))
@@ -127,8 +135,10 @@ pub async fn message(blob_dir: &Path, mut input: Input) -> Result<Message, Appli
           .map_err(ApplicationError::invalid)?;
         attachment.dimensions = Some(prepared.dimensions);
         let directory = blob_dir.to_path_buf();
+        let db = management.clone();
+        let owner_id = owner.to_owned();
         crate::utils::blocking::io(move || {
-          blobs::save_image_bytes(&directory, &prepared.bytes)?;
+          blobs::save_image_bytes(&db, &owner_id, &directory, &prepared.bytes)?;
           Ok::<_, crate::storage::repository_error::RepositoryError>(ContentBlock::ImageRef {
             mime_type: prepared.mime.into(),
             blob_id: blobs::blob_id(&prepared.bytes),
@@ -142,14 +152,30 @@ pub async fn message(blob_dir: &Path, mut input: Input) -> Result<Message, Appli
       "file" => {
         let directory = blob_dir.to_path_buf();
         let id = attachment.id.clone();
-        let path = blob.path.clone();
-        let (alias, path) = super::error::blocking(move || {
-          let aliases = super::env_aliases::Aliases::open(&directory)?;
-          Ok((aliases.blob(&id)?, aliases.shorten(&path)))
-        })
-        .await?;
-        ContentBlock::Text {
-          text: format!("[File {alias}] Attached file {}: {}", json!(attachment.name), json!(path)),
+        if blob.mime_type == blobs::WEBSITE_MIME {
+          let alias = super::error::blocking(move || {
+            let aliases = super::env_aliases::Aliases::open(&directory)?;
+            aliases.blob(&id)
+          })
+          .await?;
+          let url = blob.url.as_deref().unwrap_or("");
+          ContentBlock::Text {
+            text: format!(
+              "[Website {alias}] Attached website {}: {}",
+              json!(attachment.name),
+              json!(url)
+            ),
+          }
+        } else {
+          let path = blob.path.clone();
+          let (alias, path) = super::error::blocking(move || {
+            let aliases = super::env_aliases::Aliases::open(&directory)?;
+            Ok((aliases.blob(&id)?, aliases.shorten(&path)))
+          })
+          .await?;
+          ContentBlock::Text {
+            text: format!("[File {alias}] Attached file {}: {}", json!(attachment.name), json!(path)),
+          }
         }
       }
       _ => return Err(ApplicationError::invalid("attachment kind must be image or file")),
@@ -170,14 +196,15 @@ pub async fn message(blob_dir: &Path, mut input: Input) -> Result<Message, Appli
   if let Some(id) = input.request_id {
     metadata["input_request_id"] = json!(id);
   }
-  let directory = blob_dir.to_path_buf();
+  let db = management.clone();
+  let owner_id = owner.to_owned();
   let library_metadata = metadata.clone();
   super::error::blocking(move || {
-    Ok(blobs::library::record_input(&directory, super::library::attachments(&library_metadata))?)
+    Ok(blobs::library::record_input(&db, &owner_id, super::library::attachments(&library_metadata))?)
   })
   .await?;
   let mut message = Message::User { content, metadata };
-  super::model_images::retain_input(blob_dir, &mut message).await?;
+  super::model_images::retain_input(management, owner, blob_dir, &mut message).await?;
   Ok(message)
 }
 
@@ -200,16 +227,23 @@ pub struct InitialAttachment {
   pub id: Option<String>,
 }
 impl InitialInput {
-  pub async fn prepare(self, directory: &Path) -> Result<Message, ApplicationError> {
+  pub async fn prepare(
+    self,
+    management: &Arc<ManagementStore>,
+    owner: &str,
+    directory: &Path,
+  ) -> Result<Message, ApplicationError> {
     let mut attachments = Vec::new();
     for item in self.attachments {
       let blob = match (item.id, item.data_base64) {
-        (Some(id), None) if is_blob_id(&id) => blobs::read_description(directory, &id).await?,
+        (Some(id), None) if is_blob_id(&id) => {
+          blobs::read_description(management, owner, directory, &id).await?
+        }
         (None, Some(data)) => {
           let bytes = base64::engine::general_purpose::STANDARD
             .decode(&data)
             .map_err(|_| ApplicationError::invalid("attachment data is not valid base64"))?;
-          blobs::save_upload(directory, &bytes).await?
+          blobs::save_upload(management, owner, directory, &bytes).await?
         }
         _ => {
           return Err(ApplicationError::invalid(
@@ -227,6 +261,8 @@ impl InitialInput {
       });
     }
     message(
+      management,
+      owner,
       directory,
       Input {
         request_id: Some(self.request_id),

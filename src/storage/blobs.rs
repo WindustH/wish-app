@@ -1,7 +1,10 @@
-//! A session's blob store, one directory per session (see `DataDir::blobs`): uploaded attachments,
-//! each with a JSON description beside it, and the images its conversation holds. A blob is named
-//! by the SHA-256 of its bytes, so the same bytes are stored once.
-use crate::storage::repository_error::RepositoryError;
+//! A session's blob store: real uploaded/stored file bytes live on disk at
+//! `<data_dir>/blobs/<owner_id>/<sha256>` (content-addressed), while all metadata—including
+//! local file links, websites, virtual folders and bookmarks—lives in `management.sqlite`.
+use crate::storage::{
+  management::{ManagementStore, blobs::BlobKind},
+  repository_error::RepositoryError,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -10,16 +13,18 @@ pub mod library;
 pub mod linked;
 pub const MAX_UPLOAD_BYTES: usize = 1024 * 1024 * 1024;
 
-/// An upload's description, saved beside it.
+/// A blob's API/wire description (file, local link, or website).
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Blob {
   pub id: String,
   pub mime_type: String,
   pub byte_count: usize,
-  /// Where the blob is, canonical, for a shell command to read.
+  /// Where a file/link is on disk for shell commands; empty for SQLite-only websites.
   pub path: String,
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   pub linked: bool,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub url: Option<String>,
 }
 
 /// Whether a name is a blob's: a SHA-256 in hex.
@@ -32,14 +37,16 @@ pub fn blob_id(bytes: &[u8]) -> String {
   hex::encode(Sha256::digest(bytes))
 }
 
-/// Where an upload's description is.
-pub fn description_path(directory: &Path, id: &str) -> PathBuf {
-  directory.join(format!("{id}.json"))
-}
-
-/// Stores an upload and its description.
-pub async fn save_upload(directory: &Path, body: &[u8]) -> Result<Blob, RepositoryError> {
+/// Stores an upload on disk and records its metadata in `management.sqlite`.
+pub async fn save_upload(
+  management: &ManagementStore,
+  owner: &str,
+  directory: &Path,
+  body: &[u8],
+) -> Result<Blob, RepositoryError> {
   save_upload_stream(
+    management,
+    owner,
     directory,
     futures_util::stream::once(async { Ok::<_, std::io::Error>(body) }),
     MAX_UPLOAD_BYTES,
@@ -49,6 +56,8 @@ pub async fn save_upload(directory: &Path, body: &[u8]) -> Result<Blob, Reposito
 
 /// Hash and stage an upload incrementally. Cancellation drops the unpublished temporary file.
 pub async fn save_upload_stream<S, B, E>(
+  management: &ManagementStore,
+  owner: &str,
   directory: &Path,
   stream: S,
   limit: usize,
@@ -93,70 +102,40 @@ where
   file.sync_all().await.map_err(RepositoryError::internal)?;
   drop(file);
   let id = hex::encode(hash.finalize());
-  let _catalog = catalog::Mutation(directory);
   let path = directory.join(&id);
   tokio::fs::rename(&temporary.0, &path).await.map_err(RepositoryError::internal)?;
-  let blob = Blob {
-    id: id.clone(),
-    mime_type: stored_mime(directory, &id, &prefix).await.into(),
-    byte_count: count,
-    path: tokio::fs::canonicalize(&path)
-      .await
-      .map_err(RepositoryError::internal)?
-      .to_string_lossy()
-      .into_owned(),
-    linked: false,
-  };
-  atomic_write(
-    &description_path(directory, &id),
-    &serde_json::to_vec(&blob).map_err(RepositoryError::internal)?,
-  )
-  .await
-  .map_err(RepositoryError::internal)?;
-  Ok(blob)
+  let canonical = tokio::fs::canonicalize(&path)
+    .await
+    .map_err(RepositoryError::internal)?
+    .to_string_lossy()
+    .into_owned();
+  let mime_type = sniff_mime_type(&prefix).to_owned();
+  management.upsert_file_blob(owner, &id, &mime_type, count as u64)?;
+  Ok(Blob { id, mime_type, byte_count: count, path: canonical, linked: false, url: None })
 }
 
 pub(crate) const WEBSITE_PREFIX: &str = "Wish-Website/1\n";
 pub(crate) const WEBSITE_MIME: &str = "application/vnd.wish.website";
 
-/// Only explicit Library creation writes this media type. Existing descriptors also
-/// carry it, so previously created resources do not require a migration.
-pub(crate) fn save_website(directory: &Path, bytes: &[u8]) -> Result<Blob, RepositoryError> {
-  let _catalog = catalog::Mutation(directory);
-  std::fs::create_dir_all(directory).map_err(RepositoryError::internal)?;
-  let id = blob_id(bytes);
-  let path = std::fs::canonicalize(directory).map_err(RepositoryError::internal)?.join(&id);
-  let blob = Blob {
-    id: id.clone(),
-    mime_type: WEBSITE_MIME.into(),
-    byte_count: bytes.len(),
-    path: path.to_string_lossy().into_owned(),
+/// Store a live development website purely in SQLite (no disk file or sidecar).
+pub(crate) fn save_website(
+  management: &ManagementStore,
+  owner: &str,
+  url: &str,
+  name: String,
+  parent: Option<String>,
+) -> Result<Blob, RepositoryError> {
+  let seed = format!("{WEBSITE_PREFIX}{}\n{url}", uuid::Uuid::new_v4());
+  let id = blob_id(seed.as_bytes());
+  let record = management.create_website_blob(owner, &id, url, name, parent)?;
+  Ok(Blob {
+    id: record.blob_id,
+    mime_type: record.mime_type,
+    byte_count: 0,
+    path: String::new(),
     linked: false,
-  };
-  let description = serde_json::to_vec(&blob).map_err(RepositoryError::internal)?;
-  atomic_write_sync(&path, bytes).map_err(RepositoryError::internal)?;
-  if let Err(error) = atomic_write_sync(&description_path(directory, &id), &description) {
-    std::fs::remove_file(path).map_err(RepositoryError::internal)?;
-    return Err(RepositoryError::internal(error));
-  }
-  Ok(blob)
-}
-
-pub(super) fn is_website_description(bytes: &[u8], id: &str) -> bool {
-  serde_json::from_slice::<Blob>(bytes)
-    .is_ok_and(|b| b.id == id && !b.linked && b.mime_type == WEBSITE_MIME)
-}
-
-pub(crate) async fn stored_mime(directory: &Path, id: &str, prefix: &[u8]) -> &'static str {
-  if prefix.starts_with(WEBSITE_PREFIX.as_bytes())
-    && crate::utils::bounded_file::read(&description_path(directory, id), 64 * 1024)
-      .await
-      .is_ok_and(|data| is_website_description(&data, id))
-  {
-    WEBSITE_MIME
-  } else {
-    sniff_mime_type(prefix)
-  }
+    url: record.url,
+  })
 }
 
 /// Detect media and UTF-8 text consistently for uploads, catalogs and downloads.
@@ -181,17 +160,56 @@ pub(crate) fn sniff_mime_type(bytes: &[u8]) -> &'static str {
     })
 }
 
-/// An upload's description; one without a readable description is not found.
-pub async fn read_description(directory: &Path, id: &str) -> Result<Blob, RepositoryError> {
-  let bytes = crate::utils::bounded_file::read(&description_path(directory, id), 64 * 1024)
-    .await
-    .map_err(|_| RepositoryError::not_found())?;
-  let blob: Blob = serde_json::from_slice(&bytes).map_err(RepositoryError::internal)?;
-  if blob.linked { linked::describe(&blob.id, &blob.path).await } else { Ok(blob) }
+/// Read a blob's description from SQLite (re-statting live linked files on disk).
+pub async fn read_description(
+  management: &ManagementStore,
+  owner: &str,
+  directory: &Path,
+  id: &str,
+) -> Result<Blob, RepositoryError> {
+  let record = management.get_blob(owner, id)?.ok_or_else(RepositoryError::not_found)?;
+  match record.kind {
+    BlobKind::Link => {
+      let path = record.source_path.as_deref().ok_or_else(RepositoryError::not_found)?;
+      linked::describe(&record.blob_id, path).await
+    }
+    BlobKind::File => {
+      let path = directory.join(&record.blob_id);
+      let canonical = tokio::fs::canonicalize(&path)
+        .await
+        .map_err(|_| RepositoryError::not_found())?
+        .to_string_lossy()
+        .into_owned();
+      Ok(Blob {
+        id: record.blob_id,
+        mime_type: record.mime_type,
+        byte_count: usize::try_from(record.byte_count).map_err(RepositoryError::internal)?,
+        path: canonical,
+        linked: false,
+        url: None,
+      })
+    }
+    BlobKind::Website => Ok(Blob {
+      id: record.blob_id,
+      mime_type: record.mime_type,
+      byte_count: 0,
+      path: String::new(),
+      linked: false,
+      url: record.url,
+    }),
+  }
 }
 
-pub fn save_image_bytes(directory: &Path, bytes: &[u8]) -> Result<PathBuf, RepositoryError> {
-  write_image(directory, &blob_id(bytes), bytes)
+pub fn save_image_bytes(
+  management: &ManagementStore,
+  owner: &str,
+  directory: &Path,
+  bytes: &[u8],
+) -> Result<PathBuf, RepositoryError> {
+  let id = blob_id(bytes);
+  let path = write_image(directory, &id, bytes)?;
+  management.insert_image_blob_if_absent(owner, &id, sniff_mime_type(bytes), bytes.len() as u64)?;
+  Ok(path)
 }
 
 fn write_image(directory: &Path, id: &str, bytes: &[u8]) -> Result<PathBuf, RepositoryError> {
@@ -200,7 +218,6 @@ fn write_image(directory: &Path, id: &str, bytes: &[u8]) -> Result<PathBuf, Repo
   if std::fs::metadata(&path).is_ok_and(|meta| meta.len() == bytes.len() as u64) {
     return Ok(path);
   }
-  let _catalog = catalog::Mutation(directory);
   std::fs::create_dir_all(directory)
     .and_then(|_| atomic_write_sync(&path, bytes))
     .map_err(|error| RepositoryError::Invalid(format!("save session image: {error}")))?;

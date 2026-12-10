@@ -257,6 +257,7 @@ impl ManagementStore {
     destination: &Destination,
     folders: &[FolderRecord],
     sessions: &[(String, Value)],
+    blobs: &[(String, super::blobs::OwnerBlobSnapshot)],
     result: &Value,
   ) -> Result<(), RepositoryError> {
     let mut db = self.lock()?;
@@ -286,6 +287,10 @@ impl ManagementStore {
         "INSERT INTO sessions(id,updated_at,record,folder,pinned,parent_id) VALUES(?,?,?,?,?,?)",
         params![id, updated, record.to_string(), folder, placement.pinned, placement.parent],
       )?;
+    }
+    for (id, snapshot) in blobs {
+      super::blobs::delete_owner_in_tx(&tx, id)?;
+      super::blobs::insert_snapshot_in_tx(&tx, id, snapshot)?;
     }
     if tx.execute("UPDATE archive_restore_ops SET state='restored',result=? WHERE id=? AND state='in_progress' AND nonce=?",params![result.to_string(),intent.request_id,intent.nonce])?!=1 {
       return Err(RepositoryError::internal("restore intent disappeared"));

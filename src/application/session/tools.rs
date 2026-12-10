@@ -272,10 +272,10 @@ impl SessionTools {
             .and_then(|p| p.to_str())
             .filter(|id| blobs::is_blob_id(id));
           if let Some(id) = id {
-            match blobs::read_description(&slot.blob_dir, id).await {
-              Ok(blob) => call.arguments["path"] = json!(blob.path),
-              // Normalized image blobs have bytes but no upload sidecar.
-              Err(_) => call.arguments["path"] = json!(path),
+            let owner = slot.get_descriptor().id;
+            match blobs::read_description(&slot.management, &owner, &slot.blob_dir, id).await {
+              Ok(blob) if !blob.path.is_empty() => call.arguments["path"] = json!(blob.path),
+              _ => call.arguments["path"] = json!(path),
             }
           } else {
             call.arguments["path"] = json!(path);
@@ -291,9 +291,10 @@ impl SessionTools {
     let Some(slot) = self.slot.upgrade() else {
       return ToolOutcome::Failed("the session is closed".into());
     };
+    let owner_id = slot.get_descriptor().id;
     let saved = blocking(move || {
       let _publication = publication;
-      let path = blobs::save_image_bytes(&slot.blob_dir, &image.bytes)
+      let path = blobs::save_image_bytes(&slot.management, &owner_id, &slot.blob_dir, &image.bytes)
         .map_err(ApplicationError::internal)?;
       let blob_id = path.file_name().unwrap().to_string_lossy().into_owned();
       slot.aliases.blob(&blob_id)?;
@@ -656,7 +657,11 @@ fn make_image_generate(slot: Weak<SessionSlot>) -> crate::tool::image_generate::
       Box::pin(async move {
         let owner = owner.ok_or("session is closed")?;
         let app = owner.app.upgrade().ok_or("server is shutting down")?;
-        app.images.generate(&request, &app.get_service_accounts(), &owner.blob_dir).await
+        let owner_id = owner.get_descriptor().id;
+        app
+          .images
+          .generate(&request, &app.get_service_accounts(), &app.management, &owner_id, &owner.blob_dir)
+          .await
       })
     }),
     providers,

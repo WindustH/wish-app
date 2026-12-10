@@ -150,22 +150,10 @@ pub async fn prune(app: Arc<App>, input: PruneRequest) -> Result<Value, Applicat
         }
       }
       let mut cold;
-      let mut legacy_visible = HashSet::new();
       let (session, aliases) =
         if let (Some(session), Some(slot)) = (hot.as_deref_mut(), slot.as_ref()) {
           (session, slot.aliases.snapshot())
         } else {
-          if apply {
-            super::library::ensure(&data_dir, &worker.storage, &target)?;
-          } else if !data_dir
-            .blobs(&target)
-            .join(".library.json")
-            .try_exists()
-            .map_err(ApplicationError::internal)?
-          {
-            legacy_visible
-              .extend(super::library::recover(&data_dir, &worker.storage, &target)?.into_keys());
-          }
           cold = crate::session::Session::load(worker.storage.clone(), &target)?;
           if !cold.get_state().is_stable() {
             return Ok(None);
@@ -185,8 +173,7 @@ pub async fn prune(app: Arc<App>, input: PruneRequest) -> Result<Value, Applicat
         Err(SessionError::Busy) => return Ok(None),
         Err(error) => return Err(error.into()),
       };
-      let mut protected = session.resource_dependencies(references.clone())?;
-      protected.extend(legacy_visible);
+      let protected = session.resource_dependencies(references.clone())?;
       let mut plan = plan_files(
         &data_dir,
         &target,
@@ -200,7 +187,13 @@ pub async fn prune(app: Arc<App>, input: PruneRequest) -> Result<Value, Applicat
       let package_lock;
       let _package_guard;
       if let Some(batch) = batch_id {
-        let hidden = crate::storage::blobs::library::release_hidden(&dir, &plan.candidates, false)?;
+        let hidden = crate::storage::blobs::library::release_hidden(
+          &worker.management,
+          &target,
+          &dir,
+          &plan.candidates,
+          false,
+        )?;
         plan.candidates = hidden.ids.iter().cloned().collect();
         if history.messages + history.events + hidden.ids.len() as u64 > 0
           || release_resources(&plan.resources, false)
@@ -224,7 +217,7 @@ pub async fn prune(app: Arc<App>, input: PruneRequest) -> Result<Value, Applicat
             true,
           )?;
           if !hidden.ids.is_empty() {
-            super::archives::library_files(&mut w, &dir, &hidden.ids)?;
+            super::archives::library_files(&worker, &target, &mut w, &dir, &hidden.ids)?;
           }
           let shell = data_dir.shell(&target);
           for resource in &plan.resources {
@@ -261,7 +254,13 @@ pub async fn prune(app: Arc<App>, input: PruneRequest) -> Result<Value, Applicat
       let released = {
         let released =
           release_resources(&plan.resources, apply).map_err(ApplicationError::internal)?;
-        let blobs = crate::storage::blobs::library::release_hidden(&dir, &plan.candidates, apply)?;
+        let blobs = crate::storage::blobs::library::release_hidden(
+          &worker.management,
+          &target,
+          &dir,
+          &plan.candidates,
+          apply,
+        )?;
         if apply && let Some(shell) = tool_slot.as_ref().and_then(|s| s.tools.tasks()) {
           shell.forget_removed();
         }

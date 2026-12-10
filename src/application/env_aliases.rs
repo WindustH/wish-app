@@ -42,6 +42,7 @@ struct Names {
   announced: bool,
 }
 pub struct Aliases {
+  owner: String,
   directory: PathBuf,
   names: Mutex<Names>,
   /// Task startup takes a snapshot; changing this never mutates a running process.
@@ -80,8 +81,12 @@ impl Aliases {
     {
       return Err(ApplicationError::invalid("invalid session alias registry"));
     }
-    let aliases =
-      Arc::new(Self { directory, names: Mutex::new(names), environment: Default::default() });
+    let aliases = Arc::new(Self {
+      owner,
+      directory,
+      names: Mutex::new(names),
+      environment: Default::default(),
+    });
     let names = aliases.names.lock().unwrap();
     if !aliases.directory.join(FILE).exists() {
       aliases.save(&names)?;
@@ -122,39 +127,35 @@ impl Aliases {
     }
   }
   /// Forks preserve the numbering used in copied history, but self is always slot zero.
-  pub fn inherit(&self, source: &Aliases) -> Result<(), ApplicationError> {
-    // Legacy contexts may reference blobs before aliases or Library listing ever touched them.
-    let mut ids = std::collections::BTreeSet::new();
-    for file in std::fs::read_dir(&source.directory).map_err(ApplicationError::internal)? {
-      let file = file.map_err(ApplicationError::internal)?;
-      let name = file.file_name().to_string_lossy().into_owned();
-      let id = name.strip_suffix(".json").unwrap_or(&name);
-      if blobs::is_blob_id(id) {
-        ids.insert(id.to_owned());
-      }
-    }
-    source.register(&ids.iter().cloned().collect::<Vec<_>>(), &[])?;
+  pub fn inherit(
+    &self,
+    source: &Aliases,
+    management: &ManagementStore,
+  ) -> Result<(), ApplicationError> {
+    let copied = management.inherit_owner_blobs(&source.owner, &self.owner)?;
+    let ids: Vec<String> = copied.iter().map(|b| b.blob_id.clone()).collect();
+    source.register(&ids, &[])?;
     let mut inherited = source.names.lock().unwrap().clone();
     let mut names = self.names.lock().unwrap();
     inherited.sessions[0] = names.sessions[0].clone();
     inherited.announced = names.announced;
-    for id in ids {
-      self.copy_blob(source, &id)?;
+    for blob in &copied {
+      if blob.kind == crate::storage::management::blobs::BlobKind::File {
+        self.copy_file_bytes(source, &blob.blob_id)?;
+      }
     }
-    blobs::library::inherit(&source.directory, &self.directory)?;
     self.save(&inherited)?;
     self.publish(&inherited);
     *names = inherited;
     Ok(())
   }
-  /// Share immutable stored bytes (hard-link when possible) and preserve linked-file descriptors.
+  /// Share immutable stored bytes (hard-link when possible).
   /// The recipient's blob variables must resolve to files in its own namespace.
-  fn copy_blob(&self, source: &Aliases, id: &str) -> Result<bool, ApplicationError> {
-    let _catalog = blobs::catalog::Mutation(&self.directory);
+  fn copy_file_bytes(&self, source: &Aliases, id: &str) -> Result<bool, ApplicationError> {
     let from = source.directory.join(id);
     let to = self.directory.join(id);
-    let mut found = false;
     if from.is_file() {
+      std::fs::create_dir_all(&self.directory).map_err(ApplicationError::internal)?;
       if !to.exists() && std::fs::hard_link(&from, &to).is_err() {
         let temporary = self.directory.join(format!(".copy-{}.tmp", uuid::Uuid::new_v4()));
         let result =
@@ -162,31 +163,31 @@ impl Aliases {
         let _ = std::fs::remove_file(&temporary);
         result.map_err(ApplicationError::internal)?;
       }
-      found = true;
+      return Ok(true);
     }
-    let sidecar = source.directory.join(format!("{id}.json"));
-    if sidecar.is_file() {
-      let bytes = crate::utils::bounded_file::read_sync(&sidecar, 64 * 1024)
-        .map_err(ApplicationError::internal)?;
-      let mut blob: blobs::Blob =
-        serde_json::from_slice(&bytes).map_err(ApplicationError::internal)?;
-      if !blob.linked {
-        blob.path = to.to_string_lossy().into_owned();
-      }
-      let target = self.directory.join(format!("{id}.json"));
-      if !target.exists() {
-        blobs::atomic_write_sync(
-          &target,
-          &serde_json::to_vec(&blob).map_err(ApplicationError::internal)?,
-        )
-        .map_err(ApplicationError::internal)?;
-      }
-      found = true;
+    Ok(false)
+  }
+  fn copy_blob(
+    &self,
+    source: &Aliases,
+    management: &ManagementStore,
+    id: &str,
+  ) -> Result<bool, ApplicationError> {
+    let Some(record) = management.copy_blob_metadata(&source.owner, &self.owner, id)? else {
+      return Ok(false);
+    };
+    if record.kind == crate::storage::management::blobs::BlobKind::File {
+      self.copy_file_bytes(source, id)?;
     }
-    Ok(found)
+    Ok(true)
   }
   /// Ordinary prose is not a tool argument: unknown variables and incomplete examples stay literal.
-  pub fn receive(&self, source: &Aliases, text: &str) -> Result<String, ApplicationError> {
+  pub fn receive(
+    &self,
+    source: &Aliases,
+    management: &ManagementStore,
+    text: &str,
+  ) -> Result<String, ApplicationError> {
     let expanded = source.expand_with(text, false)?;
     let env = source.snapshot();
     let mut blobs = Vec::new();
@@ -195,7 +196,7 @@ impl Aliases {
       if !expanded.contains(value) {
         continue;
       }
-      if key.starts_with("WISH_BLOB_ID_") && self.copy_blob(source, value)? {
+      if key.starts_with("WISH_BLOB_ID_") && self.copy_blob(source, management, value)? {
         blobs.push(value.clone());
       }
       if key.starts_with("WISH_SESSION_ID_") {
@@ -379,8 +380,7 @@ impl Aliases {
           continue;
         }
         if crate::storage::blobs::is_blob_id(token)
-          && (self.directory.join(token).is_file()
-            || self.directory.join(format!("{token}.json")).is_file())
+          && management.blob_exists(&self.owner, token)?
         {
           blobs.push(token.to_owned());
         } else if uuid::Uuid::parse_str(token).is_ok() {

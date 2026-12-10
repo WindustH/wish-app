@@ -176,7 +176,14 @@ impl SessionSlot {
       .with_session_id(session_id.clone())
       .with_retry_observer(self.retry_observer())
     };
-    SessionModel::new(provider.clone(), self.blob_dir.clone(), decorate).with_history(
+    SessionModel::new(
+      provider.clone(),
+      self.management.clone(),
+      session_id.clone(),
+      self.blob_dir.clone(),
+      decorate,
+    )
+    .with_history(
       self.sender.clone(),
       self.reader.clone(),
       self.events.clone(),

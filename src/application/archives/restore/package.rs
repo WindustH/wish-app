@@ -10,7 +10,11 @@ use crate::{
     Storage, StorageOptions,
     archive::{ArchiveList, ArchiveRows},
     blobs::{self, Blob},
-    management::{FolderRecord, FolderTree, archives::SessionTree},
+    management::{
+      FolderRecord, FolderTree,
+      archives::SessionTree,
+      blobs::{BlobKind, BlobRecord, OwnerBlobSnapshot},
+    },
   },
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -95,6 +99,7 @@ pub(super) struct Member {
   pub descriptor: Descriptor,
   pub folder: Option<String>,
   pub pinned: bool,
+  pub blobs: OwnerBlobSnapshot,
   files: Vec<OwnedFile>,
   links: BTreeSet<String>,
   owned: BTreeSet<String>,
@@ -490,6 +495,7 @@ impl Package {
           descriptor: meta.session,
           folder: meta.folder,
           pinned: meta.pinned,
+          blobs: files.blobs,
           files: files.files,
           links: files.links,
           owned: files.owned,
@@ -758,6 +764,7 @@ fn lines(
 
 struct Files {
   files: Vec<OwnedFile>,
+  blobs: OwnerBlobSnapshot,
   links: BTreeSet<String>,
   owned: BTreeSet<String>,
   unfinished: bool,
@@ -770,14 +777,21 @@ fn member_files(
   id: &str,
   metadata_bytes: &mut u64,
 ) -> Result<Files, Error> {
-  let mut result =
-    Files { files: vec![], links: BTreeSet::new(), owned: BTreeSet::new(), unfinished: false };
+  let mut result = Files {
+    files: vec![],
+    blobs: OwnerBlobSnapshot { version: 1, ..Default::default() },
+    links: BTreeSet::new(),
+    owned: BTreeSet::new(),
+    unfinished: false,
+  };
   let mut sidecars = BTreeMap::new();
   let mut library = None;
+  let mut blobs_manifest: Option<OwnerBlobSnapshot> = None;
   let mut aliases = None;
   let mut inactive = Vec::new();
   let mut websites = BTreeSet::new();
   let mut owned_sizes = BTreeMap::new();
+  let mut owned_prefixes = BTreeMap::new();
   let keys: Vec<_> = entries
     .0
     .range(prefix.to_owned()..)
@@ -789,6 +803,9 @@ fn member_files(
     let entry = entries.take(&name)?;
     match short {
       "transcript.md" => stream(zip, entry, &mut io::sink(), || app.lifecycle.stop.is_cancelled())?,
+      "blobs/.blobs.json" => {
+        blobs_manifest = Some(read_meta::<OwnerBlobSnapshot>(zip, entry, metadata_bytes, MAX_METADATA)?)
+      }
       "blobs/.library.json" => {
         library = Some(read_meta::<Value>(zip, entry, metadata_bytes, MAX_METADATA)?)
       }
@@ -823,6 +840,7 @@ fn member_files(
           }
           result.owned.insert(filename.to_owned());
           owned_sizes.insert(filename.to_owned(), entry.1);
+          owned_prefixes.insert(filename.to_owned(), sum.prefix);
           result.files.push(OwnedFile { name: short.into(), data: FileData::Verified(entry.0) });
         } else if let Some(id) = filename.strip_suffix(".json").filter(|id| blobs::is_blob_id(id)) {
           let sidecar: Blob = read_meta(zip, entry, metadata_bytes, 64 << 10)?;
@@ -879,63 +897,189 @@ fn member_files(
       _ => return Err(invalid()),
     }
   }
-  for (blob_id, mut blob) in sidecars {
-    if blob.linked {
-      if result.owned.contains(&blob_id) {
-        return Err(invalid());
-      }
-      result.links.insert(format!("file:{blob_id}"));
-      inactive.push(json!({"kind":"file","id":blob_id,"path":blob.path}));
-    } else {
-      if owned_sizes.get(&blob_id) != Some(&(blob.byte_count as u64)) {
-        return Err(invalid());
-      }
-      if websites.contains(&blob_id) {
-        continue;
-      }
-      blob.path = app.data_dir.blobs(id).join(&blob_id).to_str().ok_or_else(invalid)?.to_owned();
-      result.files.push(rewritten(format!("blobs/{blob_id}.json"), &blob)?);
+  if let Some(snapshot) = blobs_manifest {
+    if library.is_some() || !sidecars.is_empty() || !websites.is_empty() {
+      return Err(invalid());
     }
-  }
-  for website in websites {
-    result.links.insert(format!("website:{website}"));
-    inactive.push(json!({"kind":"website","id":website}));
-    if let Some(file) =
-      result.files.iter_mut().find(|entry| entry.name == format!("blobs/{website}"))
-    {
-      file.name = format!("blobs/.archive-captures/websites/{website}");
-    }
-    result.owned.remove(&website);
-  }
-  if let Some(mut library) = library {
-    if library["version"] != 1 {
+    if snapshot.version != 1 {
       return Err(version());
     }
-    let fields = library["entries"].as_object().ok_or_else(invalid)?;
-    for blob in fields.keys() {
-      if !blobs::is_blob_id(blob)
-        || !(result.owned.contains(blob)
-          || result.links.contains(&format!("file:{blob}"))
-          || result.links.contains(&format!("website:{blob}")))
-      {
+    let mut folder_map = BTreeMap::new();
+    for mut folder in snapshot.folders {
+      if let Some(path) = folder.linked_path.take() {
+        result.links.insert(format!("folder:{}", folder.id));
+        inactive.push(json!({"kind":"folder","id":folder.id,"path":path}));
+        folder.aliases.clear();
+      } else if !folder.aliases.is_empty() {
+        return Err(invalid());
+      }
+      if folder_map.insert(folder.id.clone(), folder).is_some() {
         return Err(invalid());
       }
     }
-    if let Some(folders) = library["folders"].as_object_mut() {
-      for (folder_id, folder) in folders {
-        if let Some(path) = folder["linked_path"].as_str() {
-          result.links.insert(format!("folder:{folder_id}"));
-          inactive.push(json!({"kind":"folder","id":folder_id,"path":path}));
-          let obj = folder.as_object_mut().ok_or_else(invalid)?;
-          obj.remove("linked_path");
-          obj.remove("aliases");
-        } else if folder["aliases"].as_object().is_some_and(|aliases| !aliases.is_empty()) {
-          return Err(invalid());
+    blobs::library::validate_folder_graph(&folder_map).map_err(|_| invalid())?;
+    let mut seen_bookmarks = BTreeSet::new();
+    for bm in &snapshot.bookmarks {
+      if !seen_bookmarks.insert(bm.id.clone()) {
+        return Err(invalid());
+      }
+    }
+    let mut seen_blobs = BTreeSet::new();
+    let mut active_blobs = Vec::new();
+    for mut blob in snapshot.blobs {
+      if !blobs::is_blob_id(&blob.blob_id) || !seen_blobs.insert(blob.blob_id.clone()) {
+        return Err(invalid());
+      }
+      if blob.folder_id.as_ref().is_some_and(|fid| !folder_map.contains_key(fid)) {
+        return Err(invalid());
+      }
+      match blob.kind {
+        BlobKind::Link => {
+          if result.owned.contains(&blob.blob_id) {
+            return Err(invalid());
+          }
+          result.links.insert(format!("file:{}", blob.blob_id));
+          inactive.push(json!({"kind":"file","id":blob.blob_id,"path":blob.source_path}));
+        }
+        BlobKind::Website => {
+          if result.owned.contains(&blob.blob_id) {
+            return Err(invalid());
+          }
+          result.links.insert(format!("website:{}", blob.blob_id));
+          inactive.push(json!({"kind":"website","id":blob.blob_id,"url":blob.url}));
+        }
+        BlobKind::File => {
+          if owned_sizes.get(&blob.blob_id) != Some(&blob.byte_count) {
+            return Err(invalid());
+          }
+          blob.source_path = None;
+          blob.url = None;
+          active_blobs.push(blob);
         }
       }
     }
-    crate::storage::blobs::library::validate_archive(&library).map_err(|_| invalid())?;
-    result.files.push(rewritten("blobs/.library.json".into(), &library)?);
+    for owned_id in &result.owned {
+      if !seen_blobs.contains(owned_id) {
+        let prefix = owned_prefixes.get(owned_id).map(Vec::as_slice).unwrap_or(&[]);
+        active_blobs.push(BlobRecord {
+          blob_id: owned_id.clone(),
+          kind: BlobKind::File,
+          mime_type: blobs::sniff_mime_type(prefix).to_owned(),
+          byte_count: owned_sizes.get(owned_id).copied().unwrap_or(0),
+          source_path: None,
+          url: None,
+          visible: false,
+          pinned: false,
+          name: None,
+          display_name: None,
+          folder_id: None,
+          modified_at: 0,
+          library_recorded: false,
+        });
+      }
+    }
+    result.blobs = OwnerBlobSnapshot {
+      version: 1,
+      blobs: active_blobs,
+      folders: folder_map.into_values().collect(),
+      bookmarks: snapshot.bookmarks,
+    };
+  } else {
+    let mut file_sidecars: BTreeMap<String, Blob> = BTreeMap::new();
+    for (blob_id, blob) in sidecars {
+      if blob.linked {
+        if result.owned.contains(&blob_id) {
+          return Err(invalid());
+        }
+        result.links.insert(format!("file:{blob_id}"));
+        inactive.push(json!({"kind":"file","id":blob_id,"path":blob.path}));
+      } else {
+        if owned_sizes.get(&blob_id) != Some(&(blob.byte_count as u64)) {
+          return Err(invalid());
+        }
+        if websites.contains(&blob_id) {
+          continue;
+        }
+        file_sidecars.insert(blob_id, blob);
+      }
+    }
+    for website in websites {
+      result.links.insert(format!("website:{website}"));
+      inactive.push(json!({"kind":"website","id":website}));
+      if let Some(file) =
+        result.files.iter_mut().find(|entry| entry.name == format!("blobs/{website}"))
+      {
+        file.name = format!("blobs/.archive-captures/websites/{website}");
+      }
+      result.owned.remove(&website);
+    }
+    let parsed_library = if let Some(mut library) = library {
+      if library["version"] != 1 {
+        return Err(version());
+      }
+      let fields = library["entries"].as_object().ok_or_else(invalid)?;
+      for blob in fields.keys() {
+        if !blobs::is_blob_id(blob)
+          || !(result.owned.contains(blob)
+            || result.links.contains(&format!("file:{blob}"))
+            || result.links.contains(&format!("website:{blob}")))
+        {
+          return Err(invalid());
+        }
+      }
+      if let Some(folders) = library["folders"].as_object_mut() {
+        for (folder_id, folder) in folders {
+          if let Some(path) = folder["linked_path"].as_str() {
+            result.links.insert(format!("folder:{folder_id}"));
+            inactive.push(json!({"kind":"folder","id":folder_id,"path":path}));
+            let obj = folder.as_object_mut().ok_or_else(invalid)?;
+            obj.remove("linked_path");
+            obj.remove("aliases");
+          } else if folder["aliases"].as_object().is_some_and(|aliases| !aliases.is_empty()) {
+            return Err(invalid());
+          }
+        }
+      }
+      crate::storage::blobs::library::validate_archive(&library).map_err(|_| invalid())?;
+      let parsed: crate::storage::blobs::library::LegacyLibrary =
+        serde_json::from_value(library).map_err(|_| invalid())?;
+      Some(parsed)
+    } else {
+      None
+    };
+
+    let mut active_blobs = Vec::new();
+    for owned_id in &result.owned {
+      let prefix = owned_prefixes.get(owned_id).map(Vec::as_slice).unwrap_or(&[]);
+      let mime_type = file_sidecars
+        .get(owned_id)
+        .filter(|b| b.mime_type != blobs::WEBSITE_MIME)
+        .map(|b| b.mime_type.clone())
+        .unwrap_or_else(|| blobs::sniff_mime_type(prefix).to_owned());
+      let byte_count = owned_sizes.get(owned_id).copied().unwrap_or(0);
+      let lib_entry = parsed_library.as_ref().and_then(|lib| lib.entries.get(owned_id));
+      let folder_id = parsed_library.as_ref().and_then(|lib| lib.locations.get(owned_id)).cloned();
+      active_blobs.push(BlobRecord {
+        blob_id: owned_id.clone(),
+        kind: BlobKind::File,
+        mime_type,
+        byte_count,
+        source_path: None,
+        url: None,
+        visible: lib_entry.is_some_and(|e| e.visible),
+        pinned: lib_entry.is_some_and(|e| e.pinned),
+        name: lib_entry.and_then(|e| e.name.clone()),
+        display_name: lib_entry.and_then(|e| e.display_name.clone()),
+        folder_id,
+        modified_at: 0,
+        library_recorded: lib_entry.is_some(),
+      });
+    }
+    let (folders, bookmarks) = match parsed_library {
+      Some(lib) => (lib.folders.into_values().collect(), lib.bookmarks.into_values().collect()),
+      None => (Vec::new(), Vec::new()),
+    };
+    result.blobs = OwnerBlobSnapshot { version: 1, blobs: active_blobs, folders, bookmarks };
   }
   if !inactive.is_empty() {
     result.files.push(rewritten("blobs/.archive-inactive.json".into(), &inactive)?);
@@ -981,7 +1125,7 @@ struct BlobHash {
 }
 impl Write for BlobHash {
   fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-    let prefix = 256usize.saturating_sub(self.prefix.len()).min(data.len());
+    let prefix = 512usize.saturating_sub(self.prefix.len()).min(data.len());
     self.prefix.extend_from_slice(&data[..prefix]);
     self.digest.update(data);
     Ok(data.len())

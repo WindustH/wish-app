@@ -40,6 +40,7 @@ mod m0018_chat_run_settlement;
 mod m0019_custom_instructions;
 mod m0020_queued_delivery;
 mod m0021_run_budgets;
+mod m0022_blob_metadata_sqlite;
 
 use crate::utils::atomic_file;
 use rusqlite::Connection;
@@ -57,6 +58,8 @@ pub struct Data<'a> {
   pub management: Option<&'a Connection>,
   /// `wish.sqlite`: sessions themselves.
   pub wish: Option<&'a Connection>,
+  /// Data directory containing `blobs/`, `shell/`, etc.
+  pub data_dir: &'a Path,
 }
 
 type Apply = fn(&mut Data) -> Result<(), String>;
@@ -98,6 +101,7 @@ const STEPS: &[Step] = &[
   Step::fence(m0019_custom_instructions::SUMMARY, m0019_custom_instructions::apply),
   Step::fence(m0020_queued_delivery::SUMMARY, m0020_queued_delivery::apply),
   Step::fence(m0021_run_budgets::SUMMARY, m0021_run_budgets::apply),
+  Step::data(m0022_blob_metadata_sqlite::SUMMARY, m0022_blob_metadata_sqlite::apply),
 ];
 
 /// The format this build reads.
@@ -115,7 +119,10 @@ pub fn run(config_path: &Path) -> Result<(), String> {
   let Ok(source) = std::fs::read(config_path) else { return Ok(()) };
   let Ok(mut config) = serde_json::from_slice::<Value>(&source) else { return Ok(()) };
   let data_dir = PathBuf::from(config.get("data_dir").and_then(Value::as_str).unwrap_or("data"));
-  let Some(from) = plan(&data_dir)? else { return m0015_remove_groups::cleanup(&data_dir) };
+  let Some(from) = plan(&data_dir)? else {
+    m0015_remove_groups::cleanup(&data_dir)?;
+    return m0022_blob_metadata_sqlite::cleanup(&data_dir);
+  };
   eprintln!("migrating {} from format {from} to {LATEST}:", data_dir.display());
   for (index, step) in STEPS.iter().enumerate().skip(from as usize) {
     eprintln!("  {}: {}", index + 1, step.summary);
@@ -126,6 +133,7 @@ pub fn run(config_path: &Path) -> Result<(), String> {
   if !STEPS[from as usize..].iter().any(|step| step.changes_data) {
     write_version(&data_dir, LATEST)?;
     m0015_remove_groups::cleanup(&data_dir)?;
+    m0022_blob_metadata_sqlite::cleanup(&data_dir)?;
     eprintln!("marked current; pre-upgrade copy: {}", backup.display());
     return Ok(());
   }
@@ -140,9 +148,10 @@ pub fn run(config_path: &Path) -> Result<(), String> {
   };
   let (mut management, mut wish) = (open(MANAGEMENT)?, open(WISH)?);
   let before = config.clone();
-  apply_steps(from, &mut config, management.as_mut(), wish.as_mut(), &backup)?;
+  apply_steps(from, &mut config, management.as_mut(), wish.as_mut(), &data_dir, &backup)?;
   commit(config_path, (config != before).then_some(&config), &data_dir)?;
   m0015_remove_groups::cleanup(&data_dir)?;
+  m0022_blob_metadata_sqlite::cleanup(&data_dir)?;
   eprintln!("migrated; the copy taken before is in {}", backup.display());
   // Steps often delete, and some change how the file is laid out, which only a VACUUM applies. It
   // cannot run inside a transaction, and failing it loses nothing.
@@ -178,12 +187,14 @@ fn apply_steps(
   config: &mut Value,
   management: Option<&mut Connection>,
   wish: Option<&mut Connection>,
+  data_dir: &Path,
   backup: &Path,
 ) -> Result<(), String> {
   let failed = |error: rusqlite::Error| unchanged(error.to_string(), backup);
   let management = management.map(Connection::transaction).transpose().map_err(failed)?;
   let wish = wish.map(Connection::transaction).transpose().map_err(failed)?;
-  let mut data = Data { config, management: management.as_deref(), wish: wish.as_deref() };
+  let mut data =
+    Data { config, management: management.as_deref(), wish: wish.as_deref(), data_dir };
   for (index, step) in STEPS.iter().enumerate().skip(from as usize) {
     (step.apply)(&mut data)
       .map_err(|error| unchanged(format!("step {}: {error}", index + 1), backup))?;

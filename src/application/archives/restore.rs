@@ -149,6 +149,7 @@ fn verify_plan(app: &App, id: &str, plan: &Plan) -> Result<(), Error> {
 }
 fn check_target(app: &App, id: &str) -> Result<(), Error> {
   if Session::restore_collision(&app.storage, id)?
+    || app.management.has_owner_blobs(id)?
     || files::exists(&app.data_dir.blobs(id))?
     || files::exists(&app.data_dir.shell(id))?
   {
@@ -365,11 +366,13 @@ fn install(app: &App, intent: &RestoreIntent, mut plan: Plan) -> Result<(), Erro
   )?;
   files::install(app, intent, &stage)?;
   let mut sessions = Vec::with_capacity(intent.targets.len());
+  let mut blobs = Vec::with_capacity(intent.targets.len());
   for (id, member) in &plan.package.members {
     let descriptor = safe_descriptor(app, member.descriptor.clone(), &plan.package);
     let session = Session::load(app.storage.clone(), id).map_err(Error::internal)?;
     sessions
       .push((id.clone(), json!({"session":descriptor,"status":StatusView::restored(&session)})));
+    blobs.push((id.clone(), member.blobs.clone()));
   }
   // FULL checkpoint syncs the engine WAL and database, even though ordinary commits use NORMAL.
   // The filesystem side has synced payloads and affected directories before this barrier.
@@ -390,6 +393,7 @@ fn install(app: &App, intent: &RestoreIntent, mut plan: Plan) -> Result<(), Erro
     &plan.destination,
     &plan.package.folders,
     &sessions,
+    &blobs,
     &plan.result,
   )?;
   fault("published");

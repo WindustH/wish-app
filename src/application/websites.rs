@@ -5,7 +5,10 @@ use super::{
   attachments,
   error::{ApplicationError, blocking},
 };
-use crate::storage::blobs;
+use crate::storage::{
+  blobs,
+  management::{ManagementStore, blobs::BlobKind},
+};
 use reqwest::Url;
 use serde::Deserialize;
 use std::{
@@ -16,8 +19,6 @@ use std::{
 };
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::sync::CancellationToken;
-
-use blobs::{WEBSITE_MIME, WEBSITE_PREFIX};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -67,19 +68,15 @@ pub async fn create(
   )?;
   attachments::require_owner(app, owner).await?;
   let slot = app.get_session(owner).await?;
+  let owner_id = owner.to_owned();
   let guard = slot.blob_publication.clone().read_owned().await;
   blocking(move || {
     let _guard = guard;
     slot.require_live()?;
-    let bytes = format!("{WEBSITE_PREFIX}{}\n{}", uuid::Uuid::new_v4(), url);
-    let blob = blobs::save_website(&slot.blob_dir, bytes.as_bytes())?;
-    let publish = || -> Result<(), ApplicationError> {
-      slot.aliases.blob(&blob.id)?;
-      blobs::library::record_in_folder(&slot.blob_dir, &blob.id, Some(name), input.parent)?;
-      Ok(())
-    };
-    if let Err(error) = publish() {
-      blobs::library::delete(&slot.blob_dir, &blob.id)?;
+    let blob =
+      blobs::save_website(&slot.management, &owner_id, url.as_str(), name, input.parent)?;
+    if let Err(error) = slot.aliases.blob(&blob.id) {
+      let _ = blobs::library::delete(&slot.management, &owner_id, &slot.blob_dir, &blob.id);
       return Err(error);
     }
     Ok(blob)
@@ -88,7 +85,7 @@ pub async fn create(
 }
 
 pub enum PreviewTarget {
-  Upstream { url: Url, entry: PathBuf },
+  Upstream { url: Url, management: Arc<ManagementStore>, owner: String, blob_id: String },
   StaticDir { root: PathBuf, entry: PathBuf, entry_path: String },
   StaticBlob { file: PathBuf },
 }
@@ -123,11 +120,16 @@ impl PreviewTarget {
   }
 
   pub async fn available(&self) -> bool {
-    let path = match self {
-      Self::Upstream { entry, .. } | Self::StaticDir { entry, .. } => entry,
-      Self::StaticBlob { file } => file,
-    };
-    tokio::fs::try_exists(path).await.unwrap_or(false)
+    match self {
+      Self::Upstream { management, owner, blob_id, .. } => {
+        let management = management.clone();
+        let owner = owner.clone();
+        let blob_id = blob_id.clone();
+        blocking(move || Ok(management.blob_exists(&owner, &blob_id)?)).await.unwrap_or(false)
+      }
+      Self::StaticDir { entry, .. } => tokio::fs::try_exists(entry).await.unwrap_or(false),
+      Self::StaticBlob { file } => tokio::fs::try_exists(file).await.unwrap_or(false),
+    }
   }
 
   pub(crate) async fn open_static(&self, raw_path: &str) -> Result<StaticFile, StaticError> {
@@ -313,23 +315,30 @@ pub async fn read(
   owner: &str,
   id: &str,
 ) -> Result<PreviewTarget, ApplicationError> {
-  let source = attachments::open(app, owner, id).await?;
-  let dir = app.data_dir.blobs(owner);
-  if source.mime_type == WEBSITE_MIME && source.length <= 8300 {
-    let mut text = String::new();
-    source.file.take(8301).read_to_string(&mut text).await.map_err(ApplicationError::internal)?;
-    let (key, raw) = text
-      .strip_prefix(WEBSITE_PREFIX)
-      .and_then(|s| s.split_once('\n'))
+  attachments::require_owner(app, owner).await?;
+  if !blobs::is_blob_id(id) {
+    return Err(ApplicationError::not_found());
+  }
+  let management = app.management.clone();
+  let owner_id = owner.to_owned();
+  let blob_id = id.to_owned();
+  let record = blocking(move || Ok(management.get_blob(&owner_id, &blob_id)?))
+    .await?
+    .ok_or_else(ApplicationError::not_found)?;
+  if record.kind == BlobKind::Website {
+    let raw = record
+      .url
+      .as_deref()
       .ok_or_else(|| ApplicationError::invalid("Invalid website resource"))?;
-    uuid::Uuid::parse_str(key)
-      .map_err(|_| ApplicationError::invalid("Invalid website resource"))?;
     return Ok(PreviewTarget::Upstream {
       url: address(raw)?,
-      entry: blobs::description_path(&dir, id),
+      management: app.management.clone(),
+      owner: owner.to_owned(),
+      blob_id: id.to_owned(),
     });
   }
-  let linked = blobs::read_description(&dir, id).await.ok().is_some_and(|blob| blob.linked);
+  let source = attachments::open(app, owner, id).await?;
+  let linked = record.kind == BlobKind::Link;
   let is_html = if source.mime_type == "text/html" {
     true
   } else if matches!(
@@ -341,10 +350,7 @@ pub async fn read(
     if linked_html {
       true
     } else {
-      let dir_clone = dir.clone();
-      let blob_id = id.to_owned();
-      let (entry, _) = blocking(move || Ok(blobs::library::item(&dir_clone, &blob_id)?)).await?;
-      entry.display_name.or(entry.name).as_deref().is_some_and(is_html_extension)
+      record.display_name.or(record.name).as_deref().is_some_and(is_html_extension)
     }
   } else {
     false

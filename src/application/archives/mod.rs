@@ -140,7 +140,7 @@ pub async fn download(
       Ok((
         super::attachments::BlobReader {
           length,
-          file: tokio::fs::File::from_std(file),
+          content: super::attachments::BlobContent::File(tokio::fs::File::from_std(file)),
           path: root.join(relative),
           mime_type: "application/zip".into(),
           version: format!("\"{}\"", m["sha256"].as_str().unwrap_or(&id)),
@@ -159,7 +159,7 @@ pub async fn download(
   Ok((
     super::attachments::BlobReader {
       length: file.metadata().await.map_err(Error::internal)?.len(),
-      file,
+      content: super::attachments::BlobContent::File(file),
       path,
       mime_type: "application/zip".into(),
       version: format!("\"{}\"", m["sha256"].as_str().unwrap_or(id)),
@@ -346,30 +346,26 @@ pub async fn recover(app: &Arc<App>) -> Result<(), Error> {
 pub(super) async fn reap_restores(app: &Arc<App>) -> Result<(), Error> {
   restore::reap(app).await
 }
-pub(super) fn library_files(w: &mut Writer, dir: &Path, ids: &[String]) -> Result<(), Error> {
-  let meta = match std::fs::symlink_metadata(dir.join(".library.json")) {
-    Ok(m) if m.is_file() => {
-      let bytes =
-        crate::utils::bounded_file::read_sync(&dir.join(".library.json"), 16 * 1024 * 1024)
-          .map_err(Error::internal)?;
-      serde_json::from_slice::<Value>(&bytes).map_err(Error::internal)?
+pub(super) fn library_files(
+  app: &App,
+  owner: &str,
+  w: &mut Writer,
+  dir: &Path,
+  ids: &[String],
+) -> Result<(), Error> {
+  let snapshot = app.management.subset_blob_snapshot(owner, ids)?;
+  for blob in &snapshot.blobs {
+    if blob.kind == crate::storage::management::blobs::BlobKind::Link
+      && let Some(path) = &blob.source_path
+      && let Some(links) = w.manifest["external_links"].as_array_mut()
+    {
+      links.push(json!({"id":blob.blob_id,"path":path}));
     }
-    Ok(_) => return Err(Error::invalid("invalid Library metadata")),
-    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Value::Null,
-    Err(e) => return Err(Error::internal(e)),
-  };
-  let mut subset = json!({"entries":{},"locations":{}});
-  for id in ids {
-    for field in ["entries", "locations"] {
-      if let Some(value) = meta[field].get(id) {
-        subset[field][id] = value.clone();
-      }
-    }
-    w.tree(dir, Path::new(id), "blobs")?;
-    let description = crate::storage::blobs::description_path(dir, id);
-    w.tree(dir, description.strip_prefix(dir).map_err(Error::internal)?, "blobs")?;
   }
-  w.json("blobs/.library.json", &subset)
+  for id in ids {
+    w.tree(dir, Path::new(id), "blobs")?;
+  }
+  w.json("blobs/.blobs.json", &serde_json::to_value(&snapshot).map_err(Error::internal)?)
 }
 
 pub(super) fn usage(app: &App, path: &Path) -> Result<(i64, i64, Value), Error> {

@@ -2,13 +2,14 @@
 use crate::{
   protocol::error::Error,
   protocol::{ContentBlock, Message},
-  storage::blobs,
+  storage::{blobs, management::ManagementStore},
 };
 use base64::Engine;
 use serde_json::Value;
 use std::{
   collections::BTreeMap,
   path::{Path, PathBuf},
+  sync::Arc,
 };
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ImageProjection {
@@ -24,6 +25,8 @@ pub(super) enum ImageProjection {
 pub(super) async fn project_images(
   models: &BTreeMap<String, Value>,
   model: &str,
+  management: &Arc<ManagementStore>,
+  owner: &str,
   blob_dir: &Path,
   rejected: bool,
   messages: &mut [Message],
@@ -96,24 +99,29 @@ pub(super) async fn project_images(
             if matches!(projection, ImageProjection::SendSuffix(start) if index < start) {
               Some(ContentBlock::Image { mime_type, data_base64: String::new() })
             } else if projection != ImageProjection::Inspect {
-              let bytes = crate::utils::bounded_file::read(&path, byte_count)
-                .await
-                .map_err(|error| Error::Build(format!("read stored image: {error}")))?;
-              Some(
-                crate::utils::blocking::cpu(move || {
-                  if bytes.len() != byte_count || blobs::blob_id(&bytes) != blob_id {
-                    return Err(Error::Build("stored image integrity mismatch".into()));
-                  }
-                  let mime = crate::utils::image_format::supported_mime(&bytes)
-                    .ok_or_else(|| Error::Build("invalid stored image format".into()))?;
-                  Ok(ContentBlock::Image {
-                    mime_type: mime.into(),
-                    data_base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+              match crate::utils::bounded_file::read(&path, byte_count).await {
+                Ok(bytes) => Some(
+                  crate::utils::blocking::cpu(move || {
+                    if bytes.len() != byte_count || blobs::blob_id(&bytes) != blob_id {
+                      return Err(Error::Build("stored image integrity mismatch".into()));
+                    }
+                    let mime = crate::utils::image_format::supported_mime(&bytes)
+                      .ok_or_else(|| Error::Build("invalid stored image format".into()))?;
+                    Ok(ContentBlock::Image {
+                      mime_type: mime.into(),
+                      data_base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+                    })
                   })
-                })
-                .await
-                .map_err(|e| Error::Build(e.to_string()))??,
-              )
+                  .await
+                  .map_err(|e| Error::Build(e.to_string()))??,
+                ),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                  remaining += wire_bytes;
+                  omitted = Some("stored image file is missing from disk");
+                  None
+                }
+                Err(error) => return Err(Error::Build(format!("read stored image: {error}"))),
+              }
             } else {
               Some(ContentBlock::ImageRef { blob_id, byte_count, mime_type, dimensions })
             }
@@ -159,10 +167,14 @@ pub(super) async fn project_images(
           let path = blob_dir.join(&id);
           if matches!(projection, ImageProjection::Send | ImageProjection::SendSuffix(_)) {
             let directory = blob_dir.to_path_buf();
-            crate::utils::blocking::io(move || blobs::save_image_bytes(&directory, &bytes))
-              .await
-              .map_err(|e| Error::Build(e.to_string()))?
-              .map_err(|e| Error::Build(e.to_string()))?;
+            let db = management.clone();
+            let owner_id = owner.to_owned();
+            crate::utils::blocking::io(move || {
+              blobs::save_image_bytes(&db, &owner_id, &directory, &bytes)
+            })
+            .await
+            .map_err(|e| Error::Build(e.to_string()))?
+            .map_err(|e| Error::Build(e.to_string()))?;
           }
           (path, image)
         }
@@ -200,7 +212,12 @@ pub struct ImageDelivery {
 
 /// Save image input and its path notice together, before it enters session history.
 /// Repeated admission (input endpoint -> session queue) is idempotent.
-pub async fn retain_input(blob_dir: &Path, message: &mut Message) -> Result<(), Error> {
+pub async fn retain_input(
+  management: &Arc<ManagementStore>,
+  owner: &str,
+  blob_dir: &Path,
+  message: &mut Message,
+) -> Result<(), Error> {
   if matches!(message, Message::User { metadata, .. } if metadata["tool_name"] == "view_image") {
     return Ok(());
   }
@@ -226,8 +243,10 @@ pub async fn retain_input(blob_dir: &Path, message: &mut Message) -> Result<(), 
       .await
       .map_err(Error::Build)?;
       let directory = blob_dir.to_path_buf();
+      let db = management.clone();
+      let owner_id = owner.to_owned();
       crate::utils::blocking::io(move || {
-        blobs::save_image_bytes(&directory, &prepared.bytes)
+        blobs::save_image_bytes(&db, &owner_id, &directory, &prepared.bytes)
           .map_err(|e| Error::Build(e.to_string()))?;
         Ok::<_, Error>(ContentBlock::ImageRef {
           mime_type: prepared.mime.into(),

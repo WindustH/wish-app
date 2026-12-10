@@ -395,8 +395,13 @@ pub(super) async fn send_inner(
   let text = input.text;
   let publication = recipient.publication().await?;
   recipient.require_live()?;
+  let management = app.management.clone();
   let (sender_alias, text, publication) = blocking(move || {
-    Ok((aliases.session(&sender_id)?, aliases.receive(&source_aliases, &text)?, publication))
+    Ok((
+      aliases.session(&sender_id)?,
+      aliases.receive(&source_aliases, &management, &text)?,
+      publication,
+    ))
   })
   .await?;
   let heading =

@@ -421,6 +421,9 @@ pub(super) async fn detach_files(
   if let Some(path) = &temp {
     super::session_temp::validate(id, path)?;
   }
+  let management = app.management.clone();
+  let owner = id.to_owned();
+  blocking(move || Ok(management.delete_owner_blobs(&owner)?)).await?;
   for dir in temp.into_iter().chain([app.data_dir.shell(id), app.data_dir.blobs(id)]) {
     super::session_reclaim::detach(app, &dir).await?;
   }

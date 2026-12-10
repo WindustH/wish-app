@@ -79,10 +79,13 @@ pub async fn ask(
   let mut request = blocking(move || Ok(sender.build_context_snapshot()?)).await?;
   request.stream = input.stream;
   append_ask_messages(&mut request.conversation, input)?;
-  let model =
-    super::session_model::SessionModel::new(provider, app.data_dir.blobs(&id), |client| {
-      client.clone().with_session_id(id.clone())
-    });
+  let model = super::session_model::SessionModel::new(
+    provider,
+    app.management.clone(),
+    id.clone(),
+    app.data_dir.blobs(&id),
+    |client| client.clone().with_session_id(id.clone()),
+  );
   crate::executor::model::stateless::omit_unsupported_side_call_tools(&model, &mut request);
   let response = app.lifecycle.until_shutdown(model.call(&request)).await??;
   Ok(response)

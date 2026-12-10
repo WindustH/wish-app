@@ -50,11 +50,12 @@ pub async fn link_path(
   let publication = slot.publication().await?;
   slot.require_live()?;
   let resolve_slot = slot.clone();
+  let owner_id = id.to_owned();
   let parent = input.parent;
   let destination = parent.clone();
   let path = blocking(move || {
     resolve_slot.require_live()?;
-    library::check_parent(&resolve_slot.blob_dir, destination.as_deref())?;
+    library::check_parent(&resolve_slot.management, &owner_id, destination.as_deref())?;
     resolve_slot.aliases.expand(&input.path)
   })
   .await?;
@@ -68,12 +69,16 @@ pub async fn link_path(
       ApplicationError::invalid(format!("cannot access path: {error}"))
     }
   })?;
+  let owner_id = id.to_owned();
   if metadata.is_dir() {
     return blocking(move || {
       let _publication = publication;
       slot.require_live()?;
-      let folder =
-        linked_folders::create(&slot.blob_dir, linked_folders::Link { path, name: None, parent })?;
+      let folder = linked_folders::create(
+        &slot.management,
+        &owner_id,
+        linked_folders::Link { path, name: None, parent },
+      )?;
       Ok(LinkedItem::Folder { folder })
     })
     .await;
@@ -81,14 +86,14 @@ pub async fn link_path(
   if !metadata.is_file() {
     return Err(ApplicationError::invalid("path must be a regular file or directory"));
   }
-  let blob = blobs::linked::register(&slot.blob_dir, &path).await?;
+  let blob = blobs::linked::register(&app.management, id, &path).await?;
   blocking(move || {
     let _publication = publication;
     slot.require_live()?;
     slot.aliases.blob(&blob.id)?;
     let name =
       std::path::Path::new(&blob.path).file_name().map(|name| name.to_string_lossy().into_owned());
-    library::record_in_folder(&slot.blob_dir, &blob.id, name, parent)?;
+    library::record_in_folder(&slot.management, &owner_id, &blob.id, name, parent)?;
     Ok(LinkedItem::File { blob })
   })
   .await
@@ -100,11 +105,12 @@ pub async fn link_folder(
 ) -> Result<library::Folder, ApplicationError> {
   let slot = owner(app, id).await?;
   let publication = slot.publication().await?;
+  let owner_id = id.to_owned();
   blocking(move || {
     let _publication = publication;
     slot.require_live()?;
     input.path = slot.aliases.expand(&input.path)?;
-    Ok(linked_folders::create(&slot.blob_dir, input)?)
+    Ok(linked_folders::create(&slot.management, &owner_id, input)?)
   })
   .await
 }
@@ -127,10 +133,12 @@ pub async fn browse(
   query: Browse,
 ) -> Result<linked_folders::Page, ApplicationError> {
   let slot = owner(app, id).await?;
+  let owner_id = id.to_owned();
   blocking(move || {
     slot.require_live()?;
     Ok(linked_folders::list(
-      &slot.blob_dir,
+      &slot.management,
+      &owner_id,
       &folder,
       &query.path,
       query.after.as_deref(),
@@ -153,10 +161,11 @@ pub async fn rename_child(
 ) -> Result<(), ApplicationError> {
   let slot = owner(app, id).await?;
   let publication = slot.publication().await?;
+  let owner_id = id.to_owned();
   blocking(move || {
     let _publication = publication;
     slot.require_live()?;
-    Ok(linked_folders::rename(&slot.blob_dir, &folder, &input.path, &input.name)?)
+    Ok(linked_folders::rename(&slot.management, &owner_id, &folder, &input.path, &input.name)?)
   })
   .await
 }
@@ -174,17 +183,20 @@ pub async fn open_child(
   let slot = owner(app, id).await?;
   let publication = slot.publication().await?;
   slot.require_live()?;
-  let directory = slot.blob_dir.clone();
+  let management = slot.management.clone();
+  let owner_id = id.to_owned();
   let (path, display_name) =
-    blocking(move || Ok(linked_folders::file(&directory, &folder, &input.path)?)).await?;
-  let blob = blobs::linked::register(&slot.blob_dir, &path).await?;
+    blocking(move || Ok(linked_folders::file(&management, &owner_id, &folder, &input.path)?))
+      .await?;
+  let blob = blobs::linked::register(&app.management, id, &path).await?;
   let blob_id = blob.id.clone();
+  let owner_id = id.to_owned();
   blocking(move || {
     let _publication = publication;
     slot.require_live()?;
     slot.aliases.blob(&blob_id)?;
     let name = std::path::Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned());
-    library::record_link_preview(&slot.blob_dir, &blob_id, name, display_name)?;
+    library::record_link_preview(&slot.management, &owner_id, &blob_id, name, display_name)?;
     Ok(())
   })
   .await?;
@@ -205,6 +217,7 @@ pub async fn add_bookmark(
 ) -> Result<Bookmark, ApplicationError> {
   let slot = owner(app, id).await?;
   let publication = slot.publication().await?;
+  let owner_id = id.to_owned();
   blocking(move || {
     let _publication = publication;
     slot.require_live()?;
@@ -239,7 +252,8 @@ pub async fn add_bookmark(
     let name: String =
       text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect();
     Ok(bookmarks::add(
-      &slot.blob_dir,
+      &slot.management,
+      &owner_id,
       Bookmark {
         id: format!("bookmark_{}", uuid::Uuid::new_v4()),
         seq: input.seq,
@@ -256,9 +270,10 @@ pub async fn add_bookmark(
 }
 pub async fn list_bookmarks(app: &Arc<App>, id: &str) -> Result<Vec<Bookmark>, ApplicationError> {
   let slot = owner(app, id).await?;
+  let owner_id = id.to_owned();
   blocking(move || {
     slot.require_live()?;
-    Ok(bookmarks::list(&slot.blob_dir)?)
+    Ok(bookmarks::list(&slot.management, &owner_id)?)
   })
   .await
 }
@@ -270,13 +285,14 @@ pub async fn edit_bookmark(
 ) -> Result<(), ApplicationError> {
   let slot = owner(app, id).await?;
   let publication = slot.publication().await?;
+  let owner_id = id.to_owned();
   blocking(move || {
     let _publication = publication;
     slot.require_live()?;
     if let Some(name) = name {
-      bookmarks::rename(&slot.blob_dir, &bookmark, &name)?;
+      bookmarks::rename(&slot.management, &owner_id, &bookmark, &name)?;
     } else {
-      bookmarks::delete(&slot.blob_dir, &bookmark)?;
+      bookmarks::delete(&slot.management, &owner_id, &bookmark)?;
     }
     Ok(())
   })
