@@ -32,7 +32,7 @@ impl SessionTransaction<'_, '_> {
   }
   pub(super) fn mark_tool_started(&mut self, call: &ToolCall) -> Result<(), SessionError> {
     self.update_execution(call, |execution| execution.started = true)?;
-    self.record_event(SessionEvent::ToolStarted(call.clone()))?;
+    self.record_event(SessionEvent::ToolStarted(call.started_preview()))?;
     Ok(())
   }
   pub(super) fn record_tool_outcome(
@@ -40,9 +40,13 @@ impl SessionTransaction<'_, '_> {
     call: &ToolCall,
     outcome: ToolOutcome,
   ) -> Result<(), SessionError> {
-    let settled = outcome.clone();
-    self.update_execution(call, |execution| execution.outcome = Some(settled))?;
-    self.record_event(SessionEvent::ToolFinished { call: call.clone(), outcome })?;
+    let status = Some(outcome.status_label().to_owned());
+    self.update_execution(call, |execution| execution.outcome = Some(outcome))?;
+    self.record_event(SessionEvent::ToolFinished {
+      call: call.identity(),
+      outcome: None,
+      status,
+    })?;
     Ok(())
   }
   /// Applies `update` to the execution of `call` in the running batch.

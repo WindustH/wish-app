@@ -52,7 +52,6 @@ impl Session {
     start: u64,
     end: u64,
     summary: Message,
-    response: crate::protocol::Response,
     call: ModelCallId,
   ) -> Result<(), SessionError> {
     self.update(move |transaction| {
@@ -90,7 +89,7 @@ impl Session {
           source_start: start,
           source_end: end,
           entry,
-          response: Box::new(response),
+          response: None,
         })?;
         Ok(())
       })

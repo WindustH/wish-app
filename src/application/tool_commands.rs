@@ -69,13 +69,10 @@ pub async fn execute(
   let _admission = (!matches!(capability, Capability::Browser | Capability::Blob))
     .then(|| slot.admit())
     .transpose()?;
-  let trace = super::command_trace::CommandTrace::start(&app, slot.clone(), call.clone()).await?;
+  super::command_trace::record_use(&slot, &call.name, call.arguments.clone()).await?;
   let control = ExecutionControl::new();
   let _cancel = control.cancel_on_drop();
   let outcome = app.lifecycle.until_shutdown(slot.tools.execute(&call, &control)).await?;
-  if let Err(error) = trace.finish(&outcome).await {
-    eprintln!("recording completed command: {error}");
-  }
   match outcome {
     ToolOutcome::Report { mut output, failed: false, .. } => {
       slot.aliases.shorten_value(&mut output);

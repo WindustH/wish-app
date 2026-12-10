@@ -2,7 +2,6 @@
 use super::{app::App, bridge_access, error::ApplicationError, session::SessionSlot};
 use crate::{
   executor::ExecutionControl,
-  session::ToolOutcome,
   task::{TaskError, TaskOperation},
 };
 use serde::{Deserialize, Serialize};
@@ -72,19 +71,11 @@ pub async fn as_session(
 ) -> Result<Value, ApplicationError> {
   let slot = bridge_access::authenticate_session(&app, &id, token).await?;
   let _admission = request.admit_start(&slot).await?;
-  let call = crate::session::ToolCall {
-    call_id: uuid::Uuid::new_v4().to_string(),
-    name: "task".into(),
-    arguments: serde_json::to_value(&request).map_err(ApplicationError::internal)?,
-  };
-  let trace = super::command_trace::CommandTrace::start(&app, slot.clone(), call).await?;
-  let result = execute_admitted(&app, slot, request, false).await;
-  let outcome = match &result {
-    Ok(output) => ToolOutcome::Success(output.clone()),
-    Err(error) => ToolOutcome::Failed(error.to_string()),
-  };
-  trace.finish(&outcome).await?;
-  result
+  if !matches!(request, TaskRequest::Execute { operation: TaskOperation::Poll { .. } }) {
+    let arguments = serde_json::to_value(&request).map_err(ApplicationError::internal)?;
+    super::command_trace::record_use(&slot, "task", arguments).await?;
+  }
+  execute_admitted(&app, slot, request, false).await
 }
 pub async fn as_user(
   app: Arc<App>,

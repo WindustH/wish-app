@@ -2,15 +2,11 @@
 use super::{
   app::App,
   bridge_access,
-  command_trace::CommandTrace,
   error::ApplicationError,
   peer_commands::{self as peers, Changes, List, NewSession, ParentChange, Send},
   session::SessionSlot,
 };
-use crate::{
-  protocol::Tool,
-  session::{ToolCall, ToolOutcome},
-};
+use crate::{protocol::Tool, session::ToolOutcome};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -143,24 +139,22 @@ async fn command(
   if !slot.get_descriptor().tools.shell {
     return Err(ApplicationError::shell_disabled());
   }
-  let call = ToolCall {
-    call_id: uuid::Uuid::new_v4().to_string(),
-    name: "session".into(),
-    arguments: serde_json::to_value(&request).map_err(ApplicationError::internal)?,
-  };
-  let trace = CommandTrace::start(&app, slot.clone(), call).await?;
+  let arguments = serde_json::to_value(&request).map_err(ApplicationError::internal)?;
+  super::command_trace::record_use(&slot, "session", arguments).await?;
   let result = app.lifecycle.until_shutdown(execute(app.clone(), slot.clone(), request)).await?;
-  let outcome = match &result {
-    Ok(value) => ToolOutcome::Success(value.clone()),
-    Err(error) => ToolOutcome::Failed(error.to_string()),
-  };
-  let outcome = super::env_aliases::shorten_outcome(&slot.aliases, &slot.management, outcome).await;
-  trace.finish(&outcome).await?;
   match result {
-    Ok(value) => Ok(match outcome {
-      ToolOutcome::SuccessWithProjection { model_output, .. } => model_output,
-      _ => value,
-    }),
+    Ok(value) => {
+      let outcome = super::env_aliases::shorten_outcome(
+        &slot.aliases,
+        &slot.management,
+        ToolOutcome::Success(value.clone()),
+      )
+      .await;
+      Ok(match outcome {
+        ToolOutcome::SuccessWithProjection { model_output, .. } => model_output,
+        _ => value,
+      })
+    }
     Err(error) => Err(error),
   }
 }

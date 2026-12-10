@@ -4,16 +4,46 @@ use crate::protocol::ContentBlock;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+fn default_tool_arguments() -> Value {
+  Value::Object(Default::default())
+}
+fn is_empty_tool_arguments(value: &Value) -> bool {
+  value.is_null() || value.as_object().is_some_and(|object| object.is_empty())
+}
+
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct ToolCall {
   pub call_id: String,
   pub name: String,
+  #[serde(default = "default_tool_arguments", skip_serializing_if = "is_empty_tool_arguments")]
   pub arguments: Value,
 }
 impl ToolCall {
   /// The arguments read as `T`, or why they do not fit it, as the model is told.
   pub fn parse_arguments<T: DeserializeOwned>(&self) -> Result<T, String> {
     serde_json::from_value(self.arguments.clone()).map_err(|error| error.to_string())
+  }
+  /// Identity only: full arguments live in `Entry::ToolUse`.
+  pub(crate) fn identity(&self) -> Self {
+    Self {
+      call_id: self.call_id.clone(),
+      name: self.name.clone(),
+      arguments: default_tool_arguments(),
+    }
+  }
+  /// Short display fields for live `ToolStarted` previews without copying full arguments.
+  pub(crate) fn started_preview(&self) -> Self {
+    let mut fields = serde_json::Map::new();
+    for key in ["query", "url", "path", "model"] {
+      if let Some(text) = self.arguments.get(key).and_then(Value::as_str) {
+        fields.insert(key.into(), Value::String(text.chars().take(160).collect()));
+      }
+    }
+    Self {
+      call_id: self.call_id.clone(),
+      name: self.name.clone(),
+      arguments: Value::Object(fields),
+    }
   }
 }
 
@@ -53,6 +83,18 @@ pub enum ToolOutcome {
 }
 
 impl ToolOutcome {
+  pub(crate) fn status_label(&self) -> &'static str {
+    match self {
+      Self::Success(_)
+      | Self::SuccessWithInput { .. }
+      | Self::SuccessWithMetadata { .. }
+      | Self::SuccessWithProjection { .. } => "success",
+      Self::Report { failed: true, .. } | Self::Failed(_) => "failed",
+      Self::Report { failed: false, .. } => "success",
+      Self::Cancelled => "cancelled",
+      Self::Unknown(_) => "unknown",
+    }
+  }
   pub(crate) fn metadata(&self) -> Value {
     match self {
       Self::Report { metadata, .. }

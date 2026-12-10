@@ -417,7 +417,7 @@ impl SessionTools {
           Err(error) => return ToolOutcome::Failed(error.to_string()),
         };
         match control
-          .run_until_cancelled(crate::application::blob_access::execute(&app, slot, request))
+          .run_until_cancelled(Box::pin(crate::application::blob_access::execute(&app, slot, request)))
           .await
         {
           Some(Ok(output)) => ToolOutcome::Success(output),
@@ -437,7 +437,7 @@ impl SessionTools {
           Err(error) => return ToolOutcome::Failed(error.to_string()),
         };
         match control
-          .run_until_cancelled(crate::application::session_access::execute(app, slot, request))
+          .run_until_cancelled(Box::pin(crate::application::session_access::execute(app, slot, request)))
           .await
         {
           Some(Ok(output)) => ToolOutcome::Success(output),
@@ -457,7 +457,7 @@ impl SessionTools {
           Err(error) => return ToolOutcome::Failed(error.to_string()),
         };
         match control
-          .run_until_cancelled(crate::application::task_access::execute(&app, slot, request, false))
+          .run_until_cancelled(Box::pin(crate::application::task_access::execute(&app, slot, request, false)))
           .await
         {
           Some(Ok(output)) => ToolOutcome::Report {

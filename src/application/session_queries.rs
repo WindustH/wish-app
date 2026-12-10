@@ -474,6 +474,7 @@ fn message_visible_bytes(message: &Message) -> usize {
     | Message::User { content, .. }
     | Message::Assistant { content, .. } => blocks_text_bytes(content),
     Message::Reasoning { plaintext, display, ciphertext, .. } => {
+      let display = Message::reasoning_display(plaintext, display);
       if !plaintext.is_empty() {
         plaintext.len()
       } else if !display.is_empty() {
@@ -497,8 +498,9 @@ fn message_preview(message: &Message) -> String {
     | Message::User { content, .. }
     | Message::Assistant { content, .. } => blocks_preview(content),
     Message::Reasoning { display, plaintext, ciphertext, .. } => {
+      let display = Message::reasoning_display(plaintext, display);
       let source = if !display.trim().is_empty() {
-        display.as_str()
+        display
       } else if !plaintext.trim().is_empty() {
         plaintext.as_str()
       } else if !ciphertext.is_empty() {

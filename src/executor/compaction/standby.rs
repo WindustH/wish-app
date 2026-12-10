@@ -13,7 +13,7 @@ use crate::executor::{
 };
 use crate::{
   protocol::{
-    ContentBlock, Message, Request, Response,
+    ContentBlock, Message, Request,
     model_use::{
       context::find_replay_unit_boundaries, stream::IncompleteReason, tool::tool_result_text,
     },
@@ -59,7 +59,6 @@ struct StandbySummaryResult {
   start: u64,
   end: u64,
   summary: Message,
-  response: Response,
   observation: CallObservation,
 }
 
@@ -221,7 +220,6 @@ async fn execute_standby_summary(
     start: plan.start,
     end: plan.end,
     summary: Message::User { metadata: Default::default(), content },
-    response,
     observation,
   })
 }
@@ -244,7 +242,6 @@ fn commit_standby_summary(
     result.start,
     result.end,
     result.summary,
-    result.response,
     call,
   )?;
   deliver_new_events(session, delivered, observe)

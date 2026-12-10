@@ -131,6 +131,7 @@ pub(crate) fn render_items(
           ReasoningOpaqueKind::OpenAiEncrypted,
           ciphertext,
         );
+        let display = Message::reasoning_display(plaintext, display);
         if let Some(item) = render_reasoning_item(plaintext, display, ciphertext, mode) {
           items.push(item);
         }

@@ -92,14 +92,28 @@ pub async fn timeline(
     for item in &matches {
       let Some(item) = reader.read_history_item(item.record.sequence)? else { continue };
       if let HistoryContent::Event(event) = &item.content {
-        let projected = if let crate::session::SessionEvent::CompactionSummary { response, source_start, source_end, .. } = event.as_ref() {
-          // Read the saved response, never the current generation. Only public summary text
-          // belongs in the timeline, not reasoning or provider replay data.
-          let messages = json!(&response.messages);
-          let content: Vec<Value> = messages.as_array().into_iter().flatten()
-            .filter_map(|message| message.get("Assistant"))
-            .filter_map(|message| message.get("content").and_then(Value::as_array))
-            .flatten().filter(|block| block.get("Text").is_some()).cloned().collect();
+        let projected = if let crate::session::SessionEvent::CompactionSummary { entry, response, source_start, source_end, .. } = event.as_ref() {
+          // Read only public summary text, never reasoning or provider replay data.
+          let content: Vec<Value> = if let Some(response) = response {
+            let messages = json!(&response.messages);
+            messages.as_array().into_iter().flatten()
+              .filter_map(|message| message.get("Assistant"))
+              .filter_map(|message| message.get("content").and_then(Value::as_array))
+              .flatten().filter(|block| block.get("Text").is_some()).cloned().collect()
+          } else if let Some(stored) = reader.get_entry(*entry)? {
+            match &stored.message {
+              crate::protocol::Message::User { content, .. }
+              | crate::protocol::Message::Assistant { content, .. }
+              | crate::protocol::Message::Developer { content, .. } => content
+                .iter()
+                .filter(|block| matches!(block, crate::protocol::ContentBlock::Text { .. }))
+                .map(|block| json!(block))
+                .collect(),
+              _ => Vec::new(),
+            }
+          } else {
+            Vec::new()
+          };
           Some(json!({"CompactionSummary":{"content":content,"source_start":source_start,"source_end":source_end}}))
         } else { web_event(event) };
         if let Some(event) = projected {

@@ -107,9 +107,10 @@ pub enum Message {
     /// The readable thinking text the wire gave and gets back: `thinking`, `reasoningText.text`,
     /// `reasoning_content`, `reasoning_text` content, a thought part.
     plaintext: String,
-    /// The thinking text meant for a reader: the service's own summary where it has one, otherwise
-    /// a copy of `plaintext`. Responses replays it in the required `summary` array.
-    display: String,
+    /// The thinking text meant for a reader when distinct from `plaintext` (e.g. a provider's own
+    /// summary). Omitted when identical to `plaintext` so full thinking text is stored only once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    display: Option<String>,
     /// The proof that rides with `plaintext` (`signature`, `thoughtSignature`); only replayed when
     /// `opaque_kind` matches the target wire. Empty when the wire returned none.
     signature: String,
@@ -170,6 +171,16 @@ pub(crate) fn image_data_url(mime_type: &str, data_base64: &str) -> String {
 }
 
 impl Message {
+  /// Only persist `display` when it differs from `plaintext`.
+  pub(crate) fn normalized_reasoning_display(plaintext: &str, display: String) -> Option<String> {
+    (display != plaintext).then_some(display)
+  }
+
+  /// Effective reader-facing thinking text: explicit `display` when present, otherwise `plaintext`.
+  pub(crate) fn reasoning_display<'a>(plaintext: &'a str, display: &'a Option<String>) -> &'a str {
+    display.as_deref().unwrap_or(plaintext)
+  }
+
   /// Readable reasoning that carries no proof: the text is both what goes back and what a reader
   /// is shown.
   pub(crate) fn reasoning_text(text: String) -> Self {
@@ -178,7 +189,7 @@ impl Message {
       replay_item: None,
       opaque_kind: None,
       source_model: None,
-      display: text.clone(),
+      display: None,
       plaintext: text,
       signature: String::new(),
       ciphertext: String::new(),
@@ -197,7 +208,7 @@ impl Message {
       replay_item: None,
       opaque_kind: (!signature.is_empty()).then_some(kind),
       source_model: None,
-      display: text.clone(),
+      display: None,
       plaintext: text,
       signature,
       ciphertext: String::new(),
@@ -213,7 +224,7 @@ impl Message {
       opaque_kind: Some(kind),
       source_model: None,
       plaintext: String::new(),
-      display: String::new(),
+      display: None,
       signature: String::new(),
       ciphertext,
     }

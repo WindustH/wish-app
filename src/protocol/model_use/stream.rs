@@ -263,7 +263,7 @@ impl Block {
         self.replay_item.as_ref(),
       ),
       replay_item: self.replay_item,
-      display: self.display.unwrap_or_else(|| self.plaintext.clone()),
+      display: self.display.and_then(|d| Message::normalized_reasoning_display(&self.plaintext, d)),
       plaintext: self.plaintext,
       signature: self.signature,
       ciphertext: self.ciphertext,

@@ -20,7 +20,10 @@ pub enum SessionEvent {
   UpstreamCompactionStarted {
     generation: GenerationId,
   },
-  UpstreamCompactionCompleted(Box<crate::protocol::upstream_compaction::UpstreamCompaction>),
+  UpstreamCompactionCompleted(
+    #[serde(default)]
+    Option<Box<crate::protocol::upstream_compaction::UpstreamCompaction>>,
+  ),
   CompactionSummaryStarted {
     source_start: u64,
     source_end: u64,
@@ -31,7 +34,9 @@ pub enum SessionEvent {
     source_start: u64,
     source_end: u64,
     entry: EntryId,
-    response: Box<crate::protocol::Response>,
+    /// Legacy full response kept readable for old records; canonical summary text lives in `entry`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    response: Option<Box<crate::protocol::Response>>,
   },
   /// Preparing a standby segment is opportunistic: its failure is recorded for inspection but
   /// never turns an otherwise successful conversation run into a suspended one.
@@ -100,7 +105,11 @@ pub enum SessionEvent {
   ToolStarted(ToolCall),
   ToolFinished {
     call: ToolCall,
-    outcome: ToolOutcome,
+    /// Legacy full outcome kept readable for old records; canonical output lives in `Entry::ToolResult`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    outcome: Option<ToolOutcome>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    status: Option<String>,
   },
   StableBoundary {
     turn: usize,

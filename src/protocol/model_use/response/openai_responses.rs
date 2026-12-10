@@ -93,8 +93,8 @@ pub(crate) fn decode_reasoning(item: &Value) -> Option<Message> {
     replay_item: None,
     opaque_kind: (!ciphertext.is_empty()).then_some(ReasoningOpaqueKind::OpenAiEncrypted),
     source_model: None,
+    display: Message::normalized_reasoning_display(&plaintext, display),
     plaintext,
-    display,
     signature: String::new(),
     ciphertext: ciphertext.to_owned(),
   })
