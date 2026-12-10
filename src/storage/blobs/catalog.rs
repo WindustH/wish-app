@@ -49,6 +49,51 @@ pub fn list(
   list_in(management, owner, directory, start, limit, include_hidden, None)
 }
 
+pub fn get(
+  management: &ManagementStore,
+  owner: &str,
+  directory: &Path,
+  id: &str,
+) -> Result<Option<Item>, RepositoryError> {
+  Ok(management.get_blob(owner, id)?.map(|row| item_from_row(directory, row)))
+}
+
+fn item_from_row(directory: &Path, row: crate::storage::management::blobs::BlobRecord) -> Item {
+  let (linked, available, byte_count, name, local_path) = match row.kind {
+    BlobKind::Website => (false, true, 0, row.name, None),
+    BlobKind::Link => {
+      let path_str = row.source_path.clone().unwrap_or_default();
+      let path = Path::new(&path_str);
+      let name = row.name.or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()));
+      match std::fs::metadata(path) {
+        Ok(meta) if meta.is_file() => (true, true, meta.len(), name, Some(path_str)),
+        _ => (true, false, row.byte_count, name, Some(path_str)),
+      }
+    }
+    BlobKind::File => {
+      let path = directory.join(&row.blob_id);
+      match std::fs::metadata(&path) {
+        Ok(meta) if meta.is_file() => (false, true, meta.len(), row.name, None),
+        _ => (false, false, row.byte_count, row.name, None),
+      }
+    }
+  };
+  Item {
+    id: row.blob_id,
+    mime_type: row.mime_type,
+    byte_count,
+    modified_at: row.modified_at,
+    linked,
+    available,
+    name,
+    display_name: row.display_name,
+    local_path,
+    visible: row.visible,
+    pinned: row.pinned,
+    folder: row.folder_id,
+  }
+}
+
 pub fn list_in(
   management: &ManagementStore,
   owner: &str,
@@ -74,44 +119,12 @@ pub fn list_in(
     })
     .collect();
   let total = filtered.len();
-  let mut items = Vec::new();
-  for row in filtered.into_iter().skip(start).take(limit) {
-    let (linked, available, byte_count, name, local_path) = match row.kind {
-      BlobKind::Website => (false, true, 0, row.name, None),
-      BlobKind::Link => {
-        let path_str = row.source_path.clone().unwrap_or_default();
-        let path = Path::new(&path_str);
-        let name = row.name.or_else(|| {
-          path.file_name().map(|n| n.to_string_lossy().into_owned())
-        });
-        match std::fs::metadata(path) {
-          Ok(meta) if meta.is_file() => (true, true, meta.len(), name, Some(path_str)),
-          _ => (true, false, row.byte_count, name, Some(path_str)),
-        }
-      }
-      BlobKind::File => {
-        let path = directory.join(&row.blob_id);
-        match std::fs::metadata(&path) {
-          Ok(meta) if meta.is_file() => (false, true, meta.len(), row.name, None),
-          _ => (false, false, row.byte_count, row.name, None),
-        }
-      }
-    };
-    items.push(Item {
-      id: row.blob_id,
-      mime_type: row.mime_type,
-      byte_count,
-      modified_at: row.modified_at,
-      linked,
-      available,
-      name,
-      display_name: row.display_name,
-      local_path,
-      visible: row.visible,
-      pinned: row.pinned,
-      folder: row.folder_id,
-    });
-  }
+  let items = filtered
+    .into_iter()
+    .skip(start)
+    .take(limit)
+    .map(|row| item_from_row(directory, row))
+    .collect();
   let end = start.saturating_add(limit);
   Ok(Page { next: (end < total).then_some(end), items, total, folders })
 }

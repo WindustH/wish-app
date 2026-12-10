@@ -31,8 +31,6 @@ impl Session {
         transaction.store.append_item(&list, &entry)?;
       }
       let compaction_cursor = transaction.store.list_len::<EntryId>(&list)?;
-      let entry = transaction.store_entry(continuation, EntryOrigin::Summary)?;
-      transaction.store.append_item(&list, &entry)?;
       let id =
         transaction.append_generation(GenerationStatus::Active, list, compaction_cursor, None)?;
       transaction.switch_active(id)?;
@@ -42,6 +40,8 @@ impl Session {
       if standby.source.is_some() || transaction.store.list_len::<EntryId>(&standby.entries)? != 0 {
         transaction.reset_standby()?;
       }
+      let compaction_seq =
+        transaction.store.list_len::<crate::session::HistoryRecord>(&transaction.record.history)?;
       transaction.record_event(SessionEvent::ContextCompacted {
         previous: active.id,
         active: id,
@@ -49,6 +49,11 @@ impl Session {
         removed_entries: original_count - prefix.len() as u64,
         measurement,
       })?;
+      let mut continuation = continuation;
+      super::append_compaction_marker(&mut continuation, compaction_seq, active.id, id);
+      let active_gen = transaction.load_generation(id)?;
+      let entry = transaction.store_entry(continuation, EntryOrigin::Summary)?;
+      transaction.store.append_item(&active_gen.entries, &entry)?;
       Ok(())
     })
   }

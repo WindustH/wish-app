@@ -34,7 +34,6 @@ async fn execute(name: &str, mut args: Vec<String>) -> Result<(), Failure> {
   }
   let bridge = BridgeClient::from_environment(name)?;
   let url = bridge.url(&format!("commands/{name}"), &[])?;
-  let mut requested_arguments = Value::Null;
   let output = if args == ["--schema"] {
     bridge.send(bridge.client.get(url)).await?
   } else {
@@ -59,7 +58,6 @@ async fn execute(name: &str, mut args: Vec<String>) -> Result<(), Failure> {
       },
       _ => return Err((2, "invalid arguments; use --help".into())),
     };
-    requested_arguments = arguments.clone();
     bridge
       .send(
         bridge
@@ -70,14 +68,12 @@ async fn execute(name: &str, mut args: Vec<String>) -> Result<(), Failure> {
       )
       .await?
   };
-  if name.starts_with("history_") && output.get("items").is_some() && !structured {
-    println!("{}", crate::tool::history::render(&output, &requested_arguments));
-  } else if name == "askuser" && output.get("status").is_some() && !structured {
+  if name == "askuser" && output.get("status").is_some() && !structured {
     println!("{}", crate::tool::ask_user::render(&output));
   } else if let Some(text) = output.as_str().filter(|_| !structured) {
     println!("{text}");
   } else {
-    println!("{}", serde_json::to_string_pretty(&output).unwrap());
+    println!("{}", serde_json::to_string(&output).unwrap());
   }
   Ok(())
 }

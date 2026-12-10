@@ -23,7 +23,7 @@ fn task_id(id: &str) -> Result<String, Failure> {
   }
 }
 fn print(value: &Value) {
-  println!("{}", serde_json::to_string_pretty(value).unwrap());
+  println!("{}", serde_json::to_string(value).unwrap());
 }
 async fn send(bridge: &BridgeClient, request: Value) -> Result<Value, Failure> {
   bridge
@@ -62,25 +62,9 @@ async fn execute(mut args: Vec<String>) -> Result<i32, Failure> {
     if rest.clone().any(|arg| !matches!(arg.as_str(), "--running" | "--json")) {
       return Err(invalid(USAGE));
     }
-    let mut result = send(&bridge, json!({"action":"list"})).await?;
-    if args.iter().any(|arg| arg == "--running")
-      && let Some(tasks) = result["tasks"].as_array_mut()
-    {
-      tasks.retain(|task| task["process"]["status"] == "running");
-    }
-    if structured || args.iter().any(|arg| arg == "--json") {
-      print(&result);
-    } else {
-      for task in result["tasks"].as_array().into_iter().flatten() {
-        println!(
-          "{}\t{}\t{}\t{}",
-          task["task_id"].as_str().unwrap_or("?"),
-          task["process"]["status"].as_str().unwrap_or("?"),
-          if task["background"] == true { "background" } else { "foreground" },
-          task["command"].as_str().unwrap_or_default().replace('\n', " ")
-        );
-      }
-    }
+    let running = args.iter().any(|arg| arg == "--running");
+    let result = send(&bridge, json!({"action":"list","running":running})).await?;
+    print(&result);
     return Ok(0);
   }
   if matches!(command, "show" | "background" | "bg" | "wait" | "remove") {
@@ -102,10 +86,16 @@ async fn execute(mut args: Vec<String>) -> Result<i32, Failure> {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
       }
     }
-    display(
-      &send(&bridge, json!({"action":if command=="bg"{"background"}else{command},"task_id":id}))
-        .await?,
-    );
+    let result = send(
+      &bridge,
+      json!({"action":if command=="bg"{"background"}else{command},"task_id":id}),
+    )
+    .await?;
+    if command == "show" {
+      print(&result);
+    } else {
+      display(&result);
+    }
     return Ok(0);
   }
   let mut operation = json!({"operation":command});

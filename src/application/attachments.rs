@@ -152,6 +152,25 @@ pub async fn link(
   Ok(blob)
 }
 
+pub async fn item(
+  app: &Arc<App>,
+  owner: &str,
+  blob: &str,
+) -> Result<blobs::catalog::Item, ApplicationError> {
+  if !blobs::is_blob_id(blob) {
+    return Err(ApplicationError::not_found());
+  }
+  let blob = blob.to_owned();
+  with_library(app, owner, move |management, owner, directory| {
+    let item = blobs::catalog::get(management, owner, directory, &blob)?
+      .ok_or_else(ApplicationError::not_found)?;
+    let aliases = super::env_aliases::Aliases::open(directory)?;
+    aliases.blob(&item.id)?;
+    Ok(item)
+  })
+  .await
+}
+
 pub async fn list(
   app: &Arc<App>,
   owner: &str,

@@ -1,19 +1,21 @@
 wish blob — session files and user-facing references
 
   wish blob list [--all | --displayed] [--start N] [--limit N]
+  wish blob show ID
   wish blob add PATH [--name NAME] [--hidden]
   wish blob website http://localhost:5173/demo [--name NAME]
   wish blob symlink PATH [--hidden]
   wish blob mention ID_OR_PATH [--label TEXT] [--line N | [--page N] [--time SECONDS]] [--visible]
-  wish blob show|hide|pin|unpin ID
+  wish blob unhide|hide|pin|unpin ID
   wish blob update ID [--visible | --hidden] [--pinned | --unpinned]
   wish blob delete ID
   wish blob --schema
   wish blob --json '{"action":"mention","source":"/path/notes.txt","line":42}'
   wish blob --stdin
 
-list includes hidden files by default. add copies bytes; symlink/link registers a
-local path without copying. add/link appear in the displayed Library unless hidden.
+list returns compact tabular JSON {columns,items,next,total} and includes hidden files by default.
+show returns full metadata for one blob ID (local_path, modified_at, available, folder, etc.).
+add copies bytes; symlink/link registers a local path without copying. add/link appear in the displayed Library unless hidden.
 mention silently links local paths, and returns a clickable reference plus Markdown
 to include in your answer. Mentioning alone does not add to the displayed Library.
 You may instead write [label](/absolute/path/file) directly in your Markdown answer,

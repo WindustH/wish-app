@@ -6,7 +6,7 @@ wish browser — use this session's browser targets
   wish browser --schema
 
 Pass a JSON object with an action. open navigates the active tab (new_tab opens
-another). tabs, switch_tab and close_tab manage pages. observe returns element
+another). tabs returns compact tabular JSON {active,columns,items}; switch_tab and close_tab manage pages. observe returns element
 references. click, fill, select, press and scroll interact with the page. read
 accepts a section heading and character offset; wait accepts text or a selector.
 screenshot creates a session image. evaluate accepts a JavaScript function and

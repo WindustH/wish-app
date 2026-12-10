@@ -127,6 +127,8 @@ impl Session {
         let seed: Vec<_> = prefix.items.iter().map(|id| **id).collect();
         transaction.append_standby(&seed, cursor, Some((active.id, cursor)))?;
       }
+      let compaction_seq =
+        transaction.store.list_len::<crate::session::HistoryRecord>(&transaction.record.history)?;
       transaction.record_event(SessionEvent::ContextCompacted {
         previous,
         active: standby.id,
@@ -134,7 +136,99 @@ impl Session {
         removed_entries: removed,
         measurement,
       })?;
+      let mut active = transaction.load_generation(standby.id)?;
+      let active_ids = transaction.store.read_from::<EntryId>(&active.entries, 0)?;
+      let mut summary_pos = None;
+      for (pos, id) in active_ids.iter().enumerate().take(active.compaction_cursor as usize) {
+        let entry = transaction.load_entry(**id)?;
+        if entry.origin == EntryOrigin::Summary {
+          summary_pos = Some((pos, entry.message.clone()));
+        }
+      }
+      if let Some((pos, mut message)) = summary_pos {
+        append_compaction_marker(&mut message, compaction_seq, previous, active.id);
+        let annotated = transaction.store_entry(message, EntryOrigin::Summary)?;
+        transaction.store.set_item::<EntryId>(&active.entries, pos as u64, &annotated)?;
+        let next_standby = transaction.load_generation(transaction.record.standby)?;
+        if (pos as u64) < transaction.store.list_len::<EntryId>(&next_standby.entries)? {
+          transaction.store.set_item::<EntryId>(&next_standby.entries, pos as u64, &annotated)?;
+        }
+      } else {
+        let mut fixed = 0usize;
+        for id in &active_ids {
+          if transaction.load_entry(**id)?.message.is_fixed_instruction() {
+            fixed += 1;
+          } else {
+            break;
+          }
+        }
+        let notice = Message::Developer {
+          metadata: serde_json::json!({
+            "source": "wish_compaction_notice",
+            "compaction_sequence": compaction_seq,
+            "previous_generation": previous.0,
+            "active_generation": active.id.0,
+          }),
+          fixed: Some(false),
+          content: vec![crate::protocol::ContentBlock::Text {
+            text: compaction_marker_text(compaction_seq, previous, active.id),
+          }],
+        };
+        let notice_entry = transaction.store_entry(notice, EntryOrigin::Summary)?;
+        let mut updated: Vec<EntryId> = active_ids.iter().map(|id| **id).collect();
+        updated.insert(fixed, notice_entry);
+        let new_list = transaction.allocate_list::<EntryId>()?;
+        transaction.store.append_items(&new_list, &updated)?;
+        let old_list = std::mem::replace(&mut active.entries, new_list);
+        transaction.store.delete_list::<EntryId>(&old_list)?;
+        if active.compaction_cursor >= fixed as u64 {
+          active.compaction_cursor += 1;
+        }
+        transaction.save_generation(&active)?;
+        let mut next_standby = transaction.load_generation(transaction.record.standby)?;
+        transaction.replace_entries(&mut next_standby)?;
+        let seed_len = active.compaction_cursor as usize;
+        transaction.store.append_items(&next_standby.entries, &updated[..seed_len])?;
+        next_standby.compaction_cursor = active.compaction_cursor;
+        next_standby.source =
+          (active.compaction_cursor > 0).then_some((active.id, active.compaction_cursor));
+        transaction.save_generation(&next_standby)?;
+      }
       Ok(())
     })
+  }
+}
+
+pub(super) fn compaction_marker_text(
+  compaction_seq: u64,
+  previous: GenerationId,
+  active: GenerationId,
+) -> String {
+  format!(
+    "[Context compacted at history #{compaction_seq}, generation {} -> {}. Earlier messages remain available via history.]",
+    previous.0, active.0
+  )
+}
+
+pub(super) fn append_compaction_marker(
+  message: &mut Message,
+  compaction_seq: u64,
+  previous: GenerationId,
+  active: GenerationId,
+) {
+  use crate::protocol::ContentBlock;
+  let note = compaction_marker_text(compaction_seq, previous, active);
+  match message {
+    Message::User { content, .. } | Message::Developer { content, .. } => {
+      if let Some(ContentBlock::Text { text }) = content.last_mut() {
+        if !text.is_empty() {
+          text.push_str("\n\n");
+        }
+        text.push_str(&note);
+      } else {
+        content.push(ContentBlock::Text { text: note });
+      }
+    }
+    _ => {}
   }
 }

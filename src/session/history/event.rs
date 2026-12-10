@@ -145,7 +145,7 @@ impl SessionEvent {
     )
   }
   /// The variant's name, which history filters select events by.
-  pub(in crate::session) fn type_name(&self) -> &'static str {
+  pub(crate) fn type_name(&self) -> &'static str {
     match self {
       Self::UpstreamCompactionStarted { .. } => "UpstreamCompactionStarted",
       Self::UpstreamCompactionCompleted { .. } => "UpstreamCompactionCompleted",

@@ -15,10 +15,11 @@ USAGE
   wish task remove <id>
 
 OPERATIONS
-  list        All tasks in this session, including finished ones. Columns: id,
-              process status, foreground/background, command. --running filters
-              active tasks; --json returns complete task records.
-  show        Command, start time, process state, output path and captured edits.
+  list        Compact tabular JSON {columns,items} of all tasks in this session
+              (including finished ones): [id, status, mode, command]. --running
+              filters active tasks.
+  show        Full JSON task record: command, start time, process state,
+              output_path and captured edits.
   start       Starts a new command (alias: run). Default --wait 0 returns immediately.
               --wait N is a soft wait: expiry NEVER kills the process. -1 uses the
               configured soft wait. Keep the command after --, quoted as one script.

@@ -19,7 +19,7 @@ pub enum MessageType {
   UpstreamCompaction,
 }
 impl MessageType {
-  pub(in crate::session) fn of(message: &Message) -> Self {
+  pub(crate) fn of(message: &Message) -> Self {
     match message {
       Message::System { .. } => Self::System,
       Message::Developer { .. } => Self::Developer,
@@ -45,7 +45,7 @@ impl MessageType {
     }
   }
   /// The type as it is indexed, and named in a filter.
-  pub(super) fn as_str(self) -> &'static str {
+  pub(crate) fn as_str(self) -> &'static str {
     match self {
       Self::System => "system",
       Self::Developer => "developer",
@@ -66,7 +66,7 @@ pub enum HistoryKind {
 }
 impl HistoryKind {
   /// The kind as it is indexed.
-  pub(super) fn as_str(self) -> &'static str {
+  pub(crate) fn as_str(self) -> &'static str {
     match self {
       Self::Message => "message",
       Self::Event => "event",

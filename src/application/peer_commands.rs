@@ -58,7 +58,7 @@ async fn resolve_session_id(app: &App, target: String) -> Result<String, Applica
   })
   .await
 }
-async fn resolve_session(
+pub(crate) async fn resolve_session(
   app: &Arc<App>,
   target: String,
 ) -> Result<Arc<SessionSlot>, ApplicationError> {
@@ -138,12 +138,41 @@ pub(super) async fn list_inner(
     None => None,
   };
   blocking(move || {
-    let summaries: Vec<_> =
+    let items: Vec<Value> =
       sessions(&app, filter.scope.unwrap_or(SessionScope::All), parent.as_deref())?
         .iter()
-        .map(|(descriptor, status)| session_summary(&id, descriptor, status))
+        .map(|(descriptor, status)| {
+          let model = format!(
+            "{}/{}",
+            descriptor.provider,
+            status["config"]["model"].as_str().unwrap_or("?")
+          );
+          let mut phase = status["phase"].as_str().unwrap_or("?").to_lowercase();
+          if let Some(queued) = status["queue_count"].as_u64().filter(|count| *count > 0) {
+            phase.push_str(&format!(":{queued}q"));
+          }
+          let mut flags = Vec::new();
+          if descriptor.id == id {
+            flags.push("you");
+          }
+          if descriptor.created_by.as_deref() == Some(id.as_str()) {
+            flags.push("mine");
+          }
+          json!([
+            descriptor.id,
+            display_name(descriptor),
+            model,
+            phase,
+            descriptor.parent_id,
+            flags.join(","),
+          ])
+        })
         .collect();
-    Ok(json!({"me": id, "sessions": summaries}))
+    Ok(json!({
+      "me": id,
+      "columns": ["id", "name", "model", "phase", "parent", "flags"],
+      "items": items,
+    }))
   })
   .await
 }

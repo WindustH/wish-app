@@ -10,7 +10,10 @@ use std::sync::Arc;
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TaskRequest {
-  List,
+  List {
+    #[serde(default)]
+    running: bool,
+  },
   BackgroundForeground,
   Show { task_id: String },
   Background { task_id: String },
@@ -124,7 +127,14 @@ async fn execute_admitted(
       }
       serde_json::json!({"tasks":detached})
     }
-    TaskRequest::List => shell.list().map_err(failure)?,
+    TaskRequest::List { running } => {
+      let full = shell.list().map_err(failure)?;
+      if user_request {
+        full
+      } else {
+        compact_task_list(&full, running)
+      }
+    }
     TaskRequest::Show { task_id } => shell.show(&task_id).map_err(failure)?,
     TaskRequest::Remove { task_id } => shell.remove(&task_id).await.map_err(failure)?,
     TaskRequest::Background { task_id } => shell.background(&task_id).await.map_err(failure)?,
@@ -147,13 +157,39 @@ async fn execute_admitted(
   Ok(result)
 }
 
+/// Compact tabular JSON for model tools and `wish task list`.
+fn compact_task_list(full: &Value, running_only: bool) -> Value {
+  let items: Vec<Value> = full["tasks"]
+    .as_array()
+    .into_iter()
+    .flatten()
+    .filter(|task| !running_only || task["process"]["status"] == "running")
+    .map(|task| {
+      let id = task["task_id"].as_str().unwrap_or("?");
+      let raw_status = task["process"]["status"].as_str().unwrap_or("?");
+      let status = match (raw_status, task["process"]["exit_code"].as_i64()) {
+        ("exited", Some(code)) => format!("exited:{code}"),
+        _ => raw_status.to_owned(),
+      };
+      let mode = if task["background"] == true { "bg" } else { "fg" };
+      let command = task["command"].as_str().unwrap_or_default().replace('\n', " ");
+      serde_json::json!([id, status, mode, command])
+    })
+    .collect();
+  serde_json::json!({
+    "columns": ["id", "status", "mode", "command"],
+    "items": items,
+  })
+}
+
 /// Task management is one optional tool; its argument protocol is also used by the CLI bridge.
 pub fn specification() -> crate::protocol::Tool {
   crate::protocol::Tool {
     name: "task".into(),
-    description: "Manage this session's shell tasks. List/show tasks, background a running shell without restarting it, remove completed tasks, or execute start/poll/write/kill. For execute, provide an operation object with an operation name and its arguments. start accepts command, timeout (soft wait in seconds, 0 returns immediately), interactive, data, encoding; poll accepts execution_id, offset, max_bytes, wait_ms, encoding; write accepts execution_id, data, close, encoding; kill accepts execution_id, mode (graceful/force).".into(),
+    description: "Manage this session's shell tasks. list returns compact tabular JSON {columns,items} (set running:true for active tasks only); show returns full details including output_path and edits. background detaches a running shell without restarting it, remove deletes completed tasks, and execute runs start/poll/write/kill. For execute, provide an operation object with an operation name and its arguments. start accepts command, timeout (soft wait in seconds, 0 returns immediately), interactive, data, encoding; poll accepts execution_id, offset, max_bytes, wait_ms, encoding; write accepts execution_id, data, close, encoding; kill accepts execution_id, mode (graceful/force).".into(),
     input_schema: serde_json::json!({"type":"object","required":["action"],"properties":{
       "action":{"type":"string","enum":["list","show","background","remove","execute"]},
+      "running":{"type":"boolean","description":"Only for list: return running tasks only"},
       "task_id":{"type":"string"},"operation":{"type":"object","required":["operation"],"properties":{
         "operation":{"type":"string","enum":["start","poll","write","kill"]},
         "command":{"type":"string"},"timeout":{"type":"number"},"interactive":{"type":"boolean"},

@@ -23,7 +23,7 @@ impl EntryOrigin {
     matches!(self, Self::Model | Self::Interrupted | Self::Summary)
   }
   /// The origin as it is stored and indexed.
-  pub(in crate::session) fn as_str(self) -> &'static str {
+  pub(crate) fn as_str(self) -> &'static str {
     match self {
       Self::Imported => "Imported",
       Self::Input => "Input",

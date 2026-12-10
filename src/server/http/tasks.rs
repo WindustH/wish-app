@@ -40,7 +40,7 @@ pub async fn list(
   State(app): State<Arc<App>>,
   Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-  Ok(Json(task_access::as_user(app, id, TaskRequest::List).await?))
+  Ok(Json(task_access::as_user(app, id, TaskRequest::List { running: false }).await?))
 }
 
 pub async fn background_foreground(

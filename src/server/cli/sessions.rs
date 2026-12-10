@@ -25,7 +25,8 @@ Examples:
 send puts the message directly into the target's queue
 and wakes it. Reply with send; ordinary conversation replies are not forwarded.
 Messages live in session histories only, with no separate conversation object.
-list includes child sessions by default. --root selects top-level sessions;
+list returns compact tabular JSON {me,columns,items} including child sessions by default.
+show returns full JSON details for one session. --root selects top-level sessions;
 --parent selects direct children of the named session. create (also spawn)
 places the new session under yours unless --top-level is given.
 Only configure or move yourself or sessions you created. A parent link does not
@@ -122,30 +123,7 @@ async fn list(args: &[String]) -> Result<i32, Failure> {
   };
   let bridge = BridgeClient::from_environment("session")?;
   let peers = bridge.send(bridge.client.get(bridge.url("peers", query)?)).await?;
-  let me = peers["me"].as_str().unwrap_or_default();
-  println!("Sessions:");
-  for session in peers["sessions"].as_array().into_iter().flatten() {
-    let id = session["id"].as_str().unwrap_or("?");
-    let mut facts = vec![format!(
-      "{}/{}",
-      session["provider"].as_str().unwrap_or("?"),
-      session["model"].as_str().unwrap_or("?")
-    )];
-    facts.push(session["phase"].as_str().unwrap_or("?").to_lowercase());
-    if let Some(queued) = session["queue"].as_u64().filter(|count| *count > 0) {
-      facts.push(format!("{queued} queued"));
-    }
-    if session["created_by"].as_str() == Some(me) {
-      facts.push("made by you".into());
-    }
-    facts.push(match parent_of(session) {
-      "top-level" => "top-level".into(),
-      parent => format!("parent {parent}"),
-    });
-    let me_mark = if id == me { " (you)" } else { "" };
-    println!("  {}{me_mark} [{id}] - {}", name_of(session), facts.join(", "));
-  }
-  println!("\n`wish session show <session>` tells more.");
+  println!("{}", serde_json::to_string(&peers).unwrap());
   Ok(0)
 }
 
@@ -153,28 +131,7 @@ async fn show(target: &str) -> Result<i32, Failure> {
   let bridge = BridgeClient::from_environment("session")?;
   let path = format!("peers/{}", encode(target)?);
   let peer = bridge.send(bridge.client.get(bridge.url(&path, &[])?)).await.map_err(refused)?;
-  println!("Session {} [{}]", name_of(&peer), peer["id"].as_str().unwrap_or("?"));
-  println!(
-    "Model: {}/{}",
-    peer["provider"].as_str().unwrap_or("?"),
-    peer["model"].as_str().unwrap_or("?")
-  );
-  println!("Directory: {}", peer["cwd"].as_str().unwrap_or("?"));
-  println!("Parent: {}", parent_of(&peer));
-  println!(
-    "State: {}{}",
-    peer["phase"].as_str().unwrap_or("?").to_lowercase(),
-    match peer["queue"].as_u64().unwrap_or(0) {
-      0 => String::new(),
-      queued => format!(", {queued} message{} queued", if queued == 1 { "" } else { "s" }),
-    }
-  );
-  if let Some(instructions) = peer["instructions"].as_str().filter(|text| !text.is_empty()) {
-    println!("Instructions: {}", instructions.replace('\n', "\n  "));
-  }
-  if peer["created_by"].as_str() == Some(peer["me"].as_str().unwrap_or_default()) {
-    println!("Made by you; `wish session config` and `wish session delete` may change it.");
-  }
+  println!("{}", serde_json::to_string(&peer).unwrap());
   Ok(0)
 }
 

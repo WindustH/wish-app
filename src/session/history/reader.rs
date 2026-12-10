@@ -12,6 +12,21 @@ use crate::{
 };
 use std::sync::Arc;
 
+pub struct CompactHistoryRow {
+  pub sequence: u64,
+  pub generation: u64,
+  pub recorded_at: u64,
+  pub kind: String,
+  pub preview: String,
+}
+
+pub struct CompactHistoryPage {
+  pub items: Vec<CompactHistoryRow>,
+  pub next: Option<HistoryCursor>,
+  pub end_sequence: u64,
+  pub compactions: Vec<u64>,
+}
+
 impl SessionReader {
   /// Completed reply links from one bounded history snapshot. Several queued inputs
   /// may share a finish, which is loaded and decoded only once.
@@ -115,6 +130,79 @@ impl SessionReader {
         None
       };
       Ok(HistoryPage { items, next, end_sequence: end })
+    })
+  }
+  /// Current history length and ascending `ContextCompacted` sequence numbers in one snapshot.
+  pub fn history_summary(&self) -> Result<(u64, Vec<u64>), SessionError> {
+    let reader = self.clone();
+    self.storage.transaction(move |tx| {
+      let end = tx.list_len::<HistoryRecord>(&reader.history)?;
+      let compactions = tx.event_sequences(&reader.history, "ContextCompacted")?;
+      Ok((end, compactions))
+    })
+  }
+  /// Compact indexed query with short single-line previews, without polluting the storage cache.
+  /// When `page.cursor` is `None`, `start_after` optionally sets the initial sequence boundary
+  /// (strictly `< start_after` for `NewestFirst`, strictly `> start_after` for `OldestFirst`).
+  pub fn query_history_compact(
+    &self,
+    filter: HistoryFilter,
+    page: HistoryPageRequest,
+    start_after: Option<u64>,
+  ) -> Result<CompactHistoryPage, SessionError> {
+    validate_limit(page.limit)?;
+    let filter = convert_filter(filter)?;
+    if page.cursor.as_ref().is_some_and(|cursor| cursor.order != page.order) {
+      return Err(SessionError::InvalidHistoryQuery("cursor order differs from page order".into()));
+    }
+    let reader = self.clone();
+    self.storage.transaction(move |tx| {
+      let end = match &page.cursor {
+        Some(cursor) => cursor.end_sequence,
+        None => tx.list_len::<HistoryRecord>(&reader.history)?,
+      };
+      let compactions = tx.event_sequences(&reader.history, "ContextCompacted")?;
+      let after = page.cursor.map(|cursor| cursor.after_sequence).or(start_after);
+      let hits = tx.query_history_index(
+        &reader.history,
+        filter,
+        IndexPage {
+          end,
+          after,
+          newest_first: page.order == HistoryOrder::NewestFirst,
+          limit: page.limit + 1,
+        },
+      )?;
+      let has_more = hits.len() > page.limit;
+      let mut items = Vec::with_capacity(hits.len().min(page.limit));
+      for hit in hits.into_iter().take(page.limit) {
+        let Some(record) = tx.get_item_uncached::<HistoryRecord>(&reader.history, hit.sequence)?
+        else {
+          continue;
+        };
+        let kind = hit
+          .message_type
+          .or(hit.event_type)
+          .unwrap_or_else(|| "record".into());
+        let preview = record_preview(tx, &reader.entries, &reader.events, &record)?;
+        items.push(CompactHistoryRow {
+          sequence: record.sequence,
+          generation: record.generation.0 as u64,
+          recorded_at: record.recorded_at.0,
+          kind,
+          preview,
+        });
+      }
+      let next = if has_more {
+        items.last().map(|item| HistoryCursor {
+          end_sequence: end,
+          after_sequence: item.sequence,
+          order: page.order,
+        })
+      } else {
+        None
+      };
+      Ok(CompactHistoryPage { items, next, end_sequence: end, compactions })
     })
   }
   pub fn read_history_item(
@@ -301,4 +389,86 @@ fn convert_filter(filter: HistoryFilter) -> Result<IndexFilter, SessionError> {
     tool_name: filter.tool_name,
     metadata,
   })
+}
+
+const PREVIEW_CHARS: usize = 120;
+
+fn truncate_preview(raw: &str) -> String {
+  let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+  let mut chars = collapsed.chars();
+  let mut out: String = chars.by_ref().take(PREVIEW_CHARS).collect();
+  if chars.next().is_some() {
+    out.push('…');
+  }
+  out
+}
+
+fn content_preview(blocks: &[crate::protocol::ContentBlock]) -> String {
+  use crate::protocol::ContentBlock;
+  let joined = blocks
+    .iter()
+    .map(|block| match block {
+      ContentBlock::Text { text } => text.as_str(),
+      ContentBlock::Image { .. } | ContentBlock::ImageRef { .. } => "[image]",
+    })
+    .collect::<Vec<_>>()
+    .join(" ");
+  truncate_preview(&joined)
+}
+
+fn record_preview(
+  tx: &Transaction<'_>,
+  entries: &crate::storage::ListId,
+  events: &crate::storage::ListId,
+  record: &HistoryRecord,
+) -> Result<String, SessionError> {
+  use crate::protocol::Message;
+  use crate::session::{Entry, SessionEvent};
+  match record.item {
+    HistoryItem::Message(id) => {
+      let Some(entry) = tx.get_item_uncached::<Entry>(entries, id.0 as u64)? else {
+        return Ok(String::new());
+      };
+      Ok(match &entry.message {
+        Message::User { content, .. }
+        | Message::Assistant { content, .. }
+        | Message::System { content, .. }
+        | Message::Developer { content, .. } => content_preview(content),
+        Message::ToolUse { name, arguments, .. } => {
+          truncate_preview(&format!("{name} {arguments}"))
+        }
+        Message::ToolResult { name, content, .. } => {
+          let body = crate::protocol::model_use::tool::tool_result_text(content);
+          truncate_preview(&format!("{name}: {body}"))
+        }
+        Message::Reasoning { plaintext, .. } => truncate_preview(plaintext),
+        Message::UpstreamCompaction { .. } => "[upstream compaction]".into(),
+      })
+    }
+    HistoryItem::Event(id) => {
+      let Some(event) = tx.get_item_uncached::<SessionEvent>(events, id.0)? else {
+        return Ok(String::new());
+      };
+      Ok(match &event {
+        SessionEvent::ContextCompacted { previous, active, removed_entries, .. } => {
+          format!("gen {} -> {} (-{} entries)", previous.0, active.0, removed_entries)
+        }
+        SessionEvent::ToolStarted(call) | SessionEvent::ToolFinished { call, .. } => {
+          truncate_preview(&call.name)
+        }
+        SessionEvent::Application(value) => {
+          let kind = value["type"].as_str().unwrap_or("application");
+          let detail = value["command"]
+            .as_str()
+            .or_else(|| value["tool"].as_str())
+            .or_else(|| value["name"].as_str());
+          match detail {
+            Some(detail) => truncate_preview(&format!("{kind}: {detail}")),
+            None => kind.to_owned(),
+          }
+        }
+        _ => event.type_name().to_owned(),
+      })
+    }
+  }
 }

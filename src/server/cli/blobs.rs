@@ -33,11 +33,11 @@ fn arguments(args: &[String]) -> Result<Value, &'static str> {
       "add" | "link" | "symlink" => value["path"] = source.clone().into(),
       "website" => value["url"] = source.clone().into(),
       "mention" => value["source"] = source.clone().into(),
-      "delete" | "update" => value["id"] = source.clone().into(),
-      "show" | "hide" | "pin" | "unpin" => {
+      "show" | "delete" | "update" => value["id"] = source.clone().into(),
+      "unhide" | "hide" | "pin" | "unpin" => {
         value = json!({"action":"update","id":source});
         match action {
-          "show" | "hide" => value["visible"] = (action == "show").into(),
+          "unhide" | "hide" => value["visible"] = (action == "unhide").into(),
           _ => value["pinned"] = (action == "pin").into(),
         }
       }

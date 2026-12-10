@@ -26,6 +26,9 @@ pub enum Request {
     #[serde(default = "limit")]
     limit: usize,
   },
+  Show {
+    id: String,
+  },
   Add {
     path: String,
     name: Option<String>,
@@ -60,9 +63,9 @@ pub enum Request {
 pub fn specification() -> Tool {
   Tool {
     name: "blob".into(),
-    description: "Manage files belonging to this session. IDs and paths accept session environment aliases such as $WISH_BLOB_ID_0 and $WISH_BLOB_ROOT/$WISH_BLOB_ID_0. Markdown also accepts [file](wish://blob/$WISH_SESSION_ID_0/$WISH_BLOB_ID_0). list includes hidden files by default. add copies a local file; link (symlink) records its local path without copying or modifying it. website adds a live local development website to the Library using url and optional name. mention accepts a blob ID or local path (silently linked), returns a clickable user-facing reference and Markdown; optional page is a 1-based PDF page, and time is video/audio seconds. Optional line targets one 1-based text line and cannot be combined with page or time. Include the returned Markdown in your answer, or write [label](/absolute/path/file) directly without calling mention; append #line=N, #page=N or #time=SECONDS for a location. A line anchor is #line=N on wish://blob links too. add/link appear in the Library by default; mention alone does not add to the displayed Library. update sets visible/pinned. delete removes stored bytes or the link, NEVER the original linked file; refused for images required by current/standby context or pending input. Hiding is always available.".into(),
+    description: "Manage files belonging to this session. IDs and paths accept session environment aliases such as $WISH_BLOB_ID_0 and $WISH_BLOB_ROOT/$WISH_BLOB_ID_0. Markdown also accepts [file](wish://blob/$WISH_SESSION_ID_0/$WISH_BLOB_ID_0). list returns compact tabular JSON {columns,items,next,total} (includes hidden files by default); use show with id for full metadata (local_path, modified_at, available, folder, etc.). add copies a local file; link (symlink) records its local path without copying or modifying it. website adds a live local development website to the Library using url and optional name. mention accepts a blob ID or local path (silently linked), returns a clickable user-facing reference and Markdown; optional page is a 1-based PDF page, and time is video/audio seconds. Optional line targets one 1-based text line and cannot be combined with page or time. Include the returned Markdown in your answer, or write [label](/absolute/path/file) directly without calling mention; append #line=N, #page=N or #time=SECONDS for a location. A line anchor is #line=N on wish://blob links too. add/link appear in the Library by default; mention alone does not add to the displayed Library. update sets visible/pinned. delete removes stored bytes or the link, NEVER the original linked file; refused for images required by current/standby context or pending input. Hiding is always available.".into(),
     input_schema: json!({"type":"object","required":["action"],"properties":{
-      "action":{"type":"string","enum":["list","add","link","symlink","website","mention","update","delete"]},
+      "action":{"type":"string","enum":["list","show","add","link","symlink","website","mention","update","delete"]},
       "all":{"type":"boolean"},"start":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":200},
       "id":{"type":"string","description":"Session-local blob ID"},
       "path":{"type":"string","x-preserve-whitespace":true},
@@ -115,7 +118,9 @@ pub async fn execute(
   match &mut request {
     Request::Add { path, .. } | Request::Link { path, .. } => *path = slot.aliases.expand(path)?,
     Request::Mention { source, .. } => *source = slot.aliases.expand(source)?,
-    Request::Update { id, .. } | Request::Delete { id } => *id = slot.aliases.expand(id)?,
+    Request::Show { id } | Request::Update { id, .. } | Request::Delete { id } => {
+      *id = slot.aliases.expand(id)?
+    }
     Request::List { .. } | Request::Website { .. } => {}
   }
   let descriptor = slot.get_descriptor();
@@ -125,7 +130,37 @@ pub async fn execute(
   let owner = descriptor.id;
   match request {
     Request::List { all, start, limit } => {
-      serde_json::to_value(attachments::list(app, &owner, start, limit, all).await?)
+      let page = attachments::list(app, &owner, start, limit, all).await?;
+      let items: Vec<Value> = page
+        .items
+        .into_iter()
+        .map(|item| {
+          let name = item.display_name.or(item.name);
+          let mut flags = Vec::new();
+          if item.linked {
+            flags.push("linked");
+          }
+          if item.pinned {
+            flags.push("pinned");
+          }
+          if !item.visible {
+            flags.push("hidden");
+          }
+          if !item.available {
+            flags.push("missing");
+          }
+          json!([item.id, name, item.mime_type, item.byte_count, flags.join(",")])
+        })
+        .collect();
+      Ok(json!({
+        "columns": ["id", "name", "mime", "bytes", "flags"],
+        "items": items,
+        "next": page.next,
+        "total": page.total,
+      }))
+    }
+    Request::Show { id } => {
+      serde_json::to_value(attachments::item(app, &owner, &id).await?)
         .map_err(ApplicationError::internal)
     }
     Request::Add { path: input, name, visible } => {

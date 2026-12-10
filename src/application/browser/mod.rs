@@ -136,9 +136,17 @@ impl Instance {
     if action == "tabs" {
       let mut rows = Vec::new();
       for p in pages {
-        rows.push(json!({"tab":p.target_id(),"url":p.url().await.map_err(Error::internal)?,"title":p.get_title().await.map_err(Error::internal)?}));
+        rows.push(json!([
+          p.target_id(),
+          p.url().await.map_err(Error::internal)?,
+          p.get_title().await.map_err(Error::internal)?,
+        ]));
       }
-      return Ok(Output::Json(json!({"active":self.page.target_id(),"tabs":rows})));
+      return Ok(Output::Json(json!({
+        "active": self.page.target_id(),
+        "columns": ["tab", "url", "title"],
+        "items": rows,
+      })));
     }
     let before: Vec<_> = pages.iter().map(|p| p.target_id().clone()).collect();
     let page = if let Some(tab) = a["tab"].as_str() {

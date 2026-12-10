@@ -1,19 +1,24 @@
-wish history — read and query this session's durable history, including past generations
+wish history — read and query durable session history (current or other sessions)
 
 Usage:
-  wish history read SEQUENCE
+  wish history query [--session TARGET] [--from start|compaction|latest] [--compaction N]
+                     [--before | --after] [--all | --messages] [--limit N] [--order oldest_first|newest_first]
+  wish history query --json '{"anchor":"compaction","direction":"before","limit":20}'
+  wish history read SEQUENCE [--session TARGET] [--before N] [--after N]
+  wish history read --from start|compaction|latest [--compaction N] [--offset N] [--before N] [--after N] [--session TARGET]
   wish history read --json '{"sequence":12,"before":2,"after":2}'
-  wish history query
-  wish history query --json '{"limit":20,"order":"newest_first"}'
   wish history <read|query> --schema
   wish history <read|query> --stdin
-  wish history <read|query> --output-json --json '{...}'
 
-Read uses an absolute history sequence, with optional before/after counts. Query
-defaults to 50 records; copy a returned next cursor exactly into the next query's
-cursor field. Omit cursor to restart. --schema describes all filters and supported
-values for each operation. --stdin reads one JSON argument object. Query accepts {}.
-Records include their sequence, kind and content. No matches is a successful empty result.
-Runs inside a Wish session shell. Disabling History blocks both operations through
-commands and direct tools. Shell must be enabled for the command route.
-Exit status: 0 success; nonzero indicates invalid input, disabled access or another failure.
+Defaults & Anchors:
+  query returns compact tabular JSON {session,anchor,anchor_seq,compaction_seq,compactions,end_seq,columns,items,next}
+  where columns are ["seq","gen","at","type","preview"].
+  Without filters, query defaults to user messages (limit 20) with short previews:
+    - In a compacted current session, defaults to --from compaction --before (user messages right before compaction).
+    - Otherwise (uncompacted or --session TARGET), defaults to --from latest --before.
+  Use --from start for the beginning of history, --all for all messages & events, --messages for all message types,
+  or --json with a custom filter object. Copy the returned next cursor unchanged to paginate.
+  --compaction selects which compaction point when --from compaction (-1 = latest, 0 = first).
+  read returns compact JSON around an absolute sequence or relative anchor (--offset applies signed offset).
+  --session accepts a session name, UUID, or $WISH_SESSION_ID_* alias (reading another session requires Sessions enabled).
+  Runs inside a Wish session shell; disabling History blocks both commands and direct tools.

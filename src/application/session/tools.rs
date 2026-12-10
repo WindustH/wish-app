@@ -499,7 +499,37 @@ impl SessionTools {
         if !self.history_on.load(Ordering::Acquire) {
           return ToolOutcome::Failed("history search is disabled for this session".into());
         }
-        self.history.execute(call, control).await
+        let Some(slot) = self.slot.upgrade() else {
+          return ToolOutcome::Failed("session is closed".into());
+        };
+        let self_id = slot.get_descriptor().id;
+        let requested_session =
+          call.arguments.get("session").and_then(|value| value.as_str()).map(str::trim).filter(|s| !s.is_empty());
+        if let Some(target_raw) = requested_session {
+          let Some(app) = slot.app.upgrade() else {
+            return ToolOutcome::Failed("server is closed".into());
+          };
+          let expanded = match slot.aliases.expand(target_raw) {
+            Ok(value) => value,
+            Err(error) => return ToolOutcome::Failed(error.to_string()),
+          };
+          let target = match crate::application::peer_commands::resolve_session(&app, expanded).await
+          {
+            Ok(target) => target,
+            Err(error) => return ToolOutcome::Failed(error.to_string()),
+          };
+          let target_id = target.get_descriptor().id;
+          let cross_session = target_id != self_id;
+          if cross_session && !slot.get_descriptor().tools.sessions {
+            return ToolOutcome::Failed(
+              "reading another session's history requires the Sessions capability to be enabled"
+                .into(),
+            );
+          }
+          self.history.execute_for(&target.reader, &target_id, cross_session, call, control).await
+        } else {
+          self.history.execute_for(&slot.reader, &self_id, false, call, control).await
+        }
       }
       Some(Capability::Shell) => self.execute_shell(call, control).await,
       _ => ToolOutcome::Failed(format!("unknown tool: {}", call.name)),
