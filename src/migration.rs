@@ -42,6 +42,7 @@ mod m0020_queued_delivery;
 mod m0021_run_budgets;
 mod m0022_blob_metadata_sqlite;
 mod m0023_dedup_events_and_reasoning;
+mod m0024_promote_legacy_references;
 
 use crate::utils::atomic_file;
 use rusqlite::Connection;
@@ -104,6 +105,7 @@ const STEPS: &[Step] = &[
   Step::fence(m0021_run_budgets::SUMMARY, m0021_run_budgets::apply),
   Step::data(m0022_blob_metadata_sqlite::SUMMARY, m0022_blob_metadata_sqlite::apply),
   Step::data(m0023_dedup_events_and_reasoning::SUMMARY, m0023_dedup_events_and_reasoning::apply),
+  Step::data(m0024_promote_legacy_references::SUMMARY, m0024_promote_legacy_references::apply),
 ];
 
 /// The format this build reads.

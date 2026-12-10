@@ -64,7 +64,7 @@ pub(super) async fn replace_with_upstream(
     session,
     delivered,
     observe,
-    SessionEvent::UpstreamCompactionCompleted(None),
+    SessionEvent::UpstreamCompactionCompleted {},
   )?;
   if body.is_empty() {
     return Err(Error::Malformed("upstream compaction returned no compaction body".into()).into());

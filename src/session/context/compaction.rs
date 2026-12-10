@@ -89,7 +89,6 @@ impl Session {
           source_start: start,
           source_end: end,
           entry,
-          response: None,
         })?;
         Ok(())
       })

@@ -204,7 +204,7 @@ impl SessionSlot {
         | SessionEvent::ResponseRejected(_)
         | SessionEvent::CompactionSummary { .. }
         | SessionEvent::CompactionSummaryFailed { .. }
-        | SessionEvent::UpstreamCompactionCompleted(_)
+        | SessionEvent::UpstreamCompactionCompleted { .. }
         | SessionEvent::CompactionTranslationCompleted { .. }
         | SessionEvent::Finished(_)
     );
@@ -318,7 +318,7 @@ pub fn web_event(event: &SessionEvent) -> Option<Value> {
     SessionEvent::Finished(outcome) => Some(json!({"Finished":web_outcome(outcome)})),
     SessionEvent::ResponseInterrupted(_) => Some(json!({"ResponseInterrupted":{}})),
     SessionEvent::ResponseRejected(_) => Some(json!({"ResponseRejected":{}})),
-    SessionEvent::UpstreamCompactionCompleted(_) => Some(json!({"UpstreamCompactionCompleted":{}})),
+    SessionEvent::UpstreamCompactionCompleted { .. } => Some(json!({"UpstreamCompactionCompleted":{}})),
     SessionEvent::CompactionSummary { source_start, source_end, .. } => {
       Some(json!({"CompactionSummary":{"source_start":source_start,"source_end":source_end}}))
     }

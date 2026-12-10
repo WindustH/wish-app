@@ -44,7 +44,6 @@ impl SessionTransaction<'_, '_> {
     self.update_execution(call, |execution| execution.outcome = Some(outcome))?;
     self.record_event(SessionEvent::ToolFinished {
       call: call.identity(),
-      outcome: None,
       status,
     })?;
     Ok(())

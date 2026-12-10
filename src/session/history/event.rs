@@ -8,7 +8,6 @@ use crate::protocol::{
 };
 use crate::session::{
   EntryId, GenerationId, RunOutcome, SessionConfig, SessionPhase, TokenMeasurement, ToolCall,
-  ToolOutcome,
 };
 use crate::storage::ListId;
 use serde_json::Value;
@@ -20,10 +19,7 @@ pub enum SessionEvent {
   UpstreamCompactionStarted {
     generation: GenerationId,
   },
-  UpstreamCompactionCompleted(
-    #[serde(default)]
-    Option<Box<crate::protocol::upstream_compaction::UpstreamCompaction>>,
-  ),
+  UpstreamCompactionCompleted {},
   CompactionSummaryStarted {
     source_start: u64,
     source_end: u64,
@@ -34,9 +30,6 @@ pub enum SessionEvent {
     source_start: u64,
     source_end: u64,
     entry: EntryId,
-    /// Legacy full response kept readable for old records; canonical summary text lives in `entry`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    response: Option<Box<crate::protocol::Response>>,
   },
   /// Preparing a standby segment is opportunistic: its failure is recorded for inspection but
   /// never turns an otherwise successful conversation run into a suspended one.
@@ -105,9 +98,6 @@ pub enum SessionEvent {
   ToolStarted(ToolCall),
   ToolFinished {
     call: ToolCall,
-    /// Legacy full outcome kept readable for old records; canonical output lives in `Entry::ToolResult`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    outcome: Option<ToolOutcome>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     status: Option<String>,
   },
@@ -158,7 +148,7 @@ impl SessionEvent {
   pub(in crate::session) fn type_name(&self) -> &'static str {
     match self {
       Self::UpstreamCompactionStarted { .. } => "UpstreamCompactionStarted",
-      Self::UpstreamCompactionCompleted(..) => "UpstreamCompactionCompleted",
+      Self::UpstreamCompactionCompleted { .. } => "UpstreamCompactionCompleted",
       Self::CompactionSummaryStarted { .. } => "CompactionSummaryStarted",
       Self::CompactionSummary { .. } => "CompactionSummary",
       Self::CompactionSummaryFailed { .. } => "CompactionSummaryFailed",

@@ -111,8 +111,9 @@ fn transform_event(bytes: &[u8]) -> Result<EventAction, String> {
       }
     }
   } else if let Some(upstream) = root.get_mut("UpstreamCompactionCompleted") {
-    if !upstream.is_null() {
-      *upstream = Value::Null;
+    let empty = Value::Object(Map::new());
+    if *upstream != empty {
+      *upstream = empty;
       changed = true;
     }
   } else if let Some(summary) = root.get_mut("CompactionSummary").and_then(Value::as_object_mut) {
