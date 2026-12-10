@@ -73,7 +73,40 @@ async fn execute(name: &str, mut args: Vec<String>) -> Result<(), Failure> {
   } else if let Some(text) = output.as_str().filter(|_| !structured) {
     println!("{text}");
   } else {
-    println!("{}", serde_json::to_string(&output).unwrap());
+    println!("{}", format_json(&output));
   }
   Ok(())
+}
+
+/// Compact JSON with one line per element inside top-level `"items"` arrays,
+/// keeping zero indentation overhead while avoiding huge single-line CLI output.
+pub(super) fn format_json(value: &Value) -> String {
+  if let Value::Object(map) = value
+    && let Some(Value::Array(items)) = map.get("items")
+    && !items.is_empty()
+  {
+    let mut out = String::from("{");
+    for (index, (key, val)) in map.iter().enumerate() {
+      if index > 0 {
+        out.push(',');
+      }
+      out.push_str(&serde_json::to_string(key).unwrap());
+      out.push(':');
+      if key == "items" {
+        out.push_str("[\n");
+        for (item_idx, item) in items.iter().enumerate() {
+          if item_idx > 0 {
+            out.push_str(",\n");
+          }
+          out.push_str(&serde_json::to_string(item).unwrap());
+        }
+        out.push_str("\n]");
+      } else {
+        out.push_str(&serde_json::to_string(val).unwrap());
+      }
+    }
+    out.push('}');
+    return out;
+  }
+  serde_json::to_string(value).unwrap()
 }

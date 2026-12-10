@@ -123,7 +123,7 @@ async fn list(args: &[String]) -> Result<i32, Failure> {
   };
   let bridge = BridgeClient::from_environment("session")?;
   let peers = bridge.send(bridge.client.get(bridge.url("peers", query)?)).await?;
-  println!("{}", serde_json::to_string(&peers).unwrap());
+  println!("{}", super::tool_commands::format_json(&peers));
   Ok(0)
 }
 
@@ -131,7 +131,7 @@ async fn show(target: &str) -> Result<i32, Failure> {
   let bridge = BridgeClient::from_environment("session")?;
   let path = format!("peers/{}", encode(target)?);
   let peer = bridge.send(bridge.client.get(bridge.url(&path, &[])?)).await.map_err(refused)?;
-  println!("{}", serde_json::to_string(&peer).unwrap());
+  println!("{}", super::tool_commands::format_json(&peer));
   Ok(0)
 }
 

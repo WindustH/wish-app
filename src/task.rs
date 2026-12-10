@@ -124,6 +124,7 @@ pub const SHELL_DESCRIPTION_NOTE: &str = platform::DESCRIPTION_NOTE;
 
 /// Data captured by a foreground command. Presentation is the caller's responsibility.
 pub struct ForegroundResult {
+  pub command: String,
   pub output: serde_json::Value,
   pub edits: serde_json::Value,
   pub failed: bool,

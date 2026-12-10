@@ -606,7 +606,7 @@ impl TaskManager {
       output["edits_path"] = json!(task.output_path.with_file_name("task.json"));
     }
     let failed = output["success"] != true;
-    Ok(ForegroundResult { output, edits, failed })
+    Ok(ForegroundResult { command: task.command.clone(), output, edits, failed })
   }
   async fn spawn(
     &self,

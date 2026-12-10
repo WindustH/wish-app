@@ -23,7 +23,7 @@ fn task_id(id: &str) -> Result<String, Failure> {
   }
 }
 fn print(value: &Value) {
-  println!("{}", serde_json::to_string(value).unwrap());
+  println!("{}", super::tool_commands::format_json(value));
 }
 async fn send(bridge: &BridgeClient, request: Value) -> Result<Value, Failure> {
   bridge

@@ -2,6 +2,7 @@
 use serde_json::Value;
 
 pub const MODEL_OUTPUT_BYTES: usize = 50 * 1024;
+pub const MODEL_LINE_BYTES: usize = 2048;
 const DIFF_BYTES: usize = 8 * 1024;
 
 /// A UTF-8-safe prefix; its omitted suffix remains in the task's edit artifact.
@@ -13,7 +14,108 @@ fn prefix(text: &str, limit: usize) -> &str {
   &text[..end]
 }
 
+/// Returns true only when every unquoted top-level shell command segment invokes `wish ...`.
+/// Standalone `wish` CLI commands (such as `wish history read`, `wish extension call`, or
+/// `wish task poll`) emit structured JSON or explicitly polled raw slices and must not be
+/// chopped mid-line.
+fn is_pure_wish_command(command: &str) -> bool {
+  let mut segments = Vec::new();
+  let mut current = String::new();
+  let mut in_single = false;
+  let mut in_double = false;
+  let mut escaped = false;
+  let mut chars = command.chars().peekable();
+  while let Some(ch) = chars.next() {
+    if escaped {
+      current.push(ch);
+      escaped = false;
+      continue;
+    }
+    if !in_single && ch == '\\' {
+      escaped = true;
+      current.push(ch);
+      continue;
+    }
+    if !in_double && ch == '\'' {
+      in_single = !in_single;
+      current.push(ch);
+      continue;
+    }
+    if !in_single && ch == '"' {
+      in_double = !in_double;
+      current.push(ch);
+      continue;
+    }
+    if !in_single && !in_double {
+      match ch {
+        ';' | '\n' => {
+          segments.push(std::mem::take(&mut current));
+          continue;
+        }
+        '&' if chars.peek() == Some(&'&') => {
+          chars.next();
+          segments.push(std::mem::take(&mut current));
+          continue;
+        }
+        '|' => {
+          if chars.peek() == Some(&'|') {
+            chars.next();
+          }
+          segments.push(std::mem::take(&mut current));
+          continue;
+        }
+        _ => {}
+      }
+    }
+    current.push(ch);
+  }
+  segments.push(current);
+  let non_empty: Vec<_> = segments.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+  !non_empty.is_empty()
+    && non_empty
+      .iter()
+      .all(|seg| seg.starts_with("wish ") || seg.starts_with("wish\t"))
+}
+
+/// Truncate individual overly long lines (e.g., minified JS/JSON/base64 matches) while
+/// preserving line endings and normal lines verbatim.
+fn cap_long_lines(text: &str, limit: usize) -> (String, usize, usize) {
+  let mut out = String::with_capacity(text.len().min(MODEL_OUTPUT_BYTES));
+  let mut truncated_lines = 0usize;
+  let mut omitted_bytes = 0usize;
+  for raw in text.split_inclusive('\n') {
+    let (body, ending) = if let Some(stripped) = raw.strip_suffix("\r\n") {
+      (stripped, "\r\n")
+    } else if let Some(stripped) = raw.strip_suffix('\n') {
+      (stripped, "\n")
+    } else {
+      (raw, "")
+    };
+    if body.len() > limit {
+      let shown = prefix(body, limit);
+      let omitted = body.len() - shown.len();
+      truncated_lines += 1;
+      omitted_bytes += omitted;
+      out.push_str(shown);
+      out.push_str(&format!("... [line truncated: {omitted} bytes omitted]"));
+      out.push_str(ending);
+    } else {
+      out.push_str(raw);
+    }
+  }
+  (out, truncated_lines, omitted_bytes)
+}
+
 pub fn render(output: &Value, include_diff: bool) -> String {
+  render_inner(output, include_diff, false)
+}
+
+pub fn render_command(output: &Value, include_diff: bool, command: &str) -> String {
+  let enforce_line_cap = output["encoding"] != "base64" && !is_pure_wish_command(command);
+  render_inner(output, include_diff, enforce_line_cap)
+}
+
+fn render_inner(output: &Value, include_diff: bool, enforce_line_cap: bool) -> String {
   if let Some(tasks) = output["tasks"].as_array() {
     if tasks.is_empty() {
       return "No tasks.".into();
@@ -156,11 +258,11 @@ pub fn render(output: &Value, include_diff: bool) -> String {
   while !text.is_char_boundary(start) {
     start += 1;
   }
-  let text = &text[start..];
+  let raw_text = &text[start..];
   if output["truncated"] == true || start > 0 {
     let total = output["output_bytes"].as_u64().unwrap_or(0);
     let offset = output["start_offset"].as_u64().unwrap_or(0) + start as u64;
-    notes.push(format!("Output truncated: showing bytes {offset}..{} of {total}. Full output: {}. Read the omitted beginning with `wish task poll {id} --offset 0 --max-bytes 8192`, or search the output file.", offset + text.len() as u64, output["output_path"].as_str().unwrap_or("unknown")));
+    notes.push(format!("Output truncated: showing bytes {offset}..{} of {total}. Full output: {}. Read the omitted beginning with `wish task poll {id} --offset 0 --max-bytes 8192`, or search the output file.", offset + raw_text.len() as u64, output["output_path"].as_str().unwrap_or("unknown")));
   } else if output.get("output_notice").is_some() {
     notes.push(format!(
       "More output available. Full output: {}. Continue with `wish task poll {id} --offset {}`.",
@@ -168,6 +270,21 @@ pub fn render(output: &Value, include_diff: bool) -> String {
       output["next_offset"]
     ));
   }
+  let text: std::borrow::Cow<'_, str> = if enforce_line_cap {
+    let (capped, truncated_lines, omitted_bytes) = cap_long_lines(raw_text, MODEL_LINE_BYTES);
+    if truncated_lines > 0 {
+      notes.push(format!(
+        "{truncated_lines} long {} truncated (per-line limit {MODEL_LINE_BYTES} bytes; {omitted_bytes} bytes omitted). Full output: {}.",
+        if truncated_lines == 1 { "line" } else { "lines" },
+        output["output_path"].as_str().unwrap_or("unknown"),
+      ));
+      std::borrow::Cow::Owned(capped)
+    } else {
+      std::borrow::Cow::Borrowed(raw_text)
+    }
+  } else {
+    std::borrow::Cow::Borrowed(raw_text)
+  };
   if output["lossy"] == true {
     notes.push(
       "Some output bytes could not be decoded; the original bytes remain in the output file."
@@ -181,7 +298,7 @@ pub fn render(output: &Value, include_diff: bool) -> String {
     return "Completed successfully (no output).".into();
   }
   if notes.is_empty() {
-    return text.to_owned();
+    return text.into_owned();
   }
   if text.is_empty() {
     return notes.join("\n\n");
@@ -208,7 +325,7 @@ impl From<TaskError> for ToolOutcome {
 /// Render the captured result without changing its durable data.
 pub fn foreground(result: ForegroundResult, check_diff: bool) -> ToolOutcome {
   ToolOutcome::Report {
-    text: render(&result.output, check_diff),
+    text: render_command(&result.output, check_diff, &result.command),
     output: result.output,
     metadata: serde_json::json!({"edits":result.edits}),
     failed: result.failed,
