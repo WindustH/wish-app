@@ -35,6 +35,7 @@ pub enum Operation {
 /// A grant lives only in this process. A cold owner with durable deferred backlog always starts
 /// paused: old permissions cannot be recovered from queue membership or replayed receipts.
 pub(super) struct DeferredDelivery {
+  proactive: bool,
   paused: bool,
   active: Option<Operation>,
   claimed: Option<EntryId>,
@@ -45,6 +46,7 @@ pub(super) struct DeferredDelivery {
 impl DeferredDelivery {
   pub(super) fn reopened(session: &Session) -> Result<Self, SessionError> {
     Ok(Self {
+      proactive: false,
       paused: session.first_deferred_input()?.is_some(),
       active: None,
       claimed: None,
@@ -158,7 +160,7 @@ impl SessionSlot {
     request: Option<(Uuid, String)>,
   ) -> Result<(EntryId, bool), ApplicationError> {
     let mut delivery = self.delivery.lock().unwrap();
-    let (entry, appended) = self.sender.enqueue_input(message, mode, request)?;
+    let (entry, appended) = self.sender.enqueue_input(message, mode, request, true)?;
     if mode.is_steer() {
       if appended && delivery.paused {
         delivery.fresh_steers.insert(entry);
@@ -300,6 +302,38 @@ impl SessionSlot {
     });
   }
 
+  pub(in crate::application) fn automatic_run(&self) -> bool {
+    self.delivery.lock().unwrap().proactive
+  }
+  pub(in crate::application) async fn activate_event(
+    self: &Arc<Self>,
+    app: &Arc<App>,
+    id: i64,
+  ) -> Result<(), ApplicationError> {
+    let epoch = self.get_schedule_epoch();
+    let mut session = self
+      .session
+      .clone()
+      .try_lock_owned()
+      .map_err(|_| ApplicationError::conflict("session busy"))?;
+    let (control, provider) = app
+      .lifecycle
+      .while_open(|| -> Result<_, ApplicationError> {
+        let mut delivery = self.delivery.lock().unwrap();
+        if epoch != self.get_schedule_epoch() || delivery.paused || delivery.ticket.is_some() {
+          return Err(ApplicationError::conflict("session paused or queued"));
+        }
+        let _admit = self.admit()?;
+        let provider = self.execution_provider(app)?;
+        let control = self.begin_operation(&mut session, Operation::Run, Some(id))?;
+        delivery.active = Some(Operation::Run);
+        delivery.proactive = true;
+        Ok((control, provider))
+      })
+      .ok_or_else(ApplicationError::shutting_down)??;
+    self.clone().execute(provider, session, control, Operation::Run, false).await;
+    Ok(())
+  }
   /// Cancels the running operation, if one runs, and any run scheduled so far. Returns whether one
   /// ran.
   pub fn interrupt(&self) -> bool {
@@ -340,7 +374,8 @@ impl SessionSlot {
     delivery: &mut DeferredDelivery,
     claimed: Option<EntryId>,
   ) -> Result<ExecutionControl, ApplicationError> {
-    let control = self.begin_operation(session, operation)?;
+    let control = self.begin_operation(session, operation, None)?;
+    delivery.proactive = false;
     delivery.active = Some(operation);
     if operation == Operation::Run {
       delivery.ticket = None;
@@ -355,6 +390,7 @@ impl SessionSlot {
     &self,
     session: &mut Session,
     operation: Operation,
+    wake: Option<i64>,
   ) -> Result<ExecutionControl, ApplicationError> {
     let config = session.get_config().clone();
     crate::application::instructions::persist_agent_instructions(
@@ -363,7 +399,13 @@ impl SessionSlot {
       self.get_descriptor().tools,
     )?;
     if operation == Operation::Run {
-      session.resume()?;
+      if let Some(id) = wake {
+        if !session.resume_with_events(Some(id))? {
+          return Err(ApplicationError::conflict("event activation not admitted"));
+        }
+      } else {
+        session.resume()?;
+      }
     }
     self.refresh_status(session);
     let control = ExecutionControl::new();
@@ -405,7 +447,8 @@ impl SessionSlot {
     };
     let mut delivery = self.delivery.lock().unwrap();
     let normal = matches!(&result, Ok(RunOutcome::Completed)) && !control.is_cancelled();
-    let settled = self.finish_operation(&mut session, operation, result);
+    let settled = self.finish_operation(&mut session, operation, result, delivery.proactive);
+    delivery.proactive = false;
     session.claim_deferred_input(None);
     delivery.claimed = None;
     delivery.active = None;
@@ -478,6 +521,7 @@ impl SessionSlot {
     session: &mut Session,
     operation: Operation,
     result: Result<RunOutcome, SessionError>,
+    proactive: bool,
   ) -> bool {
     *self.control.lock().unwrap() = None;
     if result.is_err() && !session.get_state().is_stable() {
@@ -491,7 +535,7 @@ impl SessionSlot {
       // cannot clear it and then be followed by the same token from this live signal.
       let mut status = self.status.lock().unwrap();
       let settlement = if operation == Operation::Run {
-        match session.settle_chat_run(ChatRunOutcome::from(&result)) {
+        match session.settle_chat_run(ChatRunOutcome::from(&result), proactive) {
           Ok(projection) => Some(projection),
           Err(error) => {
             eprintln!("chat run settlement: {error}");

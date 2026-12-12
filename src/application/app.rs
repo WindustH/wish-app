@@ -216,6 +216,7 @@ impl App {
     });
     super::archives::recover(&app).await?;
     super::chat_run_projection::repair(&app).await?;
+    super::automation::start(&app).await?;
     crate::application::credentials::start_refresh_worker(&app);
     super::draft_uploads::start_reaper(&app);
     super::session_reclaim::start(&app);

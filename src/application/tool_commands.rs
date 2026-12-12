@@ -27,6 +27,7 @@ pub async fn execute(
         capability,
         Capability::ExtensionDiscovery
           | Capability::Browser
+          | Capability::Event
           | Capability::Blob
           | Capability::History
           | Capability::WebFetch

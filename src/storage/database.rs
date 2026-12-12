@@ -18,6 +18,7 @@ impl Default for StorageOptions {
   }
 }
 struct Database {
+  automation: super::automation::State,
   connection: Connection,
   cache: Cache,
 }
@@ -197,15 +198,37 @@ impl Storage {
           let sql =
             database.connection.transaction().map_err(StorageError::from).map_err(E::from)?;
           let mut tx = Transaction {
+            automation: database.automation.clone(),
+            refresh_routes: false,
+            signal_events: false,
             sql,
             cache: &mut database.cache,
             dirty: HashSet::new(),
             dirty_lists: HashSet::new(),
           };
           let result = edit(&mut tx)?;
-          let Transaction { sql, cache, dirty, dirty_lists } = tx;
+          let Transaction {
+            sql,
+            cache,
+            dirty,
+            dirty_lists,
+            refresh_routes,
+            signal_events,
+            automation: _,
+          } = tx;
           if commit {
+            let index = if refresh_routes {
+              Some(super::automation::Index::load(&sql).map_err(E::from)?)
+            } else {
+              None
+            };
             sql.commit().map_err(StorageError::from).map_err(E::from)?;
+            if let Some(index) = index {
+              database.automation.index = Arc::new(index);
+            }
+            if signal_events {
+              database.automation.signal.notify_one();
+            }
             cache.invalidate_lists(&dirty_lists);
             for key in dirty {
               cache.invalidate(&key);
@@ -412,8 +435,13 @@ impl Database {
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     super::history_index::create_schema(&tx)?;
     tx.execute_batch(super::chat_run_projection::SCHEMA)?;
+    tx.execute_batch(super::automation::SCHEMA)?;
+    let automation = super::automation::State {
+      index: Arc::new(super::automation::Index::load(&tx)?),
+      ..Default::default()
+    };
     tx.commit()?;
-    Ok(Self { connection, cache: Cache::new(options.cache_capacity_bytes) })
+    Ok(Self { automation, connection, cache: Cache::new(options.cache_capacity_bytes) })
   }
 }
 

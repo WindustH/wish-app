@@ -397,3 +397,25 @@ See the [session management commands](configuration.md#session-management-comman
 can report an occupied session before the upgrade. If two valid tickets race, one WebSocket
 attaches and the other receives `{error,error_code,error_details}` with
 `error_code: "browser.client_already_connected"` before closing.
+
+## Session events and wake-ups (`automation: true`)
+
+In session settings, open **Events and wake-ups**. Operator subscriptions are independent of the optional **Event** agent capability. The paired operator endpoint is `POST /api/sessions/{id}/automation`. The URL names the recipient. Examples (one JSON object per request):
+
+```jsonl
+{"action":"list"}
+{"action":"subscribe","rule":{"kind":"task.failed","mode":"notify","equals":{"tool":"shell"}}}
+{"action":"subscribe","rule":{"kind":"custom.emitted","mode":"context","filter":"return event.data.severity === 'high';","once":true}}
+{"action":"emit","data":{"severity":"high"}}
+{"action":"subscribe","rule":{"kind":"timer.fired","mode":"inbox","after":600}}
+{"action":"ack","id":42}
+{"action":"unsubscribe","id":"subscription-uuid"}
+{"action":"policy","policy":{"allow_wake":false,"paused":false,"hourly":10,"daily":50,"cooldown":30}}
+```
+
+* `list` returns policy, supported `types`, subscriptions and the oldest 100 pending deliveries. `inbox` is passive. `notify` also sends a best-effort `automation_notice` on the global SSE stream; offline clients can read the inbox. `ack` removes an inbox, notified or failed delivery; unsubscribing removes its pending work and invalidates its credentials. `context` is consumed on the next ordinary resume (up to 8 items / 32 KiB). `wake` attempts a run with the session's current provider and tools, **including Shell if enabled**, and may incur charges. These inputs are tagged `event_delivery`, not new user submissions; their contents are untrusted. Only connect sources you trust. Once delivered to the model they remain in ordinary session history.
+* Wake-ups are **off by default**. The operator can replace the policy (defaults above; hourly 1–60, daily 1–500, fixed UTC windows, cooldown 5–86400 seconds). Two concurrent automatic runs per service, at most 8 conversation turns per activation; these are not monetary or token limits. A busy or interrupted session, missing permission or exhausted budget sends a wake-up to the inbox instead. Explicit interrupt pauses future wake-ups and context delivery for subscribing sessions; changing policy does not interrupt an active run. A wake-up does not publish another run-settled event. Own session facts cannot directly wake their source.
+* Internal facts include `session.created` (all user-created sessions), `message.user.created` (submitted input entry ID), `run.completed`, `run.failed`, `run.interrupted` (sequence) and `task.completed`, `task.failed`, `task.cancelled`, `task.timeout` (background continuation ID, tool and status). No message body, command or tool output is copied. The original task owner still receives its normal completion exactly once. For scoped facts and `custom.emitted` specify `source` as another session ID or omit for self. `timer.fired` requires `after` seconds (1–31536000), optional `interval` (60–31536000); no filters. An overdue periodic timer fires once, skipping missed ticks.
+* Events have `id`, `type`, `source`, `time` (Unix seconds), `data`. Optional `equals` matches exact top-level data fields before optional `filter` (synchronous JS function body returning boolean, 4096 bytes, fresh isolated Boa context, no host capabilities). Filter errors never wake the model. `once` stops after the first match. Optional `instruction` (2048 bytes) accompanies model inputs. There is no replay log. Capacity: 64 rules per session, 2048 total; 128 pending per rule, 8192 total. Overflow increments `dropped`, preserving older work. Deleting or archiving the source or recipient removes linked subscriptions, not restored on import.
+* `external.received` returns a one-time `token` with the subscription ID. Send `POST /api/event-sources/{id}/events` with **that subscription's** `Authorization: Bearer <token>` (not the operator token), `Content-Type: application/cloudevents+json` and e.g. `{"specversion":"1.0","id":"build-73","source":"urn:build","type":"build.done","data":{"ok":true}}`. The subscription, not the sender, determines routing and source; `data.external_type` is set by Core. Use unique IDs per subscription: last 256 accepted ID hashes deduplicated, 60 accepted/min, 8 KiB data object, 16 KiB request. No general HTTP access from filters.
+* With `tools.event` (default false) the agent can use `wish event list`, `wish event --schema`, `wish event --json '…'`, `wish.call('event', args)` in Script, or direct tool delivery. Agents can manage only their own subscriptions, for their own submitted-input/background events and one-shot timers, or emit a `custom.emitted` object up to 8 KiB. No policy changes, third-party sources or external credentials. During an automatic run, agent subscriptions and emits are blocked. Disabling the capability removes agent-created rules, not operator rules.

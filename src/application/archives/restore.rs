@@ -441,6 +441,7 @@ fn safe_descriptor(app: &App, mut desc: Descriptor, package: &Package) -> Descri
   desc.cwd = if desc.has_workspace { app.data_dir.workspace(&desc.id) } else { safe };
   for switch in [
     &mut desc.tools.shell,
+    &mut desc.tools.event,
     &mut desc.tools.browser,
     &mut desc.tools.mcp,
     &mut desc.tools.web_fetch,

@@ -544,7 +544,7 @@ impl SessionSlot {
         // Register the scheduler alongside publication, even if the HTTP caller disconnects.
         slot.enqueue_and_schedule(&app, message, mode, request)
       } else {
-        Ok(slot.sender.enqueue_input(message, mode, request)?)
+        Ok(slot.sender.enqueue_input(message, mode, request, false)?)
       }
     })
     .await

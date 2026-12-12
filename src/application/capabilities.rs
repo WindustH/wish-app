@@ -82,6 +82,8 @@ tool_settings! {
   pub history_search_delivery: ToolDelivery,
   /// The simple `shell` tool and session task commands.
   pub shell: bool,
+  #[serde(default)] pub event:bool,
+  #[serde(default="command_delivery")] pub event_delivery:ToolDelivery,
   #[serde(default)] pub script_permissions: super::script::permissions::Permissions,
   #[serde(default = "command_delivery")]
   pub task_delivery: ToolDelivery,
@@ -129,6 +131,7 @@ impl ToolSwitches {
         })
       }
       Capability::Perceive => true,
+      Capability::Event => self.event,
       Capability::Script => !self.shell && super::script::AVAILABLE,
       Capability::Blob => self.blob,
       Capability::History => self.history_search,
@@ -153,6 +156,7 @@ impl ToolSwitches {
           ToolDelivery::Command
         }
       }
+      Capability::Event => self.event_delivery,
       Capability::History => self.history_search_delivery,
       Capability::Sessions => self.sessions_delivery,
       Capability::Task => self.task_delivery,

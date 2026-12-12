@@ -16,7 +16,7 @@ impl Session {
     Self::create(Storage::open_in_memory(StorageOptions::default())?, "default", config)
   }
   pub fn create(storage: Storage, id: &str, config: SessionConfig) -> Result<Self, SessionError> {
-    Self::create_initialized(storage, id, config, None, Vec::new(), None, None)
+    Self::create_initialized(storage, id, config, None, Vec::new(), None, None, false)
   }
   /// Create the header, initial history and first queued message in one durable transaction.
   pub(crate) fn create_initialized(
@@ -27,6 +27,7 @@ impl Session {
     history: Vec<(Message, EntryOrigin)>,
     first_input: Option<Message>,
     custom: Option<super::CustomInstructions>,
+    user_created: bool,
   ) -> Result<Self, SessionError> {
     validate_tool_pairs(history.iter().map(|(message, _)| message))?;
     if first_input.as_ref().is_some_and(|message| !super::context::is_input(message)) {
@@ -83,8 +84,18 @@ impl Session {
         Some(super::CustomInstructions::Text(text)) => transaction.put_custom_instructions(text)?,
         other => transaction.record.custom_instructions = other,
       }
+      if user_created {
+        transaction.store.emit_fact(
+          "session.created",
+          &key,
+          || serde_json::json!({"actor":"user"}),
+        )?;
+      }
       if let Some(message) = first_input {
-        transaction.append_input(message, super::InputMode::Steer)?;
+        let entry = transaction.append_input(message, super::InputMode::Steer)?;
+        if user_created {
+          transaction.store.user_event(&key, entry.0)?;
+        }
       }
       store.create_object(&key, &record)?;
       Ok(record)
@@ -122,6 +133,7 @@ impl Session {
       legacy_instructions_ambiguous: false,
       arrivals: Default::default(),
       deferred_input: None,
+      proactive: false,
       failed_standby_spans: Default::default(),
     };
     session.legacy_instructions_ambiguous = session.classify_legacy_instructions()?;

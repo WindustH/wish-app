@@ -18,7 +18,9 @@ async fn execute(name: &str, mut args: Vec<String>) -> Result<(), Failure> {
   if args.is_empty() || args.iter().any(|arg| matches!(arg.as_str(), "--help" | "-h")) {
     println!(
       "{}",
-      if name == "browser" {
+      if name == "event" {
+        r#"wish event list | --schema | --json '{"action":"subscribe","rule":{"kind":"timer.fired","mode":"wake","after":600}}' | --stdin"#
+      } else if name == "browser" {
         include_str!("help/browser.txt")
       } else if name == "blob" {
         include_str!("help/blob.txt")
@@ -48,6 +50,7 @@ async fn execute(name: &str, mut args: Vec<String>) -> Result<(), Failure> {
         serde_json::from_str(&args[1]).map_err(|e| (2, e.to_string()))?
       }
       Some(value) if !value.starts_with("--") => match name {
+        "event" if args == ["list"] => json!({"action":"list"}),
         "history_read" if args.len() == 1 => {
           json!({"sequence":value.parse::<u64>().map_err(|_| (2, "sequence must be a non-negative integer; use wish history --help".into()))?})
         }

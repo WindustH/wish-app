@@ -17,6 +17,7 @@ pub fn agent_instructions(switches: ToolSwitches) -> String {
     for capability in [
       Capability::Sessions,
       Capability::Task,
+      Capability::Event,
       Capability::Blob,
       Capability::WebFetch,
       Capability::ImageGenerate,
@@ -205,6 +206,13 @@ pub fn delivery_notice(previous: ToolSwitches, next: ToolSwitches) -> String {
       next.sessions,
       previous.sessions_delivery,
       next.sessions_delivery,
+    ),
+    (
+      "event / wish event",
+      previous.event,
+      next.event,
+      previous.event_delivery,
+      next.event_delivery,
     ),
     ("task", previous.shell, next.shell, previous.task_delivery, next.task_delivery),
     (

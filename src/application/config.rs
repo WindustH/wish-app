@@ -486,6 +486,8 @@ impl Default for Defaults {
       cwd: PathBuf::from("auto"),
       tools: ToolSwitches {
         script_permissions: Default::default(),
+        event: false,
+        event_delivery: ToolDelivery::Command,
         blob: true,
         blob_delivery: ToolDelivery::Command,
         history_search: true,

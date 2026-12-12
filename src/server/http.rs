@@ -4,6 +4,7 @@
 mod api_contract;
 mod archives;
 mod ask;
+mod automation;
 mod bridge;
 mod browser;
 mod conditional;
@@ -51,6 +52,10 @@ use std::sync::Arc;
 pub fn build_router(app: Arc<App>, front: Arc<WebFront>) -> Router {
   let preview_proxy = website::Proxy::new(app.clone());
   let operator = Router::new()
+    .route(
+      "/sessions/{id}/automation",
+      post(automation::manage).layer(axum::extract::DefaultBodyLimit::max(32768)),
+    )
     .route("/sessions/{id}/delete-preview", get(manage::delete_preview))
     .route("/sessions/{id}/export", post(archives::export))
     .route("/exports/{id}", get(archives::download_export))
@@ -211,6 +216,10 @@ pub fn build_router(app: Arc<App>, front: Arc<WebFront>) -> Router {
     .route("/sessions/{id}/terminal/socket", get(terminal::upgrade))
     .route("/sessions/{id}/browser/socket", get(browser::upgrade));
   let scoped = Router::new()
+    .route(
+      "/event-sources/{id}/events",
+      post(automation::receive).layer(axum::extract::DefaultBodyLimit::max(16384)),
+    )
     // The bridge a session's shell reaches its MCP servers through checks that session's own token
     // instead of the application's.
     .route(
@@ -269,6 +278,7 @@ async fn version() -> impl IntoResponse {
       "version": env!("CARGO_PKG_VERSION"),
       "api_contract": api_contract::VERSION,
       "auto_perceive": true,
+      "automation":true,
       "script_engine":crate::application::script::AVAILABLE,
     })),
   )

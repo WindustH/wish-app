@@ -126,6 +126,8 @@ impl App {
     } else {
       ToolSwitches {
         script_permissions: delivery_defaults.script_permissions.clone(),
+        event: delivery_defaults.event,
+        event_delivery: delivery_defaults.event_delivery,
         blob: delivery_defaults.blob,
         blob_delivery: delivery_defaults.blob_delivery,
         history_search: delivery_defaults.history_search,
@@ -255,6 +257,7 @@ impl App {
     let shell_directory = self.data_dir.shell(&id);
     let aliases_directory = blob_directory.clone();
     let data = self.data_dir.clone();
+    let user_created = descriptor.created_by.is_none();
     let session = blocking(move || {
       let aliases = super::env_aliases::Aliases::open(&aliases_directory)?;
       if let Some(source) = source {
@@ -272,6 +275,7 @@ impl App {
         initial,
         first_message,
         Some(custom),
+        user_created,
       )
       .inspect_err(|_| {
         if let Some(path) = workspace {

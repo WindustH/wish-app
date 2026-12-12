@@ -301,6 +301,11 @@ pub async fn set_tools(
     .script_permissions
     .validate_new(&previous.script_permissions, app.data_dir.root(), &config)
     .await?;
+  let _update = slot.update_lock.clone().lock_owned().await;
+  if previous.event && !next.event {
+    let key = crate::session::Session::build_key(&id);
+    blocking(move || Ok(app.storage.transaction(move |t| t.revoke_agent_rules(&key))?)).await?;
+  }
   slot.switch_tools(changes).await?;
   let mut target = session.get_config().clone();
   target.tools.clear();
@@ -431,6 +436,8 @@ async fn start(app: Arc<App>, id: String, operation: Operation) -> Result<Value,
 pub async fn interrupt(app: Arc<App>, id: String) -> Result<Value, ApplicationError> {
   let slot = app.get_session(&id).await?;
   let requested = slot.interrupt_or_settle()?;
+  let key = crate::session::Session::build_key(&id);
+  app.storage.transaction(move |t| t.pause_events(&key))?;
   // The scheduler waits for the cancelled run to release the session, then consumes pending
   // inputs. The interrupt invalidated older schedulers; only this fresh one resumes.
   slot.schedule(&app);

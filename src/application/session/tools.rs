@@ -65,6 +65,7 @@ pub struct SessionTools {
 impl SessionTools {
   pub(crate) fn specifications(&self, capability: Capability) -> Vec<crate::protocol::Tool> {
     match capability {
+      Capability::Event => vec![crate::application::automation::specification()],
       Capability::Script => vec![crate::application::script::specification()],
       Capability::History => self.history.get_specifications(),
       Capability::Perceive => vec![perceive::specification()],
@@ -478,6 +479,10 @@ impl SessionTools {
       return self.execute_extension(call, control).await;
     }
     match Capability::from_tool(&call.name) {
+      Some(Capability::Event) => {
+        let Some(slot) = self.slot.upgrade() else { return ToolOutcome::Cancelled };
+        crate::application::automation::tool(slot, call).await
+      }
       Some(Capability::Perceive) => self.perceive(call, control, publication).await,
       Some(Capability::Blob) => {
         let Some(slot) = self.slot.upgrade() else {

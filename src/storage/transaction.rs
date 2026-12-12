@@ -5,6 +5,9 @@ use rusqlite::{OptionalExtension, params};
 use std::{collections::HashSet, sync::Arc};
 
 pub struct Transaction<'a> {
+  pub(super) automation: super::automation::State,
+  pub(super) refresh_routes: bool,
+  pub(super) signal_events: bool,
   pub(super) sql: rusqlite::Transaction<'a>,
   pub(super) cache: &'a mut Cache,
   pub(super) dirty: HashSet<CacheKey>,
@@ -402,6 +405,8 @@ impl Transaction<'_> {
   /// Remove an object's namespace, including its lists and derived history indexes.
   /// Namespace matching is literal and only includes descendants separated by `/`.
   pub fn delete_namespace(&mut self, namespace: &str) -> Result<(), StorageError> {
+    self.refresh_routes = true;
+    self.signal_events = true;
     let prefix = format!("{namespace}/");
     // Under the schema's binary collation, '0' immediately follows '/'.
     let end = format!("{namespace}0");
