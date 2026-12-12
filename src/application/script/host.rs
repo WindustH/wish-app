@@ -219,11 +219,16 @@ pub(super) async fn run(
     return ToolOutcome::Failed("timeout must be 0.001–60 seconds".into());
   }
   let Some(app) = slot.app.upgrade() else { return ToolOutcome::Cancelled };
+  let worker_control = control.child();
+  let _cancel = worker_control.cancel_on_drop();
   let work = tokio::time::timeout(
     Duration::from_secs_f64(timeout),
-    execute(slot.clone(), &settings, call, control),
+    execute(slot.clone(), &settings, call, &worker_control),
   );
-  let done = tokio::select! {_=app.lifecycle.stop.cancelled()=>return ToolOutcome::Cancelled,done=control.run_until_cancelled(work)=>done};
+  let done = tokio::select! {
+    _=app.lifecycle.stop.cancelled()=>return ToolOutcome::Cancelled,
+    done=control.run_until_cancelled(work)=>done,
+  };
   let Completed { files, output, edits } = match done {
     None => return ToolOutcome::Cancelled,
     Some(Err(_)) => {

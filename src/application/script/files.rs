@@ -109,7 +109,7 @@ impl Files {
       mount("/blobs", slot.blob_dir.clone(), p.blobs);
       mount("/shell", data.shell(&d.id), p.shell);
       let data = std::fs::canonicalize(data.root()).map_err(err)?;
-      let config = std::path::absolute(config).map_err(err)?;
+      let config = std::fs::canonicalize(config).map_err(err)?;
       for (i, m) in p.directories.into_iter().enumerate() {
         if reserved(&m.path, &data, &config) {
           continue;
@@ -172,13 +172,23 @@ impl Files {
   }
   fn disk(&self, path: &Path, limit: usize) -> Result<Option<(Vec<u8>, Mode)>> {
     let (root, rel) = self.root(path, 0)?;
+    // Reject devices, pipes and multiply linked files before opening for data.
+    let handle = match open(root, rel, O::PATH) {
+      Ok(f) => f,
+      Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+      Err(e) => return Err(err(e)),
+    };
+    let kind = handle.metadata().map_err(err)?;
+    if !kind.is_file() || kind.nlink() != 1 {
+      return Err("not a private regular file".into());
+    }
     let f = match open(root, rel, O::empty()) {
       Ok(f) => f,
       Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
       Err(e) => return Err(err(e)),
     };
     let m = f.metadata().map_err(err)?;
-    if !m.is_file() || m.nlink() != 1 {
+    if !m.is_file() || m.nlink() != 1 || m.ino() != kind.ino() || m.dev() != kind.dev() {
       return Err("not a private regular file".into());
     }
     if m.len() > limit as u64 {

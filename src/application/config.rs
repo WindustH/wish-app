@@ -597,7 +597,7 @@ mod tests {
   #[test]
   fn retired_media_switches_in_session_records_do_not_reappear() {
     let switches = Defaults::default().tools;
-    let mut stored = serde_json::to_value(switches).unwrap();
+    let mut stored = serde_json::to_value(&switches).unwrap();
     stored["audio_generate"] = json!(true);
     stored["audio_generate_delivery"] = json!("command");
     assert_eq!(serde_json::from_value::<ToolSwitches>(stored.clone()).unwrap(), switches);

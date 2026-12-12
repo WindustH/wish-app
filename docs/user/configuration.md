@@ -258,7 +258,7 @@ Wish recreates a missing automatic workspace at the same path. If a manually cho
 
 ### Tools and delivery modes (`defaults.tools`)
 
-Each capability has an enable toggle and, for CLI-capable tools, a delivery mode (`"command"` for `wish <subcommand>` inside the shell, or `"tool"` for a direct model function tool). If `shell` is turned off, enabled capabilities automatically fall back to direct tool delivery.
+Each capability has an enable toggle and, for CLI-capable tools, a delivery mode (`"command"` for `wish <subcommand>` inside the shell, or `"tool"` for a direct model function tool). With `shell` off on Linux x86-64 or arm64, Wish advertises `script` instead of `shell`. Commands are available through `wish.call` in JavaScript; direct tools stay direct. Task, MCP and skills require Shell. Other platforms retain the direct-tool fallback.
 
 | Capability | Default enabled | Delivery field | Default delivery |
 | --- | --- | --- | --- |
@@ -271,6 +271,26 @@ Each capability has an enable toggle and, for CLI-capable tools, a delivery mode
 | `sessions` | `true` | `sessions_delivery` | `"command"` |
 | `mcp`, `skills` | `true` | — | Shell commands (`wish mcp`, `wish skill`) |
 | `image_generate` | `false` | `image_generate_delivery` | `"tool"` |
+
+### Script permissions (`defaults.tools.script_permissions`)
+
+Edit **Script permissions** in the global tool settings, new-session settings, or a session's tool settings. Each new session copies the defaults. Later changes are not retroactive. The session tools API accepts the same object as `script_permissions`; replace the complete object, not individual bits. Example:
+
+```json
+{"blobs":7,"shell":7,"workspace":63,"directories":[]}
+```
+
+Sum the permitted bits: list/stat **1**, search **2**, read **4**, create **8**, modify **16**, delete **32**. Content search also requires read, and directory traversal requires list. `/blobs` and `/shell` are read-only at most. `/workspace` is session-private, even with a custom shell working directory. To grant a separate host directory, add e.g. `{"path":"/srv/project","permissions":7}` to `directories`. The first entry maps to `/allowed/1`. Up to 32 existing non-overlapping absolute directories are supported. Wish data, configuration, system pseudo-filesystems, symlinks, multiply linked files and nested mounts are excluded. Grant only trusted directories. Script permissions do **not** sandbox Shell, an operator terminal, or independently authorized services like Browser.
+
+Use `fs.mounts()` and `wish.commands()` to discover access. Example `script` body:
+
+```js
+const matches = rg('TODO', {path: '/workspace', glob: '*.js', limit: 50});
+fs.write('report.json', JSON.stringify(matches, null, 2));
+return matches.length;
+```
+
+File changes are staged until successful script completion. A failed or timed-out script discards staged changes. Each file is published separately; a storage error during commit can leave a partial update. `check_diff: true` requests bounded change previews. Command effects are immediate and are **not** rolled back. Defaults: 10 seconds (maximum 60), 64 KiB of result and log data, 32 commands, 4 MiB per text file, 256 KiB for byte arrays, 16 MiB of staged file data including the originals. Script workers require `openat2` and seccomp; failure to isolate never enables Shell.
 
 ### Session management commands
 

@@ -73,7 +73,7 @@ impl Permissions {
       return Ok(());
     }
     let data = tokio::fs::canonicalize(data).await.map_err(Error::internal)?;
-    let config = std::path::absolute(config).map_err(Error::internal)?;
+    let config = tokio::fs::canonicalize(config).await.map_err(Error::internal)?;
     for grant in &self.directories {
       if previous.directories.contains(grant) {
         continue;

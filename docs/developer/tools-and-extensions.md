@@ -8,8 +8,8 @@ Wish separates built-in runtime capabilities (`src/tool/` + `src/task/`) from bu
 
 - `perceive` (always enabled) and `shell` advertise directly as model function tools.
 - Command-backed capabilities default to `"command"` for core tools (`blob`, `history_search`, `task_delivery`, `web_fetch`, `web_search`, `ask_user`, `sessions`) and `"tool"` for `image_generate` (which defaults to disabled).
-- Turning `shell` off automatically falls back to direct tool advertisement for any enabled capability.
-- `SessionTools` (`application/session/tools.rs`) enforces switches identically whether invoked directly by the model or via the shell bridge (`/api/sessions/{id}/commands/{name}`). Changing delivery uses `Session::defer_instruction_config` so active prompt prefixes stay intact until the next generation boundary.
+- On supported Linux hosts turning `shell` off advertises `script` instead. `application/script/worker.rs` runs Boa in a single-use child with resource limits, a syscall allowlist, no environment and no filesystem module loader. The broker (`host.rs`) validates requests, dispatches enabled commands without shell credentials, and commits the file overlay (`files.rs`) only after a normal worker exit. Direct tools stay direct; path-taking tools consume authorized snapshots. See `configuration` for grants and limits.
+- `SessionTools` (`application/session/tools.rs`) enforces switches identically whether invoked directly by the model or via the shell bridge (`/api/sessions/{id}/commands/{name}`). Changing delivery uses `Session::defer_instruction_config` so active prompt prefixes stay intact until the next generation boundary. A deferred tool catalog is rebound on open and consumed once at activation; sealed generations retain their historical definitions.
 - Structured outcomes (`ToolOutcome::Report`, `SuccessWithProjection`) keep rich JSON in `content.output` for UI inspectors while projecting concise `model_text` / `model_value` (with `$WISH_*` aliases) onto the model wire.
 
 ## Shell, tasks, and the CLI bridge
