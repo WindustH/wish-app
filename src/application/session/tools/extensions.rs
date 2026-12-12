@@ -16,7 +16,7 @@ struct Discovery {
 pub(super) fn specification() -> crate::protocol::Tool {
   crate::protocol::Tool {
     name: "extension_tools".into(),
-    description: r#"Discover enabled extension tools by tag before inspecting their usage. Pass tags to search (for example ["search"], ["fetch"], ["image"]) to avoid listing unrelated tools. search returns compact tool names and summaries only; inspect returns the selected tool's full schema, examples and service capabilities. Then call that named tool with its own parameters."#.into(),
+    description: "Search by tag, inspect a tool for its schema and services, then call it by name.".into(),
     input_schema: json!({
       "type": "object",
       "additionalProperties": false,

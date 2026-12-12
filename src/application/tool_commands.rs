@@ -40,6 +40,8 @@ pub async fn execute(
   let enabled = switches.enabled(capability);
   let specification = if let Some(registration) = crate::extensions::catalog::find(&name) {
     registration.tool()
+  } else if let Some(command) = super::shortcuts::command(capability) {
+    command
   } else {
     slot
       .tools
@@ -62,7 +64,7 @@ pub async fn execute(
       serde_json::json!({"description":specification.description,"input_schema":specification.input_schema}),
     );
   };
-  let call =
+  let mut call =
     ToolCall { call_id: uuid::Uuid::new_v4().to_string(), name: specification.name, arguments };
   slot.check_admission()?;
   // Independent extension commands can write media or fetch captures without a model run.
@@ -70,6 +72,7 @@ pub async fn execute(
   let _admission = (!matches!(capability, Capability::Browser | Capability::Blob))
     .then(|| slot.admit())
     .transpose()?;
+  slot.tools.resolve_command(&mut call).map_err(ApplicationError::invalid)?;
   super::command_trace::record_use(&slot, &call.name, call.arguments.clone()).await?;
   let control = ExecutionControl::new();
   let _cancel = control.cancel_on_drop();

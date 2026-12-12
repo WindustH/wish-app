@@ -39,6 +39,7 @@ pub(crate) mod sampling;
 pub(crate) mod script;
 pub(crate) mod search;
 pub(crate) mod session;
+mod shortcuts;
 pub(crate) mod session_access;
 pub(crate) mod session_commands;
 pub(crate) mod session_edit;

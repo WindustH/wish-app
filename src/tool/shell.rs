@@ -27,7 +27,7 @@ impl ShellTool {
     vec![Tool {
       name: "shell".into(),
       description: format!(
-        "Execute a shell command in the session working directory and wait for completion. Optional timeout is a hard limit in seconds; omitted means no time limit. Each call uses a new shell, without a PTY. Output is limited to its last 2000 lines / 50 KiB (and 2 KiB per line); the full output remains available. For background jobs, stdin, task management use `wish task --help`. All commands are registered as tasks. `wish task background <id>` transfers a running command to the background without restarting it. {}",
+        "Run in a fresh shell at the session cwd, without a PTY. Returns the last 2000 lines / 50 KiB (2 KiB per line); full output stays in the task. `wish task background <id>` detaches without restarting. {}",
         crate::task::SHELL_DESCRIPTION_NOTE
       ),
       input_schema: serde_json::json!({"type":"object","additionalProperties":false,"required":["command"],"properties":{"command":{"type":"string"},"edit":{"type":"array","items":{"type":"string"},"description":"Absolute paths to compare before and after the command."},"check_diff":{"type":"boolean","default":false,"description":"Include bounded file diffs in the result; omitted portions remain in the task record. Otherwise return change summaries."},"timeout":{"type":"number","exclusiveMinimum":0,"description":"Hard timeout in seconds. Omit for no timeout."}}}),

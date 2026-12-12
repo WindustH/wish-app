@@ -42,7 +42,7 @@ Each conversation is an independent **session** with its own working directory, 
 
 ### Lean tools via `wish` commands
 
-Instead of stuffing dozens of JSON tool schemas into every prompt—which inflates context and breaks prompt caching whenever you add an integration—Wish exposes most capabilities as subcommands of the `wish` CLI inside the session's shell: `wish skill`, `wish mcp`, `wish extension`, `wish task`, `wish blob`, `wish history`, `wish askuser`, and `wish session`. The model discovers and calls them only when a task calls for them.
+Instead of stuffing dozens of JSON tool schemas into every prompt—which inflates context and breaks prompt caching whenever you add an integration—Wish exposes most capabilities as subcommands of the `wish` CLI inside the session's shell: `wish skill`, `wish mcp`, `wish websearch`, `wish webfetch`, `wish image generate`, `wish task`, `wish blob`, `wish history`, `wish askuser`, and `wish session`. The model discovers and calls them only when a task calls for them.
 
 If you turn off a session's shell (or switch a specific capability to direct tool mode), Wish advertises the enabled tools directly in the model request instead.
 
@@ -60,3 +60,14 @@ Run `wish docs` for the chapter index, `wish docs configuration` for configurati
 
 - Need to add more providers, proxies, MCP servers, or image generators? Head to [Configuration](configuration.md).
 - Want to expose Wish safely over your LAN or a custom domain? See [Deployment](deployment.md).
+
+### Web and images
+
+```sh
+wish websearch 'Rust documentation'
+wish webfetch 'https://example.org/'
+wish image generate 'A watercolor landscape'
+wish image generate 'Make it winter' --reference "$WISH_BLOB_ID_0"
+```
+
+These commands use the first compatible enabled service in configured priority order. Add `--service ID` to select one. For long pages follow the printed cursor command. For provider-specific options use `wish extension --help`. Image generation can incur charges; do not retry a submission whose outcome is unknown. With Shell off the matching JavaScript commands are `websearch`, `webfetch` and `image_generate`; use `wish.help(name)` for arguments.

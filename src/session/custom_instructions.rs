@@ -50,6 +50,15 @@ pub(crate) fn legacy_metadata(metadata: &Value) -> bool {
   metadata.get("agent_custom").is_some_and(|value| !value.is_null() && value.as_str() != Some(""))
 }
 
+// Only recognize the application's own generated prefixes when classifying old sessions.
+fn agent_prefix(text: &str) -> bool {
+  text.starts_with("# Wish commands\n") || text.starts_with("# Script environment\n") || text.starts_with("# Wish tools\n") || text.starts_with("You are the agent operating this session. Use the provided tools to complete the user's task.")
+}
+fn environment_prefix(text: &str) -> bool {
+  text.starts_with("# Execution environment\nShell type:")
+    || text.starts_with("# Execution environment\nShell is off.")
+}
+
 fn possible_legacy_segment(entry: &Entry) -> bool {
   let Message::System { metadata, content } = &entry.message else { return false };
   let Some(ContentBlock::Text { text }) = content.first() else { return true };
@@ -63,9 +72,8 @@ fn possible_legacy_segment(entry: &Entry) -> bool {
     let next = &metadata["next_generation_instruction"];
     if matches!(next["source"].as_str(), Some("wish_environment" | "wish_agent_instructions"))
       && next["text"].as_str().is_some_and(|replacement| {
-        (replacement.starts_with("# Execution environment\nShell type:")
-          && text.ends_with(replacement))
-          || (replacement.starts_with("You are the agent operating this session.")
+        (environment_prefix(replacement) && text.ends_with(replacement))
+          || (agent_prefix(replacement)
             && text.starts_with("Tool availability changed. Follow these settings"))
       })
     {
@@ -73,9 +81,12 @@ fn possible_legacy_segment(entry: &Entry) -> bool {
     }
   }
   !match metadata["source"].as_str() {
-    Some("wish_agent_instructions") => text.starts_with("You are the agent operating this session. Use the provided tools to complete the user's task."),
-    Some("wish_environment") => text.starts_with("# Execution environment\nShell type:")
-      || (entry.origin == EntryOrigin::Context && text == super::restore::RESTORED_ENVIRONMENT_NOTICE),
+    Some("wish_agent_instructions") => agent_prefix(text),
+    Some("wish_environment") => {
+      environment_prefix(text)
+        || (entry.origin == EntryOrigin::Context
+          && text == super::restore::RESTORED_ENVIRONMENT_NOTICE)
+    }
     _ => false,
   }
 }

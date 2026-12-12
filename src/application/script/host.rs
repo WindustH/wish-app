@@ -24,6 +24,7 @@ fn commands(slot: &SessionSlot, settings: &ToolSwitches) -> Vec<Tool> {
       && settings.enabled(c)
       && (settings.delivery(c) == ToolDelivery::Command || c == Capability::ExtensionDiscovery)
     {
+      tools.extend(crate::application::shortcuts::command(c));
       tools.extend(slot.tools.specifications(c));
     }
   }
@@ -53,11 +54,12 @@ async fn invoke(
   if !a[2].is_object() || a[2].to_string().len() > 128 << 10 {
     return Err("invalid command arguments".into());
   }
-  let call = ToolCall {
+  let mut call = ToolCall {
     call_id: uuid::Uuid::new_v4().to_string(),
     name: tool.name.clone(),
     arguments: a[2].clone(),
   };
+  slot.tools.resolve_command(&mut call)?;
   crate::application::command_trace::record_use(slot, &call.name, call.arguments.clone())
     .await
     .map_err(err)?;

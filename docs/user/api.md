@@ -356,7 +356,7 @@ Both `/api/events` and `/api/sessions/{id}/events` emit `event: wish` frames car
 
 ### Shell bridge commands
 
-Inside a session shell, `WISH_URL`, `WISH_SESSION`, and `WISH_SESSION_TOKEN` authorize CLI tools (`wish askuser`, `wish blob`, `wish history`, `wish extension`, `wish task`, `wish mcp`, `wish skill`, `wish session`). `/api/sessions/{id}/commands/{name}` accepts `askuser`/`ask_user`, `blob`, `history_search`, `history_read`, `history_query`, `extension_tools`, and registered extension tool names (such as `tavily_search` or `openai_image`).
+Inside a session shell, `WISH_URL`, `WISH_SESSION`, and `WISH_SESSION_TOKEN` authorize CLI tools (`wish askuser`, `wish blob`, `wish history`, `wish extension`, `wish task`, `wish mcp`, `wish skill`, `wish session`). `/api/sessions/{id}/commands/{name}` accepts `askuser`/`ask_user`, `blob`, `history_search`, `history_read`, `history_query`, `websearch`, `webfetch`, `image_generate`, `extension_tools`, and registered extension tool names (such as `tavily_search` or `openai_image`).
 
 Session operations through the bridge use `Authorization: Bearer <WISH_SESSION_TOKEN>`;
 `{id}` is the calling session and must match that token. Both `shell` and `sessions` must

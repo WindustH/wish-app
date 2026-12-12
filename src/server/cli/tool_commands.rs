@@ -71,7 +71,17 @@ async fn execute(name: &str, mut args: Vec<String>) -> Result<(), Failure> {
       )
       .await?
   };
-  if name == "askuser" && output.get("status").is_some() && !structured {
+  if name == "webfetch" && !structured && output.get("content").is_some() {
+    println!(
+      "{}\n{}\n{}",
+      output["title"].as_str().unwrap_or_default(),
+      output["url"].as_str().unwrap_or_default(),
+      output["content"].as_str().unwrap_or_default()
+    );
+    if let Some(cursor) = output["next_cursor"].as_str() {
+      println!("\n[Next cursor: {cursor}; service: {}]", output["provider"]);
+    }
+  } else if name == "askuser" && output.get("status").is_some() && !structured {
     println!("{}", crate::tool::ask_user::render(&output));
   } else if let Some(text) = output.as_str().filter(|_| !structured) {
     println!("{text}");

@@ -64,6 +64,9 @@ impl Capability {
   pub fn from_command(name: &str) -> Option<Self> {
     match name {
       "askuser" => Some(Self::AskUser),
+      "websearch" => Some(Self::WebSearch),
+      "webfetch" => Some(Self::WebFetch),
+      "image_generate" => Some(Self::ImageGenerate),
       _ => Self::from_tool(name),
     }
   }
@@ -72,19 +75,17 @@ impl Capability {
   }
   pub fn command_instruction(self) -> Option<&'static str> {
     Some(match self {
-      Self::Event => "`wish event` — own subscriptions, timers and event inbox",
-      Self::Sessions => "`wish session` — sessions",
-      Self::Task => "`wish task` — task management",
-      Self::Blob => {
-        "`wish blob` — add/link, mention, organize and delete session files; direct Markdown links also create file mentions (see File references)"
+      Self::Event => "`wish event` — subscriptions, timers, inbox",
+      Self::Sessions => "`wish session` — manage sessions",
+      Self::Task => "`wish task` — background jobs and stdin",
+      Self::Blob => "`wish blob` — session files",
+      Self::WebSearch => "`wish websearch 'query'`",
+      Self::WebFetch => "`wish webfetch 'URL'`",
+      Self::ImageGenerate => {
+        "`wish image generate 'prompt' [--reference BLOB_ID]` — paid; do not retry unknown outcomes"
       }
-      Self::ExtensionDiscovery => {
-        "`wish extension search [TAG ...]`, `wish extension inspect TOOL`, `wish extension call TOOL --json '<arguments>'` — discover and invoke extension-owned tools"
-      }
-      Self::History => "`wish history` — read/query session history",
-      Self::Browser => {
-        "`wish browser` — operate the session browser, observe pages and run JavaScript (see --help)"
-      }
+      Self::History => "`wish history` — read/query history",
+      Self::Browser => "`wish browser` — browser control",
       Self::AskUser => "`wish askuser` — ask the user",
       _ => return None,
     })

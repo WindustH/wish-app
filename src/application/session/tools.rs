@@ -63,6 +63,16 @@ pub struct SessionTools {
   publications: Mutex<HashMap<String, BlobPublication>>,
 }
 impl SessionTools {
+  pub(crate) fn resolve_command(&self, call: &mut ToolCall) -> Result<(), String> {
+    if let Some(c) = Capability::from_command(&call.name)
+      && matches!(c, Capability::WebSearch | Capability::WebFetch | Capability::ImageGenerate)
+      && crate::extensions::catalog::find(&call.name).is_none()
+    {
+      let listing = provider_listing(self.slot.clone(), c)()?;
+      crate::application::shortcuts::resolve(call, c, listing)?;
+    }
+    Ok(())
+  }
   pub(crate) fn specifications(&self, capability: Capability) -> Vec<crate::protocol::Tool> {
     match capability {
       Capability::Event => vec![crate::application::automation::specification()],

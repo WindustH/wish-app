@@ -54,14 +54,11 @@ pub(crate) fn specification() -> Tool {
   Tool {
     name: "perceive".into(),
     description: concat!(
-      "Read a local image, PDF, audio or video as native input to this model. ",
-      r#"For images or whole files, pass only path, e.g. {"path":"$WISH_BLOB_ROOT/$WISH_BLOB_ID_0"}. "#,
-      "Only add pages for a PDF selection, or start_s and end_s for an audio/video clip. ",
-      "Images are normalized (2048px, 2 MiB; animated: first frame). ",
-      "Other media require model and endpoint support. Prefer short clips (max 120s video, 600s audio). ",
-      "PDF page selections are visual copies without a text layer. Originals are unchanged. ",
-      "An omission notice is NOT perception."
-    ).into(),
+      "Read a local image, PDF, audio or video. For whole files pass only path. ",
+      "Images: up to 2048px/2 MiB, first frame only. PDF page selections lack a text layer. ",
+      "Clip limits: 120s video, 600s audio. An omission notice is NOT perception."
+    )
+    .into(),
     input_schema: json!({
       "type":"object", "additionalProperties":false, "required":["path"],
       "properties":{
