@@ -402,6 +402,82 @@ impl TaskManager {
       },
     }
   }
+  pub(crate) fn background_running(&self) -> Result<usize, TaskError> {
+    Ok(
+      self
+        .lock_registry()?
+        .executions
+        .values()
+        .filter(|task| *task.background.borrow() && task.state.borrow().status == Status::Running)
+        .count(),
+    )
+  }
+  pub(crate) fn finished_background_ids(&self) -> Result<Vec<String>, TaskError> {
+    Ok(
+      self
+        .lock_registry()?
+        .executions
+        .values()
+        .filter(|task| *task.background.borrow() && task.state.borrow().status != Status::Running)
+        .map(|task| task.id.clone())
+        .collect(),
+    )
+  }
+  /// Running first, then newest first, with an ID tie-breaker. A zero limit is a cheap
+  /// change probe: no command scans, sorting, snapshot copies or edit serialization.
+  pub(crate) fn background_page(
+    &self,
+    start: usize,
+    limit: usize,
+    filter: Option<bool>,
+    query: &str,
+  ) -> Result<Value, TaskError> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut revision = 0u64;
+    let mut total = 0usize;
+    let mut running = 0usize;
+    let mut rows = Vec::new();
+    for task in self.lock_registry()?.executions.values() {
+      if !*task.background.borrow() {
+        continue;
+      }
+      let snapshot = task.state.borrow();
+      let active = snapshot.status == Status::Running;
+      total += 1;
+      running += usize::from(active);
+      // IDs, commands and start times are immutable. Hash each row separately so
+      // foreground insertions reordering the registry cannot invalidate the page.
+      let mut hash = DefaultHasher::new();
+      (task.id.as_str(), snapshot.status as u8, snapshot.exit_code, snapshot.term_signal)
+        .hash(&mut hash);
+      revision ^= hash.finish();
+      if limit > 0 && filter.is_none_or(|wanted| wanted == active) {
+        rows.push((task.clone(), snapshot.clone()));
+      }
+    }
+    let mut result = json!({"total":total,"running":running,"revision":format!("{revision:016x}")});
+    if limit == 0 {
+      return Ok(result);
+    }
+    let term = query.trim().to_lowercase();
+    if !term.is_empty() {
+      rows
+        .retain(|(task, _)| task.id.contains(&term) || task.command.to_lowercase().contains(&term));
+    }
+    rows.sort_unstable_by(|(a, ap), (b, bp)| {
+      (bp.status == Status::Running, b.started_at, &b.id).cmp(&(
+        ap.status == Status::Running,
+        a.started_at,
+        &a.id,
+      ))
+    });
+    result["matched"] = json!(rows.len());
+    result["matched_running"] = json!(rows.partition_point(|(_, s)| s.status == Status::Running));
+    result["tasks"] = Value::Array(rows.into_iter().skip(start).take(limit).map(|(task, process)| {
+      json!({"task_id":task.id, "command":task.command, "background":true, "started_at":task.started_at, "process":process})
+    }).collect());
+    Ok(result)
+  }
   pub fn list(&self) -> Result<Value, TaskError> {
     let mut tasks: Vec<_> =
       self.lock_registry()?.executions.values().map(|task| task.describe()).collect();

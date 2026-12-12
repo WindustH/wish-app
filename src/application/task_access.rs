@@ -15,10 +15,18 @@ pub enum TaskRequest {
     running: bool,
   },
   BackgroundForeground,
-  Show { task_id: String },
-  Background { task_id: String },
-  Remove { task_id: String },
-  Execute { operation: TaskOperation },
+  Show {
+    task_id: String,
+  },
+  Background {
+    task_id: String,
+  },
+  Remove {
+    task_id: String,
+  },
+  Execute {
+    operation: TaskOperation,
+  },
 }
 impl TaskRequest {
   fn launches(&self) -> bool {
@@ -80,6 +88,55 @@ pub async fn as_session(
   }
   execute_admitted(&app, slot, request, false).await
 }
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum TaskView {
+  #[default]
+  Full,
+  Background,
+  RunningCount,
+  FinishedIds,
+}
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TaskQuery {
+  view: TaskView,
+  start: usize,
+  limit: Option<usize>,
+  filter: Option<String>,
+  query: String,
+}
+
+/// The sidebar never needs edit captures or output paths to draw its rows. In particular,
+/// checking the badge must not open a cold session's persisted task history.
+pub async fn query(app: Arc<App>, id: String, query: TaskQuery) -> Result<Value, ApplicationError> {
+  if matches!(query.view, TaskView::Full) {
+    return as_user(app, id, TaskRequest::List { running: false }).await;
+  }
+  let slot = app.get_session(&id).await?;
+  app.lifecycle.require_open()?;
+  slot.require_live()?;
+  if matches!(query.view, TaskView::RunningCount) {
+    let running = slot.tools.tasks().map(|t| t.background_running()).transpose()?.unwrap_or(0);
+    return Ok(serde_json::json!({"running":running}));
+  }
+  let shell = slot.tools.task_manager().await?;
+  if matches!(query.view, TaskView::FinishedIds) {
+    return Ok(serde_json::json!({"ids":shell.finished_background_ids()?}));
+  }
+  let running = match query.filter.as_deref() {
+    None | Some("all") => None,
+    Some("running") => Some(true),
+    Some("finished") => Some(false),
+    _ => return Err(ApplicationError::invalid("invalid background task filter")),
+  };
+  let limit = query.limit.unwrap_or(40);
+  if limit > 100 {
+    return Err(ApplicationError::invalid("task limit cannot exceed 100"));
+  }
+  Ok(shell.background_page(query.start, limit, running, &query.query)?)
+}
+
 pub async fn as_user(
   app: Arc<App>,
   id: String,
@@ -129,11 +186,7 @@ async fn execute_admitted(
     }
     TaskRequest::List { running } => {
       let full = shell.list().map_err(failure)?;
-      if user_request {
-        full
-      } else {
-        compact_task_list(&full, running)
-      }
+      if user_request { full } else { compact_task_list(&full, running) }
     }
     TaskRequest::Show { task_id } => shell.show(&task_id).map_err(failure)?,
     TaskRequest::Remove { task_id } => shell.remove(&task_id).await.map_err(failure)?,

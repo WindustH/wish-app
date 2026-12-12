@@ -8,7 +8,7 @@ use crate::{
 };
 use axum::{
   Json,
-  extract::{Path, State},
+  extract::{Path, Query, State},
   http::HeaderMap,
 };
 use serde_json::Value;
@@ -39,8 +39,9 @@ pub async fn user(
 pub async fn list(
   State(app): State<Arc<App>>,
   Path(id): Path<String>,
+  Query(query): Query<task_access::TaskQuery>,
 ) -> Result<Json<Value>, ApiError> {
-  Ok(Json(task_access::as_user(app, id, TaskRequest::List { running: false }).await?))
+  Ok(Json(task_access::query(app, id, query).await?))
 }
 
 pub async fn background_foreground(
