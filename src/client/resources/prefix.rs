@@ -5,7 +5,7 @@ impl<T: Transport + Send + Sync> Client<T> {
   pub(super) async fn apply_prefix(
     &self,
     body: &mut Value,
-    images: &Images<'_>,
+    media: &MediaPayload<'_>,
     session: &str,
     model: &str,
     config: &Resource<PrefixProtocol>,
@@ -53,7 +53,7 @@ impl<T: Transport + Send + Sync> Client<T> {
         }
       }
     }
-    let (settings, mut size) = images.digest(&seed)?;
+    let (settings, mut size) = media.digest(&seed)?;
     // Start the live suffix at a user message, leaving a complete exchange in the
     // prefix. Keep using that immutable prefix as the conversation grows.
     let cached = self
@@ -88,7 +88,7 @@ impl<T: Transport + Send + Sync> Client<T> {
     let digests = turns[..cut]
       .iter()
       .map(|item| {
-        let (digest, len) = images.digest(item)?;
+        let (digest, len) = media.digest(item)?;
         size += len;
         Ok::<_, Error>(digest)
       })
@@ -108,7 +108,7 @@ impl<T: Transport + Send + Sync> Client<T> {
       let draft = Draft::post(
         Some(config.path.clone()),
         vec![("content-type".into(), "application/json".into())],
-        images.serialize(&seed)?,
+        media.serialize(&seed)?,
       );
       let response = match self.resource_json(draft).await {
         Ok(response) => response,

@@ -4,7 +4,7 @@
 //! keeps the originals. An upstream that refuses images turns them into file references for the
 //! rest of the model's life.
 mod turns;
-use super::model_images::{ImageDelivery, ImageProjection, project_images};
+use super::model_images::{ImageDelivery, InputProjection, project_inputs};
 use crate::application::{
   compaction_item,
   provider::{ModelClient, Provider},
@@ -108,7 +108,7 @@ impl SessionModel {
   }
   async fn prepare(&self, request: &Request) -> Result<(Request, bool), Error> {
     let (mut request, images, deliveries) =
-      Box::pin(self.prepare_projection(request, ImageProjection::Send)).await?;
+      Box::pin(self.prepare_projection(request, InputProjection::Send)).await?;
     // Sending is a durable lifecycle action. The pure projection below never invents
     // prompt text; only committed admission events may supply an omission explanation.
     if let Some(observer) = &self.instruction_observer {
@@ -119,12 +119,12 @@ impl SessionModel {
   async fn prepare_projection(
     &self,
     request: &Request,
-    projection: ImageProjection,
+    projection: InputProjection,
   ) -> Result<(Request, bool, Vec<ImageDelivery>), Error> {
     let mut request = request.clone();
     compaction_item::project(&mut request.conversation, &self.provider.id);
-    let (images, deliveries) = Box::pin(project_images(
-      &self.provider.config.models,
+    let (images, deliveries) = Box::pin(project_inputs(
+      &self.provider,
       &request.model,
       &self.management,
       &self.owner,
@@ -139,7 +139,7 @@ impl SessionModel {
   /// Read-only projection for inspection. This is current context, not a past wire request.
   pub async fn inspect(&self, request: &Request) -> Result<Value, Error> {
     let (projected, _, _) =
-      Box::pin(self.prepare_projection(request, ImageProjection::Inspect)).await?;
+      Box::pin(self.prepare_projection(request, InputProjection::Inspect)).await?;
     let mut value =
       serde_json::to_value(projected).map_err(|error| Error::Build(error.to_string()))?;
     if let Some(messages) = value["conversation"].as_array_mut() {
@@ -199,6 +199,7 @@ impl ModelCaller for SessionModel {
           block,
           crate::protocol::ContentBlock::Image { .. }
             | crate::protocol::ContentBlock::ImageRef { .. }
+            | crate::protocol::ContentBlock::MediaRef { .. }
         )
       }),
       _ => false,
@@ -207,7 +208,7 @@ impl ModelCaller for SessionModel {
       // Structural validation renders locally; it neither needs a ready account nor sets affinity.
       return self.provider.client.validate_request(request).await;
     }
-    let (mut request, _, _) = self.prepare_projection(request, ImageProjection::Inspect).await?;
+    let (mut request, _, _) = self.prepare_projection(request, InputProjection::Inspect).await?;
     // Compaction validates message structure, tool pairing and protocol capabilities.
     // Blob integrity is checked when sending; no file reads/Base64 are needed to probe a cut.
     for message in &mut request.conversation {
@@ -219,6 +220,12 @@ impl ModelCaller for SessionModel {
         _ => continue,
       };
       for block in content {
+        if let crate::protocol::ContentBlock::MediaRef { mime_type, .. } = block {
+          *block = crate::protocol::ContentBlock::Media {
+            mime_type: mime_type.clone(),
+            data_base64: String::new(),
+          };
+        }
         if let crate::protocol::ContentBlock::ImageRef { mime_type, .. } = block {
           *block = crate::protocol::ContentBlock::Image {
             mime_type: mime_type.clone(),
@@ -234,7 +241,7 @@ impl ModelCaller for SessionModel {
       return Ok(None);
     }
     // A real provider count still receives actual image bytes; placeholders would change its meaning.
-    let (request, _, _) = self.prepare_projection(request, ImageProjection::CountTokens).await?;
+    let (request, _, _) = self.prepare_projection(request, InputProjection::CountTokens).await?;
     let request = &request;
     self
       .provider

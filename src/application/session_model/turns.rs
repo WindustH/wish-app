@@ -76,7 +76,7 @@ impl SessionModel {
       return self.call_full(original, &client).await;
     };
     let (mut logical, _, deliveries) =
-      self.prepare_projection(original, ImageProjection::Inspect).await?;
+      self.prepare_projection(original, InputProjection::Inspect).await?;
     // A local omission notice is appended after the input for this turn only.
     if deliveries.iter().any(|d| d.reason.is_some()) {
       self.history.0.lock().unwrap().take();
@@ -124,7 +124,7 @@ impl SessionModel {
       let projection = attempt
         .previous
         .as_ref()
-        .map_or(ImageProjection::Send, |(_, n)| ImageProjection::SendSuffix(*n));
+        .map_or(InputProjection::Send, |(_, n)| InputProjection::SendSuffix(*n));
       let (request, images, deliveries) = self.prepare_projection(original, projection).await?;
       if let Some(observer) = &self.instruction_observer {
         observer.record_images(deliveries).await?;

@@ -336,6 +336,7 @@ fn describe_entry(message: &Message) -> Option<(&'static str, String)> {
       .map(|block| match block {
         ContentBlock::Text { text } => text.as_str(),
         ContentBlock::Image { .. } | ContentBlock::ImageRef { .. } => "[image]",
+        ContentBlock::Media { .. } | ContentBlock::MediaRef { .. } => "[media]",
       })
       .collect::<Vec<_>>()
       .join(" ")

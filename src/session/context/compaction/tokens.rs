@@ -37,6 +37,16 @@ impl TokenEstimator {
         total.saturating_add(match block {
           ContentBlock::Text { text } => 4u64.saturating_add(self.estimate_text(text)),
           ContentBlock::Image { .. } | ContentBlock::ImageRef { .. } => self.image_tokens,
+          ContentBlock::MediaRef { mime_type, units, .. } => {
+            u64::from(*units).saturating_mul(if mime_type == "application/pdf" {
+              3000
+            } else if mime_type.starts_with("audio/") {
+              32
+            } else {
+              300
+            })
+          }
+          ContentBlock::Media { .. } => self.image_tokens,
         })
       }),
       // Display summaries and application metadata are never replayed. Opaque material has no

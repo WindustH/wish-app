@@ -1,0 +1,214 @@
+//! Session-scoped native media. Prepare immutable inputs once; evaluate admission on
+//! each request, including incremental prefixes, without revisiting any live path.
+mod prepare;
+use super::provider::Provider;
+use crate::{
+  protocol::{
+    ContentBlock,
+    model_use::{
+      ModelUseProtocol as Wire,
+      mode::{
+        ChatCompletionApiCompatMode as Chat, MessagesApiCompatMode as Messages, ResponsesDeployment,
+      },
+    },
+  },
+  storage::{blobs, management::ManagementStore},
+};
+pub(super) use prepare::{prepare, signature};
+use serde_json::{Value, json};
+use std::{path::Path, sync::Arc};
+
+// Deliberately conservative Wish inline limits, NOT claims about every vendor's maximum.
+const MAX_ITEM: usize = 8 * 1024 * 1024;
+const MAX_REQUEST: usize = 16 * 1024 * 1024; // Base64, leaves room for JSON, tools, text.
+const MAX_VIDEO: u32 = 120;
+const MAX_AUDIO: u32 = 600;
+const MAX_PAGES: u32 = 32;
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+  Pdf,
+  Audio,
+  Video,
+}
+impl Kind {
+  fn id(self) -> &'static str {
+    match self {
+      Self::Pdf => "document",
+      Self::Audio => "audio",
+      Self::Video => "video",
+    }
+  }
+  fn limit(self) -> u32 {
+    match self {
+      Self::Pdf => MAX_PAGES,
+      Self::Audio => MAX_AUDIO,
+      Self::Video => MAX_VIDEO,
+    }
+  }
+  fn from_mime(mime: &str) -> Option<Self> {
+    match mime {
+      "application/pdf" => Some(Self::Pdf),
+      "audio/wav" | "audio/mpeg" | "audio/flac" => Some(Self::Audio),
+      "video/mp4" => Some(Self::Video),
+      _ => None,
+    }
+  }
+}
+#[derive(Clone)]
+pub(super) struct Policy {
+  scope: String,
+  wire: Wire,
+  model: String,
+  modes: Vec<String>,
+}
+impl Policy {
+  pub(super) fn new(provider: &Provider, model: &str) -> Self {
+    let c = &provider.config;
+    let modes = c
+      .models
+      .get(model)
+      .and_then(|v| v["input_modalities"].as_array())
+      .into_iter()
+      .flatten()
+      .filter_map(Value::as_str)
+      .map(str::to_owned)
+      .collect();
+    let scope = blobs::blob_id(
+      json!([provider.id, c.protocol, c.base_url, c.path, c.effective_credential_ids()])
+        .to_string()
+        .as_bytes(),
+    );
+    Self { scope, wire: provider.client.get_model_use_protocol(), model: model.into(), modes }
+  }
+  fn supports(&self, k: Kind) -> Result<(), &'static str> {
+    if !self.modes.iter().any(|s| s == k.id()) {
+      return Err("native input is not enabled for this model; check its input modalities");
+    }
+    let supported = match self.wire {
+      Wire::GoogleGenerateContent
+      | Wire::GoogleVertexGenerateContent
+      | Wire::GoogleInteractions => true,
+      Wire::GoogleAntigravityGenerateContent => self.model.starts_with("gemini-"),
+      Wire::OpenAiResponses(m) => match m.deployment {
+        ResponsesDeployment::Codex => k == Kind::Audio,
+        ResponsesDeployment::Platform => k == Kind::Pdf,
+      },
+      Wire::OpenAiChat(Chat::Official | Chat::Compatible) => k == Kind::Audio,
+      Wire::AnthropicMessages(Messages::Official) | Wire::BedrockConverse => k == Kind::Pdf,
+      _ => false,
+    };
+    supported.then_some(()).ok_or("this deployment has no native input route for this format")
+  }
+  fn max_bytes(&self) -> usize {
+    if matches!(self.wire, Wire::BedrockConverse) { 4_500_000 } else { MAX_ITEM }
+  }
+  fn accepts(&self, mime: &str, bytes: usize, units: u32) -> Result<Kind, &'static str> {
+    let k = Kind::from_mime(mime).ok_or("unsupported native format")?;
+    self.supports(k)?;
+    if bytes == 0 || bytes > self.max_bytes() || units == 0 || units > k.limit() {
+      return Err("native input exceeds budget; select fewer pages or a shorter clip");
+    }
+    if mime == "audio/flac" && !self.flac() {
+      return Err("this audio route requires MP3 or WAV");
+    }
+    Ok(k)
+  }
+  fn flac(&self) -> bool {
+    matches!(
+      self.wire,
+      Wire::GoogleGenerateContent
+        | Wire::GoogleVertexGenerateContent
+        | Wire::GoogleInteractions
+        | Wire::GoogleAntigravityGenerateContent
+    )
+  }
+}
+#[derive(Default)]
+pub(super) struct Budget {
+  documents: u32,
+  pages: u32,
+  audio: u32,
+  video: u32,
+  items: u32,
+}
+impl Budget {
+  pub(super) fn reserve(
+    &mut self,
+    policy: &Policy,
+    block: &ContentBlock,
+    remaining: &mut usize,
+  ) -> Result<(), &'static str> {
+    let ContentBlock::MediaRef { provider, mime_type, byte_count, units, .. } = block else {
+      return Ok(());
+    };
+    if *provider != policy.scope {
+      return Err("provider changed; request a fresh perception if authorized");
+    }
+    let k = policy.accepts(mime_type, *byte_count, *units)?;
+    let wire = byte_count.div_ceil(3) * 4;
+    if wire > *remaining || self.items >= 8 {
+      return Err("combined media limit reached; select fewer items or a smaller range");
+    }
+    match k {
+      Kind::Pdf if self.documents < 5 && self.pages + units <= MAX_PAGES => {
+        self.documents += 1;
+        self.pages += units;
+      }
+      Kind::Audio if self.audio + units <= MAX_AUDIO => self.audio += units,
+      Kind::Video if self.video == 0 => self.video = *units,
+      _ => return Err("combined page, duration or video count limit reached"),
+    }
+    self.items += 1;
+    *remaining -= wire;
+    Ok(())
+  }
+  pub(super) fn bytes() -> usize {
+    MAX_REQUEST
+  }
+}
+pub(super) struct Prepared {
+  bytes: Vec<u8>,
+  mime: &'static str,
+  units: u32,
+  label: String,
+  details: Value,
+}
+impl Prepared {
+  pub(super) async fn store(
+    self,
+    db: &Arc<ManagementStore>,
+    owner: &str,
+    dir: &Path,
+    policy: &Policy,
+  ) -> Result<(ContentBlock, Value), String> {
+    let Self { bytes, mime, units, label, mut details } = self;
+    let kind = policy.accepts(mime, bytes.len(), units).map_err(str::to_owned)?;
+    let (db, owner, dir, scope) =
+      (db.clone(), owner.to_owned(), dir.to_owned(), policy.scope.clone());
+    crate::utils::blocking::io(move || {
+      let path = blobs::save_input_bytes(&db, &owner, &dir, &bytes).map_err(|e| e.to_string())?;
+      let id = blobs::blob_id(&bytes);
+      super::env_aliases::Aliases::open(&dir)
+        .and_then(|a| a.blob(&id))
+        .map_err(|e| e.to_string())?;
+      details["kind"] = json!(kind.id());
+      details["mime_type"] = json!(mime);
+      details["byte_count"] = json!(bytes.len());
+      details["summary"] = json!(label);
+      details["session_path"] = json!(path);
+      Ok((
+        ContentBlock::MediaRef {
+          provider: scope,
+          mime_type: mime.into(),
+          blob_id: id,
+          byte_count: bytes.len(),
+          units,
+          label,
+        },
+        details,
+      ))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+  }
+}

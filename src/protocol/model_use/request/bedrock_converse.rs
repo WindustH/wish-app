@@ -230,8 +230,16 @@ fn render_user_blocks(content: &[ContentBlock]) -> Result<Vec<Value>, Error> {
   for block in content {
     match block {
       ContentBlock::Text { text } => blocks.push(json!({"text": text})),
-      ContentBlock::ImageRef { .. } => {
-        return Err(Error::Build("unresolved image reference".into()));
+      ContentBlock::ImageRef { .. } | ContentBlock::MediaRef { .. } => {
+        return Err(Error::Build("unresolved media reference".into()));
+      }
+      ContentBlock::Media { mime_type, data_base64 } => {
+        if mime_type != "application/pdf" {
+          return Err(Error::Build("unsupported Converse document".into()));
+        }
+        blocks.push(
+          json!({"document":{"format":"pdf","name":"Document","source":{"bytes":data_base64}}}),
+        );
       }
       ContentBlock::Image { mime_type, data_base64 } => {
         let Some(format) = resolve_image_format(mime_type) else {
@@ -251,7 +259,10 @@ fn render_assistant_blocks(content: &[ContentBlock]) -> Result<Vec<Value>, Error
   for block in content {
     match block {
       ContentBlock::Text { text } => blocks.push(json!({"text": text})),
-      ContentBlock::Image { .. } | ContentBlock::ImageRef { .. } => {
+      ContentBlock::Image { .. }
+      | ContentBlock::ImageRef { .. }
+      | ContentBlock::Media { .. }
+      | ContentBlock::MediaRef { .. } => {
         return Err(Error::Build(
           "an assistant turn cannot carry images on the converse wire".to_owned(),
         ));

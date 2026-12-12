@@ -156,7 +156,7 @@ fn sanitize_images(value: &mut Value) {
     Value::Object(map) => {
       for (key, val) in map.iter_mut() {
         if key == "data_base64" {
-          *val = Value::String("[image bytes; use view_image on the attachment file]".into());
+          *val = Value::String("[image bytes; use perceive on the attachment file]".into());
         } else {
           sanitize_images(val);
         }

@@ -49,9 +49,9 @@ impl super::SessionSender {
     self.transact(move |transaction| Ok(apply(transaction.resource_dependencies(references)?)))
   }
   /// Run a resource operation against the committed active/standby generations and pending
-  /// inputs, serialized with context/queue publication. Only ImageRef needs bytes from disk;
+  /// inputs, serialized with context/queue publication. ImageRef and MediaRef need bytes from disk;
   /// text mentions and inline images do not create that dependency.
-  pub fn with_image_dependencies<R: Send + 'static>(
+  pub fn with_media_dependencies<R: Send + 'static>(
     &self,
     apply: impl FnOnce(HashSet<String>) -> R + Send + 'static,
   ) -> Result<R, super::SessionError> {
@@ -65,7 +65,9 @@ impl super::SessionSender {
           _ => return,
         };
         for block in content {
-          if let crate::protocol::ContentBlock::ImageRef { blob_id, .. } = block {
+          if let crate::protocol::ContentBlock::ImageRef { blob_id, .. }
+          | crate::protocol::ContentBlock::MediaRef { blob_id, .. } = block
+          {
             images.insert(blob_id.clone());
           }
         }

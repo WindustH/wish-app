@@ -170,8 +170,11 @@ fn render_message_input(
   for block in content {
     match block {
       ContentBlock::Text { text: block_text } => text.push(block_text),
-      ContentBlock::ImageRef { .. } => {
-        return Err(Error::Build("unresolved image reference".into()));
+      ContentBlock::ImageRef { .. } | ContentBlock::MediaRef { .. } => {
+        return Err(Error::Build("unresolved media reference".into()));
+      }
+      ContentBlock::Media { .. } => {
+        return Err(Error::Build("unsupported media on conversations wire".into()));
       }
       ContentBlock::Image { mime_type, data_base64 } => {
         if role == "assistant" {

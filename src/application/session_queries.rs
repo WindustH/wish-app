@@ -434,7 +434,10 @@ fn blocks_text_bytes(blocks: &[ContentBlock]) -> usize {
     .iter()
     .map(|block| match block {
       ContentBlock::Text { text } => text.len(),
-      ContentBlock::ImageRef { .. } | ContentBlock::Image { .. } => 0,
+      ContentBlock::ImageRef { .. }
+      | ContentBlock::Image { .. }
+      | ContentBlock::Media { .. }
+      | ContentBlock::MediaRef { .. } => 0,
     })
     .sum()
 }
@@ -451,6 +454,8 @@ fn blocks_preview(blocks: &[ContentBlock]) -> String {
         }
       }
       ContentBlock::ImageRef { .. } | ContentBlock::Image { .. } => images += 1,
+      ContentBlock::MediaRef { label, .. } => parts.push(label.as_str()),
+      ContentBlock::Media { mime_type, .. } => parts.push(mime_type.as_str()),
     }
   }
   let mut joined = parts.join(" ");

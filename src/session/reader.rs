@@ -52,7 +52,10 @@ impl SessionReader {
             .iter()
             .filter_map(|block| match block {
               ContentBlock::Text { text } => Some(text.as_str()),
-              ContentBlock::Image { .. } | ContentBlock::ImageRef { .. } => None,
+              ContentBlock::Image { .. }
+              | ContentBlock::ImageRef { .. }
+              | ContentBlock::Media { .. }
+              | ContentBlock::MediaRef { .. } => None,
             })
             .collect::<Vec<_>>()
             .join("\n");

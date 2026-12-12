@@ -272,7 +272,7 @@ fn images(message: &Message, required: &mut BTreeSet<String>) -> Result<(), Sess
     _ => return Ok(()),
   };
   for part in content {
-    if let ContentBlock::ImageRef { blob_id, .. } = part {
+    if let ContentBlock::ImageRef { blob_id, .. } | ContentBlock::MediaRef { blob_id, .. } = part {
       if !crate::storage::blobs::is_blob_id(blob_id) {
         return Err(invalid());
       }

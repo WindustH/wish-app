@@ -6,7 +6,7 @@ Wish separates built-in runtime capabilities (`src/tool/` + `src/task/`) from bu
 
 `src/capability.rs` defines the built-in `Capability` variants, and `src/application/capabilities.rs` maps per-session `ToolSwitches` and `ToolDelivery` (`tool` vs `command`):
 
-- `view_image` (always enabled) and `shell` advertise directly as model function tools.
+- `perceive` (always enabled) and `shell` advertise directly as model function tools.
 - Command-backed capabilities default to `"command"` for core tools (`blob`, `history_search`, `task_delivery`, `web_fetch`, `web_search`, `ask_user`, `sessions`) and `"tool"` for `image_generate` (which defaults to disabled).
 - Turning `shell` off automatically falls back to direct tool advertisement for any enabled capability.
 - `SessionTools` (`application/session/tools.rs`) enforces switches identically whether invoked directly by the model or via the shell bridge (`/api/sessions/{id}/commands/{name}`). Changing delivery uses `Session::defer_instruction_config` so active prompt prefixes stay intact until the next generation boundary.

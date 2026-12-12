@@ -211,7 +211,10 @@ fn render_assistant_item(
   for block in content {
     match block {
       ContentBlock::Text { text } => parts.push(json!({"type": "output_text", "text": text})),
-      ContentBlock::Image { .. } | ContentBlock::ImageRef { .. } => {
+      ContentBlock::Image { .. }
+      | ContentBlock::ImageRef { .. }
+      | ContentBlock::Media { .. }
+      | ContentBlock::MediaRef { .. } => {
         return Err(Error::Build(
           "assistant content block `image` cannot be expressed on responses wire".to_owned(),
         ));
@@ -254,7 +257,16 @@ fn render_input_part(block: &ContentBlock) -> Result<Value, Error> {
   Ok(match block {
     ContentBlock::Text { text } => json!({"type": "input_text", "text": text}),
     // The image travels in the data-URL shape this wire's `input_image` part expects.
-    ContentBlock::ImageRef { .. } => return Err(Error::Build("unresolved image reference".into())),
+    ContentBlock::ImageRef { .. } | ContentBlock::MediaRef { .. } => {
+      return Err(Error::Build("unresolved media reference".into()));
+    }
+    ContentBlock::Media { mime_type, data_base64 } => {
+      if mime_type == "application/pdf" {
+        json!({"type":"input_file","filename":"document.pdf","file_data":format!("data:application/pdf;base64,{data_base64}")})
+      } else {
+        json!({"type":"input_audio","audio_url":format!("data:{mime_type};base64,{data_base64}")})
+      }
+    }
     ContentBlock::Image { mime_type, data_base64 } => {
       json!({"type": "input_image", "image_url": image_data_url(mime_type, data_base64)})
     }

@@ -113,6 +113,26 @@ pub fn parse(body: &Value) -> Result<ModelListPage, Error> {
       .min();
     model.max_output_tokens =
       entries.iter().filter_map(|(_, v, _)| v["maxOutputTokens"].as_u64()).min();
+    // Cloud Code's ModelDetails advertises supportedMimeTypes by deployment.
+    // Only import formats shared by all effort variants; missing is unknown.
+    if id.starts_with("gemini-")
+      && entries
+        .iter()
+        .all(|(_, v, _)| v["supportedMimeTypes"].as_object().is_some_and(|m| !m.is_empty()))
+    {
+      let mut modes = vec!["text".to_owned()];
+      for (kind, mime) in [
+        ("image", "image/jpeg"),
+        ("document", "application/pdf"),
+        ("audio", "audio/wav"),
+        ("video", "video/mp4"),
+      ] {
+        if entries.iter().all(|(_, v, _)| v["supportedMimeTypes"][mime] == true) {
+          modes.push(kind.to_owned());
+        }
+      }
+      model.input_modalities = Some(modes);
+    }
     model.supports_reasoning = Some(grouped || value["supportsThinking"] == true);
     models.push(model);
   }

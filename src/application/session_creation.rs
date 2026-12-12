@@ -93,7 +93,7 @@ impl App {
       return Err(ApplicationError::invalid("session metadata exceeds 64 KiB"));
     }
     // Refuse the selected service without publishing the draft or changing the lookup's 404.
-    self
+    let selected_provider = self
       .get_provider(&input.provider)
       .map_err(|error| error.with_code(SESSION_PROVIDER_UNAVAILABLE))?;
     input.config.validate()?;
@@ -181,7 +181,15 @@ impl App {
     };
     let first_message = if let Some(first_input) = input.first_input {
       let directory = self.data_dir.blobs(&descriptor.id);
-      match first_input.prepare(&self.management, &descriptor.id, &directory).await {
+      match first_input
+        .prepare(
+          &self.management,
+          &descriptor.id,
+          &directory,
+          &super::model_media::Policy::new(&selected_provider, &input.config.model),
+        )
+        .await
+      {
         Ok(message) => Some(message),
         Err(error) => {
           super::draft_uploads::discard(self, &descriptor.id).await;

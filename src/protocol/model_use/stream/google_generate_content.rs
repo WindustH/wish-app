@@ -12,7 +12,7 @@
 //! - A signature arriving on its own - a bare `thoughtSignature` part, or a `thought` part without
 //!   text - fills the open reasoning block when it carries no signature yet, and otherwise becomes
 //!   one closed signature-only reasoning block, so the mandatory signature replay never loses it.
-//! - A `functionCall` part is one complete block: it opens, carries its call id (empty when the
+//! - A `functionCall` part is one complete block: it opens, carries its call id (local when the
 //!   wire omits `id`, the pairing-by-name convention of the buffered decoder), name and serialized
 //!   `args`, and closes in place.
 //! - `usageMetadata` rides every chunk cumulatively and is reported whenever it is non-zero;
@@ -153,13 +153,14 @@ impl Decoder {
         .and_then(Value::as_str)
         .filter(|name| !name.is_empty())
         .ok_or_else(|| Error::Malformed("functionCall part is missing `name`".to_owned()))?;
-      let call_id = function_call.get("id").and_then(Value::as_str).unwrap_or("");
+      let call_id =
+        crate::protocol::model_use::response::google_generate_content::local_call_id(function_call);
       let arguments = function_call.get("args").cloned().unwrap_or_else(|| json!({}));
       let index = self.counter.open(BlockKind::ToolUse, out);
       self.tool_uses += 1;
       out.push(StreamEvent::ToolUseDelta {
         index,
-        call_id: Some(call_id.to_owned()),
+        call_id: Some(call_id),
         name: Some(name.to_owned()),
         arguments: arguments.to_string(),
       });

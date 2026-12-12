@@ -2,8 +2,8 @@
 //! supply the implementation (or an application dispatcher) to executor::run.
 pub mod ask_user;
 pub mod history;
+pub mod perceive;
 pub mod shell;
-pub mod view_image;
 pub mod web_search;
 
 pub(crate) mod arguments;

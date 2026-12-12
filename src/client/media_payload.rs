@@ -1,20 +1,20 @@
-//! Keep image strings out of the intermediate provider JSON tree. Only explicit,
+//! Keep large media strings out of the intermediate provider JSON tree. Only explicit,
 //! unpredictable per-call bindings are expanded, directly into the final byte buffer.
 use crate::protocol::{ContentBlock, Message, Request, error::Error};
 use serde_json::Value;
 use std::{borrow::Cow, io::Write};
 
-struct ImageBinding<'a> {
+struct MediaBinding<'a> {
   token: String,
   mime: &'a str,
   data_base64: &'a str,
 }
-pub(super) struct Images<'a>(Vec<ImageBinding<'a>>);
-impl<'a> Images<'a> {
+pub(super) struct MediaPayload<'a>(Vec<MediaBinding<'a>>);
+impl<'a> MediaPayload<'a> {
   pub fn bind(request: &'a Request) -> Result<(Cow<'a, Request>, Self), Error> {
-    let (conversation, images) = Self::bind_conversation(&request.conversation)?;
-    if images.0.is_empty() {
-      return Ok((Cow::Borrowed(request), images));
+    let (conversation, media) = Self::bind_conversation(&request.conversation)?;
+    if media.0.is_empty() {
+      return Ok((Cow::Borrowed(request), media));
     }
     let projected = Request {
       stream: request.stream,
@@ -26,38 +26,44 @@ impl<'a> Images<'a> {
       reasoning: request.reasoning.clone(),
       cache: request.cache.clone(),
     };
-    Ok((Cow::Owned(projected), images))
+    Ok((Cow::Owned(projected), media))
   }
   pub fn bind_conversation(messages: &'a [Message]) -> Result<(Cow<'a, [Message]>, Self), Error> {
-    let has_images = messages.iter().any(|message| match message {
+    let has_media = messages.iter().any(|message| match message {
       Message::User { content, .. }
       | Message::Assistant { content, .. }
       | Message::System { content, .. }
-      | Message::Developer { content, .. } => {
-        content.iter().any(|block| matches!(block, ContentBlock::Image { .. }))
-      }
+      | Message::Developer { content, .. } => content
+        .iter()
+        .any(|block| matches!(block, ContentBlock::Image { .. } | ContentBlock::Media { .. })),
       _ => false,
     });
-    if !has_images {
+    if !has_media {
       return Ok((Cow::Borrowed(messages), Self(Vec::new())));
     }
-    let mut images = Vec::new();
+    let mut media = Vec::new();
     let mut total = 0usize;
     let mut content = |blocks: &'a [ContentBlock]| -> Result<Vec<ContentBlock>, Error> {
       blocks
         .iter()
         .map(|block| {
-          if let ContentBlock::Image { mime_type, data_base64 } = block {
+          if let ContentBlock::Image { mime_type, data_base64 }
+          | ContentBlock::Media { mime_type, data_base64 } = block
+          {
             total = total.saturating_add(data_base64.len());
             if total > crate::utils::model_image::MAX_WIRE_BYTES {
               return Err(Error::Build(
-                "model image payload exceeds 24 MiB of Base64; use fewer images or crop them"
+                "model media exceeds the 24 MiB Base64 limit; select fewer items or a smaller range"
                   .into(),
               ));
             }
-            let token = format!("wish-image-{}", uuid::Uuid::new_v4());
-            images.push(ImageBinding { token: token.clone(), data_base64, mime: mime_type });
-            Ok(ContentBlock::Image { mime_type: mime_type.clone(), data_base64: token })
+            let token = format!("wish-media-{}", uuid::Uuid::new_v4());
+            media.push(MediaBinding { token: token.clone(), data_base64, mime: mime_type });
+            Ok(if matches!(block, ContentBlock::Media { .. }) {
+              ContentBlock::Media { mime_type: mime_type.clone(), data_base64: token }
+            } else {
+              ContentBlock::Image { mime_type: mime_type.clone(), data_base64: token }
+            })
           } else {
             Ok(block.clone())
           }
@@ -88,10 +94,14 @@ impl<'a> Images<'a> {
         })
       })
       .collect::<Result<Vec<_>, Error>>()?;
-    Ok((Cow::Owned(projected), Self(images)))
+    Ok((Cow::Owned(projected), Self(media)))
   }
-  pub fn bindings(&self) -> impl Iterator<Item = (&str, &str, &str)> {
-    self.0.iter().map(|b| (b.token.as_str(), b.data_base64, b.mime))
+  pub fn image_bindings(&self) -> impl Iterator<Item = (&str, &str, &str)> {
+    self
+      .0
+      .iter()
+      .filter(|b| b.mime.starts_with("image/"))
+      .map(|b| (b.token.as_str(), b.data_base64, b.mime))
   }
   pub fn serialize(&self, value: &Value) -> Result<Vec<u8>, Error> {
     self.serialize_measured(value).map(|(bytes, _)| bytes)
@@ -103,6 +113,11 @@ impl<'a> Images<'a> {
     let mut output = Vec::new();
     let mut inline = 0;
     self.write(value, &mut output, &mut inline).map_err(|e| Error::Build(e.to_string()))?;
+    if self.0.iter().any(|b| !b.mime.starts_with("image/")) && output.len() > 20_000_000 {
+      return Err(Error::Build(
+        "native media request exceeds 20 MB including text and tools; use a smaller range".into(),
+      ));
+    }
     Ok((output, inline))
   }
   pub fn digest(&self, value: &Value) -> Result<([u8; 32], usize), Error> {
@@ -128,7 +143,7 @@ impl<'a> Images<'a> {
   fn write(&self, value: &Value, out: &mut impl Write, inline: &mut usize) -> std::io::Result<()> {
     match value {
       Value::String(text) => {
-        for ImageBinding { token, data_base64: data, .. } in &self.0 {
+        for MediaBinding { token, data_base64: data, .. } in &self.0 {
           let prefix = if text == token {
             Some("")
           } else {

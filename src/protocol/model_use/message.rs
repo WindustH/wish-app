@@ -27,6 +27,18 @@ pub enum ContentBlock {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     dimensions: Option<(u32, u32)>,
   },
+  /// Immutable prepared native input. Never resolve the original path during replay.
+  MediaRef {
+    blob_id: String,
+    byte_count: usize,
+    mime_type: String,
+    provider: String,
+    units: u32, // pages for PDF, ceiling seconds for audio/video
+    label: String,
+  },
+  /// Ephemeral request data. Never stored as part of a durable entry.
+  #[serde(skip)]
+  Media { mime_type: String, data_base64: String },
   /// An inline image, base64 encoded, with the media type it was encoded from.
   Image { mime_type: String, data_base64: String },
 }

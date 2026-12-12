@@ -29,7 +29,7 @@
 //! - A `Developer` message has no role of its own on this wire, so in the leading run its text joins
 //!   the same `systemInstruction` text, and past it the model reads it as user input.
 //! - Function calls carry no usable id on this wire, so results are paired by tool name and call
-//!   order; a decoded call without `id` keeps an empty `call_id` and the id is omitted on render.
+//!   order; a decoded call without `id` gets a local `call_id` and the id is omitted on render.
 //! - Tool results send `{"name", "response"}` where an object payload passes through and anything
 //!   else is wrapped as `{"content": ...}`; a missing result block is an error.
 //! - Caching is implicit here, so `PromptCache` is not sent: explicit cached content
@@ -251,7 +251,10 @@ fn render_model_turn(
             ContentBlock::Text { text } => {
               push_part(&mut parts, json!({"text": text}), &mut signature);
             }
-            ContentBlock::Image { .. } | ContentBlock::ImageRef { .. } => {
+            ContentBlock::Image { .. }
+            | ContentBlock::ImageRef { .. }
+            | ContentBlock::Media { .. }
+            | ContentBlock::MediaRef { .. } => {
               return Err(Error::Build(
                 "an assistant message cannot carry images on the generateContent wire".to_owned(),
               ));
@@ -261,7 +264,7 @@ fn render_model_turn(
       }
       Message::ToolUse { call_id, name, arguments, .. } => {
         let mut function_call = json!({"name": name, "args": arguments});
-        if !call_id.is_empty() {
+        if !call_id.is_empty() && !call_id.starts_with("wish-local-google-") {
           function_call["id"] = json!(call_id);
         }
         pending.push((call_id.clone(), name.clone()));
@@ -331,10 +334,11 @@ fn render_user_parts(content: &[ContentBlock]) -> Result<Vec<Value>, Error> {
   for block in content {
     match block {
       ContentBlock::Text { text } => parts.push(json!({"text": text})),
-      ContentBlock::ImageRef { .. } => {
-        return Err(Error::Build("unresolved image reference".into()));
+      ContentBlock::ImageRef { .. } | ContentBlock::MediaRef { .. } => {
+        return Err(Error::Build("unresolved media reference".into()));
       }
-      ContentBlock::Image { mime_type, data_base64 } => {
+      ContentBlock::Media { mime_type, data_base64 }
+      | ContentBlock::Image { mime_type, data_base64 } => {
         parts.push(json!({"inlineData": {"mimeType": mime_type, "data": data_base64}}));
       }
     }
@@ -349,7 +353,7 @@ fn render_function_response(call_id: &str, name: &str, content: &Value) -> Value
     other => json!({"content": other}),
   };
   let mut function_response = json!({"name": name, "response": response});
-  if !call_id.is_empty() {
+  if !call_id.is_empty() && !call_id.starts_with("wish-local-google-") {
     function_response["id"] = json!(call_id);
   }
   json!({"functionResponse": function_response})

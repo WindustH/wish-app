@@ -135,10 +135,15 @@ pub(crate) fn render_steps(conversation: &[Message]) -> Result<Vec<Value>, Error
 }
 
 fn render_model_output(content: &[ContentBlock]) -> Result<Value, Error> {
-  if content
-    .iter()
-    .any(|block| matches!(block, ContentBlock::Image { .. } | ContentBlock::ImageRef { .. }))
-  {
+  if content.iter().any(|block| {
+    matches!(
+      block,
+      ContentBlock::Image { .. }
+        | ContentBlock::ImageRef { .. }
+        | ContentBlock::Media { .. }
+        | ContentBlock::MediaRef { .. }
+    )
+  }) {
     return Err(Error::Build(
       "model_output cannot carry images on the interactions wire".to_owned(),
     ));
@@ -151,8 +156,11 @@ fn render_content_blocks(content: &[ContentBlock]) -> Result<Vec<Value>, Error> 
   for block in content {
     match block {
       ContentBlock::Text { text } => blocks.push(json!({"type": "text", "text": text})),
-      ContentBlock::ImageRef { .. } => {
-        return Err(Error::Build("unresolved image reference".into()));
+      ContentBlock::ImageRef { .. } | ContentBlock::MediaRef { .. } => {
+        return Err(Error::Build("unresolved media reference".into()));
+      }
+      ContentBlock::Media { mime_type, data_base64 } => {
+        blocks.push(json!({"type": if mime_type=="application/pdf" {"document"} else if mime_type.starts_with("audio/") {"audio"} else {"video"}, "mime_type":mime_type,"data":data_base64}));
       }
       ContentBlock::Image { mime_type, data_base64 } => {
         blocks.push(json!({"type": "image", "mime_type": mime_type, "data": data_base64}))

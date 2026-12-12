@@ -200,19 +200,19 @@ pub async fn read_description(
   }
 }
 
-pub fn save_image_bytes(
+pub fn save_input_bytes(
   management: &ManagementStore,
   owner: &str,
   directory: &Path,
   bytes: &[u8],
 ) -> Result<PathBuf, RepositoryError> {
   let id = blob_id(bytes);
-  let path = write_image(directory, &id, bytes)?;
-  management.insert_image_blob_if_absent(owner, &id, sniff_mime_type(bytes), bytes.len() as u64)?;
+  let path = write_input(directory, &id, bytes)?;
+  management.insert_input_blob_if_absent(owner, &id, sniff_mime_type(bytes), bytes.len() as u64)?;
   Ok(path)
 }
 
-fn write_image(directory: &Path, id: &str, bytes: &[u8]) -> Result<PathBuf, RepositoryError> {
+fn write_input(directory: &Path, id: &str, bytes: &[u8]) -> Result<PathBuf, RepositoryError> {
   let path = directory.join(id);
   // Content-addressed blobs are immutable; avoid rewriting every image on every model call.
   if std::fs::metadata(&path).is_ok_and(|meta| meta.len() == bytes.len() as u64) {
@@ -220,7 +220,7 @@ fn write_image(directory: &Path, id: &str, bytes: &[u8]) -> Result<PathBuf, Repo
   }
   std::fs::create_dir_all(directory)
     .and_then(|_| atomic_write_sync(&path, bytes))
-    .map_err(|error| RepositoryError::Invalid(format!("save session image: {error}")))?;
+    .map_err(|error| RepositoryError::Invalid(format!("save session media: {error}")))?;
   Ok(path)
 }
 

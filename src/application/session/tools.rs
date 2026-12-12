@@ -16,8 +16,8 @@ use crate::{
   tool::{
     ask_user::AskUserTool,
     history::HistoryTools,
+    perceive,
     shell::ShellTool,
-    view_image::ViewImageTool,
     web_search::{SearchBackend, SearchService},
   },
 };
@@ -66,7 +66,7 @@ impl SessionTools {
   pub(crate) fn specifications(&self, capability: Capability) -> Vec<crate::protocol::Tool> {
     match capability {
       Capability::History => self.history.get_specifications(),
-      Capability::Image => vec![ViewImageTool.get_specification()],
+      Capability::Perceive => vec![perceive::specification()],
       Capability::Blob => vec![crate::application::blob_access::specification()],
       Capability::Sessions => vec![crate::application::session_access::specification()],
       Capability::Task => vec![crate::application::task_access::specification()],
@@ -113,7 +113,7 @@ impl SessionTools {
     call: &ToolCall,
     control: &ExecutionControl,
   ) -> PublishedOutcome {
-    let publication = if Capability::from_tool(&call.name) == Some(Capability::Image)
+    let publication = if Capability::from_tool(&call.name) == Some(Capability::Perceive)
       || (call.name == "browser" && call.arguments["action"] == "screenshot")
     {
       let Some(slot) = self.slot.upgrade() else {
@@ -249,7 +249,7 @@ impl SessionTools {
       }
     });
   }
-  async fn view_image(
+  async fn perceive(
     &self,
     call: &ToolCall,
     control: &ExecutionControl,
@@ -279,17 +279,57 @@ impl SessionTools {
         Err(error) => return ToolOutcome::Failed(error.to_string()),
       }
     }
-    let (mut output, image) = match ViewImageTool.prepare(&call, control).await {
-      Ok(prepared) => prepared,
-      Err(error) => return error.into(),
-    };
     let Some(slot) = self.slot.upgrade() else {
       return ToolOutcome::Failed("the session is closed".into());
     };
+    let work = async {
+      let sel = perceive::Selection::parse(&call)?;
+      let header = crate::application::model_media::signature(&sel.path).await?;
+      if crate::utils::image_format::supported_mime(&header).is_some()
+        || crate::utils::image_format::unsupported_format(&header) != "unknown or corrupt data"
+      {
+        if sel.pages.is_some() || sel.start_s.is_some() {
+          return Err("images do not accept pages or time ranges".to_owned());
+        }
+        let image = crate::utils::model_image::prepare_file(&sel.path).await?;
+        let original = tokio::fs::metadata(&sel.path).await.map_err(|e| e.to_string())?.len();
+        let output = json!({"kind":"image","path":sel.path,"mime_type":image.mime,"byte_count":image.bytes.len(),"original_byte_count":original,"model_image_max_edge":2048});
+        return Ok(Self::store_image(slot, publication, image, output).await);
+      }
+      let app = slot.app.upgrade().ok_or("server is closed")?;
+      let desc = slot.get_descriptor();
+      let provider = app.get_provider(&desc.provider).map_err(|e| e.to_string())?;
+      let model = slot.status.lock().unwrap().config.model.clone();
+      let policy = crate::application::model_media::Policy::new(&provider, &model);
+      let prepared = crate::application::model_media::prepare(&sel, &policy).await?;
+      let (block, mut output) =
+        prepared.store(&slot.management, &desc.id, &slot.blob_dir, &policy).await?;
+      output["path"] = json!(sel.path);
+      drop(publication);
+      Ok::<_, String>(ToolOutcome::SuccessWithInput {
+        output,
+        input: vec![block],
+        model_text: Some(
+          "Prepared native input; check the following content for delivery or omission.".into(),
+        ),
+      })
+    };
+    match control.run_until_cancelled(Box::pin(work)).await {
+      Some(Ok(outcome)) => outcome,
+      Some(Err(e)) => ToolOutcome::Failed(format!("perceive: {e}")),
+      None => ToolOutcome::Cancelled,
+    }
+  }
+  async fn store_image(
+    slot: Arc<SessionSlot>,
+    publication: Option<BlobPublication>,
+    image: Arc<crate::utils::model_image::Prepared>,
+    mut output: serde_json::Value,
+  ) -> ToolOutcome {
     let owner_id = slot.get_descriptor().id;
     let saved = blocking(move || {
       let _publication = publication;
-      let path = blobs::save_image_bytes(&slot.management, &owner_id, &slot.blob_dir, &image.bytes)
+      let path = blobs::save_input_bytes(&slot.management, &owner_id, &slot.blob_dir, &image.bytes)
         .map_err(ApplicationError::internal)?;
       let blob_id = path.file_name().unwrap().to_string_lossy().into_owned();
       slot.aliases.blob(&blob_id)?;
@@ -403,7 +443,7 @@ impl SessionTools {
       return self.execute_extension(call, control).await;
     }
     match Capability::from_tool(&call.name) {
-      Some(Capability::Image) => self.view_image(call, control, publication).await,
+      Some(Capability::Perceive) => self.perceive(call, control, publication).await,
       Some(Capability::Blob) => {
         let Some(slot) = self.slot.upgrade() else {
           return ToolOutcome::Failed("session is closed".into());
@@ -547,7 +587,7 @@ impl SessionSlot {
     &self,
     mut config: SessionConfig,
   ) -> Result<SessionConfig, ApplicationError> {
-    const RETIRED_TOOLS: &[&str] = &["history_search"];
+    const RETIRED_TOOLS: &[&str] = &["history_search", "view_image"];
     config.tools.retain(|tool| !RETIRED_TOOLS.contains(&tool.name.as_str()));
     let switches = self.descriptor.read().unwrap().tools;
     if let Some(tool) = config.tools.iter().find(|tool| !switches.allow(&tool.name)) {

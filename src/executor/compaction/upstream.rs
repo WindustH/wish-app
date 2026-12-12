@@ -104,6 +104,10 @@ fn continuation_notice(conversation: &[Message]) -> Message {
           .iter()
           .map(|block| match block {
             ContentBlock::Text { text } => text.clone(),
+            ContentBlock::MediaRef { label, .. } => {
+              format!("[Media: {label}; consult original history if needed]")
+            }
+            ContentBlock::Media { mime_type, .. } => format!("[Media: {mime_type}]"),
             ContentBlock::Image { mime_type, .. } | ContentBlock::ImageRef { mime_type, .. } => {
               format!("[Image attachment: {mime_type}; consult the original history if needed]")
             }

@@ -2,16 +2,16 @@
 
 [Wish Web](https://github.com/WindustH/wish-web) uses HTTP JSON and SSE operator routes under `/api`. The authenticated discovery endpoint is `GET /api/version`; scoped shell routes keep their `/api` paths. `/health`, `/version`, and static web assets sit outside `/api`.
 
-## Operator pairing (contract 4)
+## Operator pairing (contract 5)
 
-Discover the protocol with `GET /api/version` (authenticate normally; no contract header needed). Check the integer `api_contract: 4` before operating. Send exactly one `X-Wish-Api-Contract: 4` header on each operator request, including streams, uploads and ticket issuance. A missing, duplicate or incorrect contract returns `409` / `client.api_contract_mismatch` after authentication. URLs stay under `/api/` regardless of contract; do not retry failed writes at alternative paths.
+Discover the protocol with `GET /api/version` (authenticate normally; no contract header needed). Check the integer `api_contract: 5` before operating. Send exactly one `X-Wish-Api-Contract: 5` header on each operator request, including streams, uploads and ticket issuance. A missing, duplicate or incorrect contract returns `409` / `client.api_contract_mismatch` after authentication. URLs stay under `/api/` regardless of contract; do not retry failed writes at alternative paths.
 
-Contract 4 retires video generation, audio generation, transcription, and media-job status from the operator API, along with the associated settings. An authenticated contract-3 request to a retired endpoint receives `409` with `error.details.expected: 4`; a contract-4 request to that endpoint receives `404`. Use a matching Web or native client rather than changing the header on an old client. Existing blob playback is not affected.
+Contract 5 adds `perceive` and explicit native file attachments. An authenticated contract-4 client receives `409` with `error.details.expected: 5`; pair Web and native clients with Core. The retired generation/transcription endpoints remain unavailable. Both first and queued input accept `perceive: true` on a `kind: "file"` attachment. Omit it for ordinary path references. See [native inputs](native-inputs.md).
 
 ```sh
 # Use your own trusted origin and configured operator token. Omit Authorization for tokenless loopback Core.
 curl -H 'Authorization: Bearer <operator-token>' https://wish.example/api/version
-curl -H 'X-Wish-Api-Contract: 4' -H 'Authorization: Bearer <operator-token>' https://wish.example/api/status
+curl -H 'X-Wish-Api-Contract: 5' -H 'Authorization: Bearer <operator-token>' https://wish.example/api/status
 ```
 
 `GET /health`, bare `GET /version`, and CORS preflights keep their existing probe behavior; they do not establish pairing. CLI calls using a verified **session** bearer continue to use `/api/sessions/{id}/commands/{name}`, `/task`, `/mcp/*`, `/skills*`, and `/peers*`. Session-scope authorization still applies; in particular `/parent` and `/archive` are exempt only when the caller is a verified bridge actor rather than an operator. A verified short-lived download grant can independently authorize exact `GET`/`HEAD` for its blob, archive download or export; unsigned reads require the operator path and header. Tokenless instances issue these grants too, and restart invalidates them. Browser/terminal WebSocket upgrades use their scoped single-use tickets instead of custom headers on the upgrade request. Preview origins retain their existing preview authorization. None of these exceptions grants operator access.

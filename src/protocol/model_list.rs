@@ -63,6 +63,7 @@ pub struct Model {
   pub context_window: Option<u64>,
   /// Largest answer it gives, when the service reports one.
   pub max_output_tokens: Option<u64>,
+  pub input_modalities: Option<Vec<String>>,
   /// Whether the service declares thinking support.
   pub supports_reasoning: Option<bool>,
   /// Accepted reasoning levels in catalog order, including an explicitly empty list.
@@ -83,6 +84,7 @@ impl Model {
       created_at: None,
       context_window: None,
       max_output_tokens: None,
+      input_modalities: None,
       supports_reasoning: None,
       reasoning_efforts: None,
       reasoning_variants: Default::default(),

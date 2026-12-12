@@ -386,8 +386,11 @@ fn render_user(content: &[ContentBlock]) -> Result<Value, Error> {
       ContentBlock::Text { text: block_text } => {
         parts.push(json!({ "type": "text", "text": block_text }));
       }
-      ContentBlock::ImageRef { .. } => {
-        return Err(Error::Build("unresolved image reference".into()));
+      ContentBlock::ImageRef { .. } | ContentBlock::MediaRef { .. } => {
+        return Err(Error::Build("unresolved media reference".into()));
+      }
+      ContentBlock::Media { mime_type, data_base64 } => {
+        parts.push(json!({"type":"input_audio","input_audio":{"data":data_base64,"format":if mime_type=="audio/wav" {"wav"} else {"mp3"}}}));
       }
       ContentBlock::Image { mime_type, data_base64 } => {
         parts.push(json!({
@@ -412,7 +415,10 @@ fn render_assistant(
   for block in content {
     match block {
       ContentBlock::Text { text: block_text } => text.push(block_text),
-      ContentBlock::Image { .. } | ContentBlock::ImageRef { .. } => {
+      ContentBlock::Image { .. }
+      | ContentBlock::ImageRef { .. }
+      | ContentBlock::Media { .. }
+      | ContentBlock::MediaRef { .. } => {
         return Err(Error::Build(
           "an assistant message cannot carry images on the chat completions wire".to_owned(),
         ));

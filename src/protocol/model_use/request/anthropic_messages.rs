@@ -410,8 +410,11 @@ fn render_user_blocks(content: &[ContentBlock]) -> Result<Vec<Value>, Error> {
       ContentBlock::Text { text: block_text } => {
         blocks.push(json!({"type": "text", "text": block_text}));
       }
-      ContentBlock::ImageRef { .. } => {
-        return Err(Error::Build("unresolved image reference".into()));
+      ContentBlock::ImageRef { .. } | ContentBlock::MediaRef { .. } => {
+        return Err(Error::Build("unresolved media reference".into()));
+      }
+      ContentBlock::Media { mime_type, data_base64 } => {
+        blocks.push(json!({"type":"document","source":{"type":"base64","media_type":mime_type,"data":data_base64}}));
       }
       ContentBlock::Image { mime_type, data_base64 } => {
         blocks.push(json!({
@@ -431,7 +434,10 @@ fn render_assistant_blocks(content: &[ContentBlock]) -> Result<Vec<Value>, Error
       ContentBlock::Text { text: block_text } => {
         blocks.push(json!({"type": "text", "text": block_text}));
       }
-      ContentBlock::Image { .. } | ContentBlock::ImageRef { .. } => {
+      ContentBlock::Image { .. }
+      | ContentBlock::ImageRef { .. }
+      | ContentBlock::Media { .. }
+      | ContentBlock::MediaRef { .. } => {
         return Err(Error::Build(
           "an assistant message cannot carry images on the anthropic messages wire".to_owned(),
         ));

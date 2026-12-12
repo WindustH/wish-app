@@ -284,7 +284,7 @@ pub async fn delete(app: &Arc<App>, owner: &str, blob: &str) -> Result<(), Appli
     slot.require_live()?;
     let slot_app = slot.app.clone();
     let management = slot.management.clone();
-    slot.sender.with_image_dependencies(move |images| {
+    slot.sender.with_media_dependencies(move |images| {
       if images.contains(&blob) {
         return Err(ApplicationError::conflict("This image is required by the current or standby generation, or a pending message; hide it from the Library instead"));
       }
@@ -337,7 +337,7 @@ pub async fn batch_library(
       slot.require_live()?;
       let slot_app = slot.app.clone();
       let management = slot.management.clone();
-      slot.sender.with_image_dependencies(move |images| {
+      slot.sender.with_media_dependencies(move |images| {
         let mut failed = Vec::new();
         let mut deletable = Vec::new();
         for id in ids {

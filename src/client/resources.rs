@@ -2,7 +2,7 @@
 //! Each authenticated client owns a bounded cache. Keys also include the session.
 mod files;
 mod prefix;
-use super::{Client, image_payload::Images};
+use super::{Client, media_payload::MediaPayload};
 use crate::protocol::model_use::resources::{FileProtocol, PrefixProtocol, Resource};
 use crate::protocol::{attempt::Transport, endpoint::Draft, error::Error};
 use serde_json::Value;
@@ -45,14 +45,14 @@ impl<T: Transport + Send + Sync> Client<T> {
   pub(super) async fn apply_resources(
     &self,
     body: &mut Value,
-    images: &Images<'_>,
+    media: &MediaPayload<'_>,
     model: &str,
   ) -> Result<(), Error> {
     let Some(resources) = &self.resources else { return Ok(()) };
     let Some(session) = self.endpoint.session_id() else { return Ok(()) };
     if !resources.image_locations.is_empty() {
       use base64::Engine;
-      for (token, encoded, mime) in images.bindings().filter(|(_, e, _)| !e.is_empty()) {
+      for (token, encoded, mime) in media.image_bindings().filter(|(_, e, _)| !e.is_empty()) {
         let bytes = base64::engine::general_purpose::STANDARD
           .decode(encoded)
           .map_err(|_| Error::Build("invalid image encoding".into()))?;
@@ -63,12 +63,12 @@ impl<T: Transport + Send + Sync> Client<T> {
       }
     }
     if let Some(files) = &resources.files {
-      self.apply_files(body, images, session, files).await?;
+      self.apply_files(body, media, session, files).await?;
     }
     if let Some(prefix) = &resources.prefix
       && body.get("previous_response_id").is_none()
     {
-      self.apply_prefix(body, images, session, model, prefix).await?;
+      self.apply_prefix(body, media, session, model, prefix).await?;
     }
     Ok(())
   }

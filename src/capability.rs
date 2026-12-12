@@ -3,7 +3,7 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Capability {
   History,
-  Image,
+  Perceive,
   Blob,
   Sessions,
   Shell,
@@ -19,7 +19,7 @@ impl Capability {
   /// Stable advertisement order for a newly built generation.
   pub const ALL: [Self; 12] = [
     Self::History,
-    Self::Image,
+    Self::Perceive,
     Self::Blob,
     Self::Sessions,
     Self::Shell,
@@ -34,7 +34,7 @@ impl Capability {
   pub fn from_tool(name: &str) -> Option<Self> {
     Some(match name {
       "history_read" | "history_query" => Self::History,
-      "view_image" => Self::Image,
+      "perceive" => Self::Perceive,
       "blob" => Self::Blob,
       "session" => Self::Sessions,
       "shell" | "shell_start" | "shell_edit" | "shell_poll" | "shell_write" | "shell_kill" => {
@@ -62,7 +62,7 @@ impl Capability {
     }
   }
   pub fn command_backed(self) -> bool {
-    !matches!(self, Self::Image | Self::Shell)
+    !matches!(self, Self::Perceive | Self::Shell)
   }
   pub fn command_instruction(self) -> Option<&'static str> {
     Some(match self {

@@ -97,7 +97,7 @@ Each key under `providers.<id>` configures a model provider.
 | `auth` | `bearer` (default), `anthropic_key`, `google_key`, `sigv4`, or `none`. |
 | `api_key` / `api_key_env` / `credentials` / `credentials_env` | Inline or env-backed auth when not referencing `credential_id`. |
 | `headers` | Custom HTTP headers; supports `${ENV_VAR}` expansion. |
-| `models` | Per-model metadata (`context_window`, `max_output_tokens`, `vision`, `reasoning`). |
+| `models` | Per-model metadata (`context_window`, `max_output_tokens`, `input_modalities`, `reasoning`). |
 | `model_list`, `model_list_path`, `model_list_base_url` | Optional model catalog adapter (`openai_models`, `anthropic_models`, `google_models`, `google_antigravity_models`, `bedrock_models`, `mistral_models`, `magpie_models`). |
 | `token_count` | Optional pre-flight count API (`openai_responses`, `anthropic_messages`, `google_generate_content`). |
 | `compaction` | Optional upstream compaction (`openai_responses`, `openai_responses_streamed`). |
@@ -143,14 +143,14 @@ Existing providers created from an old endpoint-only preset require no migration
 
 ### Per-model metadata
 
-Declaring models under `providers.<id>.models.<model_id>` populates context gauges, reasoning effort selectors, and image capability flags in the UI:
+Declaring models under `providers.<id>.models.<model_id>` populates context gauges, reasoning effort selectors, and [native input capabilities](native-inputs.md):
 
 ```json
 {
   "gpt-5.4": {
     "context_window": 1000000,
     "max_output_tokens": 128000,
-    "vision": true,
+    "input_modalities": ["text", "image"],
     "reasoning": {
       "levels": ["none", "low", "medium", "high", "xhigh"],
       "default": "high"

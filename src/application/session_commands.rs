@@ -463,7 +463,16 @@ pub async fn submit_input(
   if mode.is_steer() {
     slot.execution_provider(&app)?;
   }
-  let message = input::message(&app.management, &id, &app.data_dir.blobs(&id), input).await?;
+  let policy = if input.attachments.iter().any(|a| a.perceive) {
+    let desc = slot.get_descriptor();
+    let id = desc.pending_selection.as_ref().map(|p| &p.provider).unwrap_or(&desc.provider);
+    let provider = app.get_provider(id)?;
+    Some(super::model_media::Policy::new(&provider, &slot.get_status().status.config.model))
+  } else {
+    None
+  };
+  let message =
+    input::message(&app.management, &id, &app.data_dir.blobs(&id), input, policy.as_ref()).await?;
   // Queue the message before releasing the foreground wait, so the next model step sees it.
   let (entry, appended) = slot.enqueue_input(message, mode, request, publication, true).await?;
   if !appended {

@@ -36,6 +36,9 @@ pub(crate) fn run() -> Result<()> {
     Some("pdf-info") => {
       out.remaining = 2 * 1024 * 1024;
       let doc = load_pdf(path)?;
+      if doc.is_encrypted() {
+        return Err("encrypted PDF is unsupported".into());
+      }
       let pages = doc.get_pages().len();
       if pages == 0 {
         return Err("PDF has no pages".into());

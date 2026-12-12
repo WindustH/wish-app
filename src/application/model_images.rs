@@ -1,4 +1,4 @@
-//! Projects stored images for a model call without changing the original context.
+//! Projects stored media for a model call without changing the original context.
 use crate::{
   protocol::error::Error,
   protocol::{ContentBlock, Message},
@@ -12,38 +12,43 @@ use std::{
   sync::Arc,
 };
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum ImageProjection {
+pub(super) enum InputProjection {
   Inspect,
   CountTokens,
   SendSuffix(usize),
   Send,
 }
 
-/// Materializes retained images within the model's capabilities and byte budget.
-/// Returns admission decisions, never prompt text. When sending, legacy inline images
+/// Materializes retained media within the model's capabilities and byte budget.
+/// Native file notices stay next to their content. When sending, legacy inline images
 /// are retained as blobs; ordinary inputs were already saved at admission.
-pub(super) async fn project_images(
-  models: &BTreeMap<String, Value>,
+pub(super) async fn project_inputs(
+  provider: &super::provider::Provider,
   model: &str,
   management: &Arc<ManagementStore>,
   owner: &str,
   blob_dir: &Path,
   rejected: bool,
   messages: &mut [Message],
-  projection: ImageProjection,
+  projection: InputProjection,
 ) -> Result<(bool, Vec<ImageDelivery>), Error> {
-  let unsupported = models
+  let unsupported = provider
+    .config
+    .models
     .get(model)
     .and_then(|value| value["input_modalities"].as_array())
     .is_some_and(|values| !values.iter().any(|value| value == "image"));
   let mut images = false;
   let mut deliveries = Vec::new();
   let mut remaining = crate::utils::model_image::MAX_WIRE_BYTES;
+  let policy = super::model_media::Policy::new(provider, model);
+  let mut media = super::model_media::Budget::default();
+  if messages.iter().any(|m|matches!(m,Message::User{content,..} if content.iter().any(|c|matches!(c,ContentBlock::MediaRef{..})))){remaining=super::model_media::Budget::bytes();}
   let source_paths: BTreeMap<String, String> = messages
     .iter()
     .filter_map(|message| {
       if let Message::ToolResult { name, call_id, content, .. } = message
-        && name == "view_image"
+        && matches!(name.as_str(), "perceive" | "view_image")
         && let Some(path) = content["output"]["path"].as_str()
       {
         Some((call_id.clone(), path.to_owned()))
@@ -54,8 +59,10 @@ pub(super) async fn project_images(
     .collect();
   // Prefer the newest images; older ones remain accessible through their file references.
   for (index, message) in messages.iter_mut().enumerate().rev() {
-    let (from_view_image, source_path) = match message {
-      Message::User { metadata, .. } if metadata["tool_name"] == "view_image" => {
+    let (from_tool, source_path) = match message {
+      Message::User { metadata, .. }
+        if matches!(metadata["tool_name"].as_str(), Some("perceive" | "view_image")) =>
+      {
         let call = metadata["tool_call_id"].as_str().or_else(|| metadata["call_id"].as_str());
         (
           true,
@@ -66,6 +73,7 @@ pub(super) async fn project_images(
       }
       _ => (false, None),
     };
+    let is_user = matches!(message, Message::User { .. });
     let content = match message {
       Message::User { content, .. }
       | Message::Assistant { content, .. }
@@ -75,6 +83,42 @@ pub(super) async fn project_images(
     };
     let mut projected = Vec::new();
     for block in std::mem::take(content).into_iter().rev() {
+      if let ContentBlock::MediaRef { blob_id, byte_count, mime_type, label, .. } = &block {
+        if !is_user || !blobs::is_blob_id(blob_id) {
+          return Err(Error::Build("invalid stored media input".into()));
+        }
+        if let Err(reason) = media.reserve(&policy, &block, &mut remaining) {
+          projected
+            .push(ContentBlock::Text { text: format!("[Not included: {label}. {reason}.]") });
+          continue;
+        }
+        let marker = format!("[Native input: {label}]");
+        if projection == InputProjection::Inspect {
+          projected.push(block)
+        } else {
+          let data_base64 = if matches!(projection,InputProjection::SendSuffix(start) if index<start)
+          {
+            String::new()
+          } else {
+            let bytes = crate::utils::bounded_file::read(&blob_dir.join(blob_id), *byte_count)
+              .await
+              .map_err(|e| Error::Build(format!("missing media input: {e}")))?;
+            let id = blob_id.clone();
+            let n = *byte_count;
+            crate::utils::blocking::cpu(move || {
+              if bytes.len() != n || blobs::blob_id(&bytes) != id {
+                return Err(Error::Build("stored media integrity mismatch".into()));
+              }
+              Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+            })
+            .await
+            .map_err(|e| Error::Build(e.to_string()))??
+          };
+          projected.push(ContentBlock::Media { mime_type: mime_type.clone(), data_base64 });
+        }
+        projected.push(ContentBlock::Text { text: marker });
+        continue;
+      }
       let mut omitted = if unsupported {
         Some("model does not support images")
       } else if rejected {
@@ -96,9 +140,9 @@ pub(super) async fn project_images(
             None
           } else {
             remaining -= wire_bytes;
-            if matches!(projection, ImageProjection::SendSuffix(start) if index < start) {
+            if matches!(projection, InputProjection::SendSuffix(start) if index < start) {
               Some(ContentBlock::Image { mime_type, data_base64: String::new() })
-            } else if projection != ImageProjection::Inspect {
+            } else if projection != InputProjection::Inspect {
               match crate::utils::bounded_file::read(&path, byte_count).await {
                 Ok(bytes) => Some(
                   crate::utils::blocking::cpu(move || {
@@ -144,7 +188,7 @@ pub(super) async fn project_images(
               let wire_bytes = prepared.bytes.len().div_ceil(3) * 4;
               if wire_bytes <= remaining {
                 length = wire_bytes;
-                image = Some(if projection != ImageProjection::Inspect {
+                image = Some(if projection != InputProjection::Inspect {
                   ContentBlock::Image {
                     mime_type: prepared.mime.into(),
                     data_base64: base64::engine::general_purpose::STANDARD.encode(&prepared.bytes),
@@ -165,12 +209,12 @@ pub(super) async fn project_images(
           .map_err(Error::Build)?;
           remaining -= length;
           let path = blob_dir.join(&id);
-          if matches!(projection, ImageProjection::Send | ImageProjection::SendSuffix(_)) {
+          if matches!(projection, InputProjection::Send | InputProjection::SendSuffix(_)) {
             let directory = blob_dir.to_path_buf();
             let db = management.clone();
             let owner_id = owner.to_owned();
             crate::utils::blocking::io(move || {
-              blobs::save_image_bytes(&db, &owner_id, &directory, &bytes)
+              blobs::save_input_bytes(&db, &owner_id, &directory, &bytes)
             })
             .await
             .map_err(|e| Error::Build(e.to_string()))?
@@ -187,7 +231,7 @@ pub(super) async fn project_images(
       deliveries.push(ImageDelivery {
         path,
         reason,
-        from_view_image,
+        from_tool,
         source_path: source_path.clone(),
       });
       // Blocks are assembled backwards, then restored to their original order below.
@@ -206,7 +250,7 @@ pub(super) async fn project_images(
 pub struct ImageDelivery {
   pub path: PathBuf,
   pub reason: Option<&'static str>,
-  pub from_view_image: bool,
+  pub from_tool: bool,
   pub source_path: Option<String>,
 }
 
@@ -218,7 +262,8 @@ pub async fn retain_input(
   blob_dir: &Path,
   message: &mut Message,
 ) -> Result<(), Error> {
-  if matches!(message, Message::User { metadata, .. } if metadata["tool_name"] == "view_image") {
+  if matches!(message, Message::User { metadata, .. } if matches!(metadata["tool_name"].as_str(),Some("perceive"|"view_image")))
+  {
     return Ok(());
   }
   let content = match message {
@@ -246,7 +291,7 @@ pub async fn retain_input(
       let db = management.clone();
       let owner_id = owner.to_owned();
       crate::utils::blocking::io(move || {
-        blobs::save_image_bytes(&db, &owner_id, &directory, &prepared.bytes)
+        blobs::save_input_bytes(&db, &owner_id, &directory, &prepared.bytes)
           .map_err(|e| Error::Build(e.to_string()))?;
         Ok::<_, Error>(ContentBlock::ImageRef {
           mime_type: prepared.mime.into(),

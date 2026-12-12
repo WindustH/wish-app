@@ -15,10 +15,8 @@
 //!   a cursor over - an id on its own promises no next page.
 //!
 //! Trade-offs:
-//! - Kimi's per-model capability flags (`supports_image_in`, `supports_video_in`,
-//!   `supports_reasoning`) are reported as one warning: this shape says what a model is called and
-//!   how much it holds, not what it accepts. The flags are counted into a warning, so a caller can
-//!   still tell that the wire said more than the shape holds.
+//! - Explicit modality arrays are authoritative. Sparse capability flags are hints, not a
+//!   declaration that unmentioned modalities are disabled.
 //! - `object` and `owned_by` are read from the entry rather than from the envelope, which is why
 //!   every entry's owner is whatever its own entry said.
 
@@ -43,7 +41,25 @@ pub fn parse(body: &Value) -> Result<ModelListPage, Error> {
     for flag in ["supports_image_in", "supports_video_in", "supports_reasoning"] {
       capabilities |= entry.get(flag).is_some();
     }
+    let input_modalities = entry["input_modalities"]
+      .as_array()
+      .map(|modes| modes.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+      .or_else(|| {
+        let image = entry["supports_image_in"].as_bool()?;
+        let mut modes = vec!["text".to_owned()];
+        if image {
+          modes.push("image".into());
+        }
+        if entry["supports_video_in"] == true {
+          modes.push("video".into());
+        }
+        if entry["supports_audio_in"] == true {
+          modes.push("audio".into());
+        }
+        Some(modes)
+      });
     models.push(Model {
+      input_modalities,
       owner: entry.get("owned_by").and_then(Value::as_str).map(str::to_owned),
       created_at: entry.get("created").and_then(read_scalar_text),
       context_window: entry.get("context_length").and_then(Value::as_u64),
@@ -51,7 +67,7 @@ pub fn parse(body: &Value) -> Result<ModelListPage, Error> {
     });
   }
   if capabilities {
-    warnings.push("capability flags (`supports_image_in`, ...) are not represented".to_owned());
+    warnings.push("sparse capability flags may not describe all supported modalities".to_owned());
   }
   Ok(ModelListPage {
     protocol: ModelListProtocol::OpenAiModels,

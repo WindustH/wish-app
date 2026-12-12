@@ -127,7 +127,7 @@ impl ToolSwitches {
             .is_some_and(|capability| self.enabled(capability))
         })
       }
-      Capability::Image => true,
+      Capability::Perceive => true,
       Capability::Blob => self.blob,
       Capability::History => self.history_search,
       Capability::Shell | Capability::Task => self.shell,
@@ -160,7 +160,7 @@ impl ToolSwitches {
       Capability::WebFetch => self.web_fetch_delivery,
       Capability::ImageGenerate => self.image_generate_delivery,
       Capability::WebSearch => self.web_search_delivery,
-      Capability::Image | Capability::Shell => ToolDelivery::Tool,
+      Capability::Perceive | Capability::Shell => ToolDelivery::Tool,
     }
   }
   pub(crate) fn advertised(self, capability: Capability) -> bool {

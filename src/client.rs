@@ -12,7 +12,7 @@
 //! and its first event, so a streamed call is only replaced until that event is in hand - after
 //! that only a protocol checkpoint can authorize a recovery with explicit output rewind.
 pub mod account;
-mod image_payload;
+mod media_payload;
 mod model_catalog;
 mod observer;
 pub(crate) mod resources;
@@ -276,10 +276,10 @@ impl<T: Transport + Send + Sync> Client<T> {
     request: &Request,
   ) -> Result<TokenCount, Error> {
     let path = protocol.resolve_path(&self.endpoint.resolve_path(&request.model))?;
-    let (projected, images) = image_payload::Images::bind(request)?;
+    let (projected, media) = media_payload::MediaPayload::bind(request)?;
     let body = crate::protocol::token_count::request::render(protocol, self.model_use, &projected)?;
     let call = self.endpoint.clone().with_session_id(self.call_session_id()).build_call(
-      Draft::post(Some(path), self.build_headers(&[]), images.serialize(&body)?),
+      Draft::post(Some(path), self.build_headers(&[]), media.serialize(&body)?),
       &self.credentials,
       unix_seconds(),
     )?;
@@ -474,7 +474,7 @@ impl<T: Transport + Send + Sync> Client<T> {
   /// client's identity applied, on the path the request resolves to.
   async fn build_model_use_call(&self, request: &Request, resources: bool) -> Result<Call, Error> {
     let session_id = self.call_session_id();
-    let (projected, images) = image_payload::Images::bind(request)?;
+    let (projected, media) = media_payload::MediaPayload::bind(request)?;
     let mut body = self.model_use.render(&projected)?;
     self.apply_code_agent_identity(&mut body, &session_id);
     if self.model_use == ModelUseProtocol::GoogleAntigravityGenerateContent {
@@ -497,7 +497,7 @@ impl<T: Transport + Send + Sync> Client<T> {
       }
     }
     if resources {
-      self.apply_resources(&mut body, &images, &request.model).await?;
+      self.apply_resources(&mut body, &media, &request.model).await?;
     }
     if let Some(turn) = &self.turn
       && turn.protocol
@@ -562,7 +562,7 @@ impl<T: Transport + Send + Sync> Client<T> {
     {
       headers.push(("X-DashScope-OssResourceResolve".into(), "enable".into()));
     }
-    let (body, inline_bytes) = images.serialize_measured(&body)?;
+    let (body, inline_bytes) = media.serialize_measured(&body)?;
     resources::log_transfer("model", body.len(), inline_bytes);
     self.endpoint.clone().with_session_id(session_id).build_call(
       Draft::post(Some(path), headers, body),
@@ -717,7 +717,7 @@ impl<T: Transport + Send + Sync> Client<T> {
         ));
       }
     };
-    let (conversation, images) = image_payload::Images::bind_conversation(&request.conversation)?;
+    let (conversation, media) = media_payload::MediaPayload::bind_conversation(&request.conversation)?;
     let projected = match conversation {
       std::borrow::Cow::Borrowed(_) => None,
       std::borrow::Cow::Owned(conversation) => Some(UpstreamCompactionRequest {
@@ -739,7 +739,7 @@ impl<T: Transport + Send + Sync> Client<T> {
     }
     let extra = upstream_compaction_wire::openai_responses::get_extra_headers(mode);
     self.endpoint.clone().with_session_id(session_id).build_call(
-      Draft::post(Some(path), self.build_headers(extra), images.serialize(&body)?),
+      Draft::post(Some(path), self.build_headers(extra), media.serialize(&body)?),
       &self.credentials,
       unix_seconds(),
     )

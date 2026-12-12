@@ -68,6 +68,7 @@ mod workspace;
 pub(crate) mod credentials;
 
 mod model_images;
+mod model_media;
 
 mod capabilities;
 

@@ -49,7 +49,7 @@ impl InstructionObserver {
       let mut grouped = BTreeMap::<String, (super::model_images::ImageDelivery, bool)>::new();
       for delivery in deliveries {
         let path = delivery.path.to_string_lossy().into_owned();
-        let key = if delivery.from_view_image { format!("view_image:{path}") } else { path.clone() };
+        let key = if delivery.from_tool { format!("view_image:{path}") } else { path.clone() };
         let included = delivery.reason.is_none();
         if let Some((previous, any_included)) = grouped.get_mut(&key) {
           *any_included |= included;
@@ -72,12 +72,12 @@ impl InstructionObserver {
           let text = if included && let Some(reason) = delivery.reason {
             let source = delivery.source_path.as_deref().unwrap_or(&path);
             format!("Image {}: newer occurrence included; older occurrence omitted ({reason}).", quote(source))
-          } else if delivery.from_view_image {
+          } else if delivery.from_tool {
             match (&delivery.source_path, delivery.reason) {
               (Some(path), Some(reason)) => format!("Image {} not included: {reason}.", quote(path)),
-              (None, Some(reason)) => format!("Image from view_image not included: {reason}."),
+              (None, Some(reason)) => format!("Image from perceive not included: {reason}."),
               (Some(path), None) => format!("Image read from {}.", quote(path)),
-              (None, None) => "Image read by view_image.".to_owned(),
+              (None, None) => "Image read by perceive.".to_owned(),
             }
           } else { match delivery.reason {
             Some(reason) => format!("Image stored at {}. Not included: {reason}.", quote(&path)),

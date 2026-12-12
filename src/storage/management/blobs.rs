@@ -412,8 +412,8 @@ impl ManagementStore {
     Ok(())
   }
 
-  /// Register a normalized image blob only if not already present (never overwrites an upload's visibility/name).
-  pub fn insert_image_blob_if_absent(
+  /// Register a normalized model input blob only if not already present (never overwrites an upload's visibility/name).
+  pub fn insert_input_blob_if_absent(
     &self,
     owner: &str,
     blob_id: &str,

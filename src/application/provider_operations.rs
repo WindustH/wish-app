@@ -149,6 +149,7 @@ async fn catalog_page(
         "created_at": m.created_at,
         "context_window": m.context_window,
         "max_output_tokens": m.max_output_tokens,
+        "input_modalities": m.input_modalities,
         "supports_reasoning": m.supports_reasoning,
         "reasoning_efforts": m.reasoning_efforts.as_ref().map(|levels| levels.iter()
           .map(|level| (level.clone(), json!(level))).collect::<serde_json::Map<_, _>>()),

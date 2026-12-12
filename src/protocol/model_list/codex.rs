@@ -33,6 +33,9 @@ pub fn parse(body: &Value) -> Result<ModelListPage, Error> {
     models.push(Model {
       name: entry["display_name"].as_str().map(str::to_owned),
       context_window: entry["context_window"].as_u64(),
+      input_modalities: entry["input_modalities"]
+        .as_array()
+        .map(|values| values.iter().filter_map(Value::as_str).map(str::to_owned).collect()),
       supports_reasoning: efforts.as_ref().map(|levels| levels.iter().any(|level| level != "none")),
       reasoning_efforts: efforts,
       default_reasoning_effort: entry["default_reasoning_level"].as_str().map(str::to_owned),

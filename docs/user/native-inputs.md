@@ -1,0 +1,29 @@
+# Native inputs and `perceive` (operator contract 5)
+
+`perceive` makes material available to the **current** model. It doesn't call a second model, OCR, transcription or media generation service. Original files aren't modified. In the provider's model settings, enable only the modalities accepted by that particular model **and** deployment, e.g. `"input_modalities": ["text", "image", "audio"]`. Missing metadata retains the existing image behavior but does not authorize audio, video or PDF. Catalog imports can populate known modalities; check custom and previously saved models manually. No discovery call submits test media.
+
+- The image button/paste path continues to submit normalized images. Image inputs remain subject to the previous budget (2 MiB, 2048 pixels on either edge, first frame for an animation).
+- In the composer a regular file is a **reference** by default. For a supported PDF, audio or video file, switch **Ref → Native** on the attachment to submit its contents with your message (`perceive: true` on `kind: "file"` in first input or queued input). The option is not an assertion that the selected model supports the file. Unsupported direct requests fail locally. A reference is not an access control: the agent can still open it. Uploads go to Core; trimming on Core does not keep the full original off a remote Core host.
+- Agent calls: `{"path":"$WISH_BLOB_ROOT/$WISH_BLOB_ID_0"}`, `{"path":"/work/clip.mp4","start_s":1.25,"end_s":9}`, `{"path":"/work/report.pdf","pages":[3,4,8]}`. Select a time interval with both bounds, in seconds on the original timeline, or 1–8 one-based PDF pages. No URLs. Selected pages become a new visual PDF built from just those rendered pages (text layer, links, hidden content and interactive structure are not carried over). A whole PDF uses the original bytes. Time selections are re-encoded on Core rather than uploading the original with a playback hint. Timing is subject to frame/codec granularity; do not use this tool as a redaction utility.
+
+## Inline delivery in this release
+
+| Wish protocol | Accepted non-image input when enabled | Wire representation |
+| --- | --- | --- |
+| `google_generate_content`, `google_vertex_generate_content` | PDF, audio, video | `inlineData` |
+| `google_antigravity_generate_content` | Same, Gemini deployments only | Cloud Code request envelope |
+| `google_interactions` | PDF, audio, video | `document`, `audio`, `video` blocks |
+| `openai_responses`, `plaintext_responses` | PDF | `input_file` with a data URL |
+| `codex_responses` | Audio on audio-capable models | `input_audio` with `audio_url`, not Chat's nested object |
+| `openai_chat`, `compatible_chat` | WAV/MP3 | `input_audio` with `data` and `format` |
+| `anthropic_messages`, `bedrock_converse` | PDF | Native `document` blocks |
+
+These are client encoders, **not a claim that all upstream models accept those types**. Compatible gateways must actually support the indicated shape. Video includes the source audio track if present; whether a provider uses it, samples frames or reads all PDF elements is provider-specific. No automatic fallback to a different model or to a text transcript. Other deployments and Office documents remain references. This release does not reuse an image-specific Files API for other formats.
+
+Install `ffprobe` and `ffmpeg` (H.264, AAC, MP3 and FLAC encoders) on the Core host for audio/video and Poppler `pdftoppm` for PDF page selections. The worker inspects actual tracks rather than trusting a filename. It can reuse PCM WAV/MP3 and, on Google routes, FLAC. Other audio is converted to FLAC or MP3. Compatible full H.264/AAC video can be remuxed; other clips are converted to MP4 (H.264 with optional AAC), with bounded bitrate and dimensions. Multiple video/audio streams or more than two audio channels require explicit preparation. There is no promise of bit-perfect preservation after conversion.
+
+Wish safeguards (not vendor limits): 256 MiB maximum non-image source; 8 MiB prepared per item (4,500,000 bytes for Converse); 8 non-image items, 5 PDFs / 32 pages total, 600 seconds audio, one video up to 120 seconds. In mixed media requests: 16 MiB total Base64 including images, 20,000,000 bytes serialized. Use shorter clips or fewer pages on overflow. Local estimates (per second or page) are not a billing forecast. The selected provider may impose lower limits. Existing composer upload limits still apply; reference large files from the library.
+
+Prepared inputs are immutable session blobs. A `MediaRef` contains a digest, type, length, scope, units and summary, not inline bytes. At each turn the effective scope and input budget are rechecked, newest first. Unavailable routes or older material displaced by the budget become explicit omission notices. A prepared tool result is not proof of provider receipt. Switching the provider, protocol, endpoint or configured account IDs prevents reusing previous non-image inputs on that route. Treat exports as sensitive, including the prepared inputs. Upgrade Core and clients together; prior `view_image` records remain readable, but the old tool is not advertised.
+
+Reference contracts: [Codex audio](https://github.com/openai/codex/blob/cc02805fc5bdf6690c3aae14678d5785c55909f8/codex-rs/protocol/src/models.rs#L961), [OpenAI files](https://developers.openai.com/api/docs/guides/pdf-files/), [OpenAI Chat](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create/), [Gemini video](https://ai.google.dev/gemini-api/docs/video-understanding), [audio](https://ai.google.dev/gemini-api/docs/audio), [documents](https://ai.google.dev/gemini-api/docs/document-processing), [Antigravity CLI](https://antigravity.google/docs/cli/prompting/), [Claude PDFs](https://platform.claude.com/docs/en/build-with-claude/pdf-support), [Converse](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Message.html).

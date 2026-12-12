@@ -271,7 +271,10 @@ impl SessionReader {
     };
     Ok(content.iter().any(|block| match block {
       ContentBlock::Text { text } => !text.trim().is_empty(),
-      ContentBlock::Image { .. } | ContentBlock::ImageRef { .. } => true,
+      ContentBlock::Image { .. }
+      | ContentBlock::ImageRef { .. }
+      | ContentBlock::Media { .. }
+      | ContentBlock::MediaRef { .. } => true,
     }))
   }
   /// `record` with what it records.
@@ -405,6 +408,7 @@ fn content_preview(blocks: &[crate::protocol::ContentBlock]) -> String {
     .map(|block| match block {
       ContentBlock::Text { text } => text.as_str(),
       ContentBlock::Image { .. } | ContentBlock::ImageRef { .. } => "[image]",
+      ContentBlock::Media { .. } | ContentBlock::MediaRef { .. } => "[media]",
     })
     .collect::<Vec<_>>()
     .join(" ");

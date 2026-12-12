@@ -46,6 +46,8 @@ fn transcript(w: &mut Writer, raw: &[u8]) -> Result<(), Error> {
           w.bytes(text.as_bytes())?;
         } else if let Some(id) = part.pointer("/ImageRef/blob_id").and_then(Value::as_str) {
           w.bytes(format!("![image](blobs/{id})").as_bytes())?;
+        } else if let Some(id) = part.pointer("/MediaRef/blob_id").and_then(Value::as_str) {
+          w.bytes(format!("[media](blobs/{id})").as_bytes())?;
         } else {
           w.bytes(b"[media]")?;
         }

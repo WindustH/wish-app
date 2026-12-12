@@ -132,19 +132,24 @@ pub(crate) fn decode_in_band_error(body: &Value) -> Error {
   }
 }
 
+/// GenerateContent may pair by position only. The durable tool batch still requires
+/// unique nonempty IDs, including for parallel calls with the same function name.
+pub(crate) fn local_call_id(call: &Value) -> String {
+  call["id"]
+    .as_str()
+    .filter(|id| !id.is_empty())
+    .map(str::to_owned)
+    .unwrap_or_else(|| format!("wish-local-google-{}", uuid::Uuid::new_v4()))
+}
+
 fn decode_function_call(function_call: &Value) -> Result<Message, Error> {
   let name = function_call
     .get("name")
     .and_then(Value::as_str)
     .ok_or_else(|| Error::Malformed("functionCall part is missing `name`".to_owned()))?;
-  let call_id = function_call.get("id").and_then(Value::as_str).unwrap_or("");
+  let call_id = local_call_id(function_call);
   let arguments = function_call.get("args").cloned().unwrap_or_else(|| json!({}));
-  Ok(Message::ToolUse {
-    metadata: Default::default(),
-    call_id: call_id.to_owned(),
-    name: name.to_owned(),
-    arguments,
-  })
+  Ok(Message::ToolUse { metadata: Default::default(), call_id, name: name.to_owned(), arguments })
 }
 
 fn decode_stop_reason(body: &Value, has_tool_uses: bool) -> StopReason {

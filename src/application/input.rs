@@ -71,6 +71,8 @@ pub struct InputReference {
 pub struct Attachment {
   pub id: String,
   pub kind: String,
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub perceive: bool,
   pub name: Option<String>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   byte_count: Option<usize>,
@@ -287,7 +289,7 @@ async fn render_reference(
       let db = management.clone();
       let owner_id = owner.to_owned();
       let image_block = crate::utils::blocking::io(move || {
-        blobs::save_image_bytes(&db, &owner_id, &directory, &prepared.bytes)?;
+        blobs::save_input_bytes(&db, &owner_id, &directory, &prepared.bytes)?;
         Ok::<_, crate::storage::repository_error::RepositoryError>(ContentBlock::ImageRef {
           mime_type: prepared.mime.into(),
           blob_id: blobs::blob_id(&prepared.bytes),
@@ -328,21 +330,18 @@ async fn render_reference(
     };
     format!("[Reply to message {seq}, text block {block}{range}]")
   };
-  let quoted = reference
-    .text
-    .split('\n')
-    .map(|line| format!("> {line}"))
-    .collect::<Vec<_>>()
-    .join("\n");
+  let quoted =
+    reference.text.split('\n').map(|line| format!("> {line}")).collect::<Vec<_>>().join("\n");
   Ok(vec![ContentBlock::Text { text: format!("{header}\n{quoted}\n") }])
 }
 
 /// The message an input makes, its attachments read from the session's blobs.
-pub async fn message(
+pub(super) async fn message(
   management: &Arc<ManagementStore>,
   owner: &str,
   blob_dir: &Path,
   mut input: Input,
+  policy: Option<&super::model_media::Policy>,
 ) -> Result<Message, ApplicationError> {
   if input.text.len() > 2 * 1024 * 1024
     || input.metadata.to_string().len() > 64 * 1024
@@ -356,6 +355,7 @@ pub async fn message(
   let parts = ordered_parts(&input)?;
   let mut expanded_bytes = 0usize;
   let mut attachments = Vec::new();
+  let mut native = std::collections::HashMap::new();
   for attachment in &mut input.attachments {
     if !is_blob_id(&attachment.id) {
       return Err(ApplicationError::invalid("invalid attachment id"));
@@ -365,13 +365,31 @@ pub async fn message(
       .iter()
       .filter(|part| matches!(part, Part::Attachment { index } if *index == attachments.len()))
       .count();
-    // Ordinary files stay as path references; only images are materialized into the request.
+    // Files stay references unless native input was explicitly requested.
     // Count one retained copy even when a removed editor token no longer references the image.
     if attachment.kind == "image" {
       expanded_bytes = expanded_bytes.saturating_add(blob.byte_count.saturating_mul(uses.max(1)));
       if expanded_bytes > 128 * 1024 * 1024 {
         return Err(ApplicationError::invalid("expanded input images exceed 128 MiB"));
       }
+    }
+    if attachment.perceive {
+      if attachment.kind != "file" || uses == 0 || blob.path.is_empty() {
+        return Err(ApplicationError::invalid("native input requires a referenced local file"));
+      }
+      if native.len() >= 8 {
+        return Err(ApplicationError::invalid("too many native attachments"));
+      }
+      let policy =
+        policy.ok_or_else(|| ApplicationError::invalid("select a model for native media"))?;
+      let sel = crate::tool::perceive::Selection::whole(std::path::PathBuf::from(&blob.path));
+      let prepared =
+        super::model_media::prepare(&sel, policy).await.map_err(ApplicationError::invalid)?;
+      let (block, _) = prepared
+        .store(management, owner, blob_dir, policy)
+        .await
+        .map_err(ApplicationError::invalid)?;
+      native.insert(attachments.len(), block);
     }
     attachment.byte_count = Some(blob.byte_count);
     let block = match attachment.kind.as_str() {
@@ -389,7 +407,7 @@ pub async fn message(
         let db = management.clone();
         let owner_id = owner.to_owned();
         crate::utils::blocking::io(move || {
-          blobs::save_image_bytes(&db, &owner_id, &directory, &prepared.bytes)?;
+          blobs::save_input_bytes(&db, &owner_id, &directory, &prepared.bytes)?;
           Ok::<_, crate::storage::repository_error::RepositoryError>(ContentBlock::ImageRef {
             mime_type: prepared.mime.into(),
             blob_id: blobs::blob_id(&prepared.bytes),
@@ -447,12 +465,31 @@ pub async fn message(
   for part in &parts {
     match part {
       Part::Text { text } => content.push(ContentBlock::Text { text: text.clone() }),
-      Part::Attachment { index } => content.push(attachments[*index].clone()),
+      Part::Attachment { index } => {
+        content.push(attachments[*index].clone());
+        if let Some(block) = native.get(index) {
+          content.push(block.clone());
+        }
+      }
       Part::Reference { index } => content.extend(rendered_references[*index].iter().cloned()),
     }
   }
   if content.is_empty() {
     return Err(ApplicationError::invalid("message is empty"));
+  }
+  if let Some(policy) = policy
+    && !native.is_empty()
+  {
+    let mut budget = super::model_media::Budget::default();
+    let mut remaining = super::model_media::Budget::bytes();
+    for block in &content {
+      if let ContentBlock::ImageRef { byte_count, .. } = block {
+        remaining = remaining
+          .checked_sub(byte_count.div_ceil(3) * 4)
+          .ok_or_else(|| ApplicationError::invalid("combined media limit exceeded"))?;
+      }
+      budget.reserve(policy, block, &mut remaining).map_err(ApplicationError::invalid)?;
+    }
   }
   let mut metadata = json!({"custom":input.metadata,"attachments":input.attachments,"input_text":input.text,"input_parts":parts});
   if !input.references.is_empty() {
@@ -489,17 +526,20 @@ pub struct InitialInput {
 #[serde(deny_unknown_fields)]
 pub struct InitialAttachment {
   pub kind: String,
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub perceive: bool,
   pub name: Option<String>,
   pub placeholder: Option<String>,
   pub data_base64: Option<String>,
   pub id: Option<String>,
 }
 impl InitialInput {
-  pub async fn prepare(
+  pub(super) async fn prepare(
     self,
     management: &Arc<ManagementStore>,
     owner: &str,
     directory: &Path,
+    policy: &super::model_media::Policy,
   ) -> Result<Message, ApplicationError> {
     let mut attachments = Vec::new();
     for item in self.attachments {
@@ -522,6 +562,7 @@ impl InitialInput {
       attachments.push(Attachment {
         id: blob.id,
         kind: item.kind,
+        perceive: item.perceive,
         name: item.name,
         placeholder: item.placeholder,
         byte_count: Some(blob.byte_count),
@@ -540,6 +581,7 @@ impl InitialInput {
         references: Vec::new(),
         metadata: Value::Null,
       },
+      Some(policy),
     )
     .await
   }
