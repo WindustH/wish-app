@@ -26,7 +26,7 @@ pub async fn session_storage(app: Arc<App>) -> Result<Value, ApplicationError> {
   blocking(move || {
     let usage = storage.measure_children("session").map_err(ApplicationError::internal)?;
     let mut sessions = Vec::new();
-    let mut totals = (0u64, 0u64, 0u64);
+    let mut totals = (0u64, 0u64, 0u64, 0u64);
     for record in management.storage_records()? {
       let session = &record["session"];
       let status = &record["status"];
@@ -34,7 +34,10 @@ pub async fn session_storage(app: Arc<App>) -> Result<Value, ApplicationError> {
       let stored = usage.get(&hex::encode(id.as_bytes())).cloned().unwrap_or_default();
       let attachments = size(&data_dir.blobs(id)).map_err(ApplicationError::internal)?;
       let shell = size(&data_dir.shell(id)).map_err(ApplicationError::internal)?;
-      totals = (totals.0 + stored.bytes, totals.1 + attachments, totals.2 + shell);
+      let workspace = if session["has_workspace"] == true && !data_dir.workspace_root().is_symlink() && !data_dir.workspace(id).is_symlink() {
+        size(&data_dir.workspace(id)).map_err(ApplicationError::internal)?
+      } else { 0 };
+      totals = (totals.0 + stored.bytes, totals.1 + attachments, totals.2 + shell, totals.3 + workspace);
       let count = |kind: &str| stored.messages.get(kind).copied().unwrap_or(0);
       sessions.push(json!({
         "id": id,
@@ -51,12 +54,12 @@ pub async fn session_storage(app: Arc<App>) -> Result<Value, ApplicationError> {
         "tags": status["metadata"]["tags"],
         "context_tokens": status["context_tokens"],
         "messages": {"user": count("user"), "assistant": count("assistant"), "tool_calls": count("tool_use")},
-        "bytes": {"history": stored.bytes, "attachments": attachments, "shell": shell, "total": stored.bytes + attachments + shell},
+        "bytes": {"history": stored.bytes, "attachments": attachments, "shell": shell, "workspace": workspace, "total": stored.bytes + attachments + shell + workspace},
       }));
     }
     Ok(json!({
       "sessions": sessions,
-      "bytes": {"history": totals.0, "attachments": totals.1, "shell": totals.2, "total": totals.0 + totals.1 + totals.2},
+      "bytes": {"history": totals.0, "attachments": totals.1, "shell": totals.2, "workspace": totals.3, "total": totals.0 + totals.1 + totals.2 + totals.3},
     }))
   })
   .await
@@ -72,9 +75,10 @@ pub async fn storage(app: Arc<App>) -> Result<Value, ApplicationError> {
     let (data, service) =
       (database_size(&data_dir.database()).map_err(ApplicationError::internal)?, database_size(&data_dir.management_database()).map_err(ApplicationError::internal)?);
     let archives=measure(&data_dir.packages(false))?;
-    let total = blobs + executions + data + service + archives;
+    let workspaces = if data_dir.workspace_root().is_symlink() { 0 } else { measure(&data_dir.workspace_root())? };
+    let total = blobs + executions + data + service + archives + workspaces;
     Ok(json!({
-      "bytes": {"total": total, "archives":archives, "blobs": blobs, "executions": executions, "session_data": data, "service_data": service},
+      "bytes": {"total": total, "archives":archives,"workspaces":workspaces, "blobs": blobs, "executions": executions, "session_data": data, "service_data": service},
       "counts": {"executions": null, "blobs": null, "image_jobs": null, "context_generations": null},
       "stream_samples": {"count": management.stream_sample_count()?, "limit": limit},
       "leftover_usage": management.leftover_usage()?,

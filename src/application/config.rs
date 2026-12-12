@@ -483,7 +483,7 @@ impl Default for Defaults {
     Self {
       provider: String::new(),
       model: String::new(),
-      cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/tmp")),
+      cwd: PathBuf::from("auto"),
       tools: ToolSwitches {
         blob: true,
         blob_delivery: ToolDelivery::Command,

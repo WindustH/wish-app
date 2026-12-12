@@ -375,7 +375,11 @@ impl McpHub {
     }
     match (server.scope, caller) {
       (McpScope::Session, Some(caller)) => caller.cwd.clone(),
-      _ => self.settings.read().unwrap().default_cwd.clone(),
+      _ => {
+        // Shared servers and config probes have no owning session.
+        let cwd = self.settings.read().unwrap().default_cwd.clone();
+        if super::workspace::auto(&cwd) { std::env::current_dir().unwrap_or_else(|_| std::env::temp_dir()) } else { cwd }
+      }
     }
   }
 

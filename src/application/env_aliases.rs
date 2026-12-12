@@ -116,6 +116,16 @@ impl Aliases {
     }
     result.map_err(ApplicationError::internal)
   }
+  pub fn set_workspace(&self, path: &Path) {
+    self
+      .environment
+      .write()
+      .unwrap()
+      .insert("WISH_WORKSPACE".into(), path.to_string_lossy().into_owned());
+  }
+  pub fn workspace(&self) -> Option<PathBuf> {
+    self.environment.read().unwrap().get("WISH_WORKSPACE").map(PathBuf::from)
+  }
   fn publish(&self, names: &Names) {
     let mut env = self.environment.write().unwrap();
     env.insert("WISH_BLOB_ROOT".into(), self.directory.to_string_lossy().into_owned());
@@ -379,9 +389,7 @@ impl Aliases {
         if known.contains(token) || !seen.insert(token) {
           continue;
         }
-        if crate::storage::blobs::is_blob_id(token)
-          && management.blob_exists(&self.owner, token)?
-        {
+        if crate::storage::blobs::is_blob_id(token) && management.blob_exists(&self.owner, token)? {
           blobs.push(token.to_owned());
         } else if uuid::Uuid::parse_str(token).is_ok() {
           sessions.push(token.to_owned());
@@ -431,7 +439,7 @@ impl Shortener {
   }
   fn text(&self, text: &str) -> String {
     let mut text = text.to_owned();
-    for name in ["WISH_BLOB_ROOT", "WISH_TMPDIR"] {
+    for name in ["WISH_BLOB_ROOT", "WISH_TMPDIR", "WISH_WORKSPACE"] {
       if let Some(value) = self.env.get(name) {
         text = replace_path(&text, value, &format!("${name}"));
       }

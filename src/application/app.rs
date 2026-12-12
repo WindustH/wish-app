@@ -555,11 +555,11 @@ impl App {
         "default provider does not exist",
       ));
     }
-    if !next.defaults.cwd.is_absolute() {
+    if !next.defaults.cwd.is_absolute() && !super::workspace::auto(&next.defaults.cwd) {
       return Err(ApplicationError::config_field(
         "defaults.cwd",
         "absolute_path",
-        "default cwd must be absolute",
+        "default cwd must be auto or an absolute path",
       ));
     }
     // Validate core budgets without creating a persistent session.

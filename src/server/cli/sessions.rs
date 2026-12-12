@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 const USAGE: &str = "usage:
   wish session list [--root | --parent <session>]
   wish session show <session>
-  wish session create <name> [--top-level] [--instructions TEXT] [--model MODEL] [--provider PROVIDER] [--cwd DIR] [--no-shell]
+  wish session create <name> [--top-level] [--instructions TEXT] [--model MODEL] [--provider PROVIDER] [--cwd DIR|auto] [--no-shell]
   wish session spawn <name> [same options as create]
   wish session config <session> [--name NAME] [--model MODEL] [--provider PROVIDER] [--instructions TEXT]
   wish session parent <session> <parent | --top-level>

@@ -81,11 +81,17 @@ fn sync_tree(path: &Path) -> Result<(), Error> {
   }
   sync_directory(path)
 }
+pub(super) fn workspace_marker(nonce: &str) -> String {
+  format!(".restore-{nonce}")
+}
 fn mark(directory: &Path, nonce: &str) -> Result<(), Error> {
+  mark_as(directory, nonce, MARKER)
+}
+fn mark_as(directory: &Path, nonce: &str, marker: &str) -> Result<(), Error> {
   let mut file = fs::OpenOptions::new()
     .write(true)
     .create_new(true)
-    .open(directory.join(MARKER))
+    .open(directory.join(marker))
     .map_err(package::file_error)?;
   file.write_all(nonce.as_bytes()).and_then(|_| file.sync_all()).map_err(package::file_error)
 }
@@ -111,6 +117,10 @@ pub(super) fn prepare(app: &App, intent: &RestoreIntent, path: &Path) -> Result<
   for id in &intent.targets {
     mark(&path.join("blobs").join(id), &intent.nonce)?;
     mark(&path.join("shell").join(id), &intent.nonce)?;
+    let workspace = path.join("workspace").join(id);
+    if exists(&workspace)? {
+      mark_as(&workspace, &intent.nonce, &workspace_marker(&intent.nonce))?;
+    }
   }
   sync_tree(path)?;
   sync_directory(&stage_root(app))?;
@@ -120,9 +130,19 @@ pub(super) fn install(app: &App, intent: &RestoreIntent, path: &Path) -> Result<
   if intent.targets.is_empty() {
     return Ok(());
   }
-  for (sub, root) in [("blobs", app.data_dir.blob_root()), ("shell", app.data_dir.shell_root())] {
+  for (sub, root) in [
+    ("blobs", app.data_dir.blob_root()),
+    ("shell", app.data_dir.shell_root()),
+    ("workspace", app.data_dir.workspace_root()),
+  ] {
+    if sub == "workspace" && !exists(&path.join(sub))? {
+      continue;
+    }
     directory(&root)?;
     for id in &intent.targets {
+      if sub == "workspace" && !exists(&path.join(sub).join(id))? {
+        continue;
+      }
       no_replace(&path.join(sub).join(id), &root.join(id)).map_err(|error| {
         if error.kind() == io::ErrorKind::AlreadyExists {
           conflict()
@@ -137,11 +157,11 @@ pub(super) fn install(app: &App, intent: &RestoreIntent, path: &Path) -> Result<
   }
   sync_directory(app.data_dir.root())
 }
-fn marker(path: &Path) -> Result<Option<String>, Error> {
+fn marker(path: &Path, name: &str) -> Result<Option<String>, Error> {
   if !fs::symlink_metadata(path).map_err(package::file_error)?.is_dir() {
     return Ok(None);
   }
-  let rel = Path::new(MARKER);
+  let rel = Path::new(name);
   match super::super::writer::open_owned(path, rel) {
     Ok(file) => {
       use std::io::Read;
@@ -153,11 +173,16 @@ fn marker(path: &Path) -> Result<Option<String>, Error> {
     Err(error) => Err(package::file_error(error)),
   }
 }
-fn remove_owned(path: &Path, nonce: &str, private_name: bool) -> Result<(), Error> {
+fn remove_owned(
+  path: &Path,
+  nonce: &str,
+  private_name: bool,
+  marker_name: &str,
+) -> Result<(), Error> {
   if !exists(path)? {
     return Ok(());
   }
-  let ours = marker(path)?.as_deref() == Some(nonce);
+  let ours = marker(path, marker_name)?.as_deref() == Some(nonce);
   if ours {
     fs::remove_dir_all(path).map_err(package::file_error)?;
   } else if private_name {
@@ -170,12 +195,19 @@ fn remove_owned(path: &Path, nonce: &str, private_name: bool) -> Result<(), Erro
   sync_directory(path.parent().ok_or_else(|| Error::internal("restore path has no parent"))?)
 }
 pub(super) fn remove_stage(app: &App, intent: &RestoreIntent) -> Result<(), Error> {
-  remove_owned(&stage(app, intent), &intent.nonce, true)
+  remove_owned(&stage(app, intent), &intent.nonce, true, MARKER)
 }
 pub(super) fn rollback(app: &App, intent: &RestoreIntent) -> Result<(), Error> {
   for id in &intent.targets {
-    remove_owned(&app.data_dir.blobs(id), &intent.nonce, false)?;
-    remove_owned(&app.data_dir.shell(id), &intent.nonce, false)?;
+    remove_owned(&app.data_dir.blobs(id), &intent.nonce, false, MARKER)?;
+    remove_owned(&app.data_dir.shell(id), &intent.nonce, false, MARKER)?;
+    crate::application::workspace::check_root(&app.data_dir)?;
+    remove_owned(
+      &app.data_dir.workspace(id),
+      &intent.nonce,
+      false,
+      &workspace_marker(&intent.nonce),
+    )?;
   }
   remove_stage(app, intent)
 }

@@ -10,6 +10,7 @@ use crate::{
     management::restore::{Consumption, Destination, Placement, RestoreIntent},
   },
 };
+pub(super) use package::validate_workspace_zip;
 use package::{Package, Warnings, canonical_uuid, warn};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -152,6 +153,7 @@ fn check_target(app: &App, id: &str) -> Result<(), Error> {
     || app.management.has_owner_blobs(id)?
     || files::exists(&app.data_dir.blobs(id))?
     || files::exists(&app.data_dir.shell(id))?
+    || files::exists(&app.data_dir.workspace(id))?
   {
     return Err(conflict());
   }
@@ -397,6 +399,13 @@ fn install(app: &App, intent: &RestoreIntent, mut plan: Plan) -> Result<(), Erro
     &plan.result,
   )?;
   fault("published");
+  for (id, member) in &plan.package.members {
+    if member.descriptor.has_workspace {
+      let _ = std::fs::remove_file(
+        app.data_dir.workspace(id).join(files::workspace_marker(&intent.nonce)),
+      );
+    }
+  }
   let session_ids: Vec<_> = sessions.iter().map(|(id, _)| id).collect();
   let _ = app.events.send(json!({"type":"archive_restored","archive_id":intent.archive_id,
     "request_id":intent.request_id,"session_ids":session_ids}));
@@ -420,8 +429,9 @@ fn safe_descriptor(app: &App, mut desc: Descriptor, package: &Package) -> Descri
   if desc.created_by.as_ref().is_some_and(|id| !package.members.contains_key(id)) {
     desc.created_by = None;
   }
-  desc.cwd = app.data_dir.shell(&desc.id).join(".restore-workdir");
-  desc.temp_dir = Some(desc.cwd.join("wish-core").join(&desc.id));
+  let safe = app.data_dir.shell(&desc.id).join(".restore-workdir");
+  desc.temp_dir = Some(safe.join("wish-core").join(&desc.id));
+  desc.cwd = if desc.has_workspace { app.data_dir.workspace(&desc.id) } else { safe };
   for switch in [
     &mut desc.tools.shell,
     &mut desc.tools.browser,

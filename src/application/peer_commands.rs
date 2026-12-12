@@ -254,7 +254,13 @@ pub(super) async fn create_inner(
       name: input.name,
       provider,
       config,
-      cwd: input.cwd.map(Into::into).unwrap_or_else(|| mine.cwd.clone()),
+      cwd: input.cwd.map(Into::into).unwrap_or_else(|| {
+        if mine.has_workspace && mine.cwd == app.data_dir.workspace(&mine.id) {
+          "auto".into()
+        } else {
+          mine.cwd.clone()
+        }
+      }),
       tools,
       metadata: json!({}),
     })

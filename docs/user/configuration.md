@@ -233,7 +233,7 @@ body. These counts exclude TLS, HTTP and WebSocket framing.
 
 New sessions copy their starting settings from `defaults`:
 
-- **Model & prompt**: `provider`, `model`, `cwd` (defaults to the server's starting directory), `stream` (`true`), `instructions` (`""`), `reasoning` (`null`), `max_output_tokens` (`null`).
+- **Model & prompt**: `provider`, `model`, `cwd` (defaults to `"auto"`), `stream` (`true`), `instructions` (`""`), `reasoning` (`null`), `max_output_tokens` (`null`).
 - **Execution policy (`defaults.run`)**: `tools` (`"Parallel"` by default, or `"Serial"`) and `background_tools_on_input` (`true`). When you send new input, foreground shell commands get up to one second to finish and return their results inline; commands still running then continue in the background. Explicit background requests, interruption, and hard timeouts remain immediate.
 - **Compaction (`defaults.compaction`)**: Set `trigger_tokens`, `target_tokens` (`< trigger_tokens`), `segment_tokens`, and optional fallback `estimator` (`bytes_per_token: 4.0`, `image_tokens: 2048`). Leave unset (`null`) to disable automatic compaction.
 
@@ -248,7 +248,13 @@ There is no model-turn limit on conversation runs. `defaults.run.budget` control
 
 Summary budgets apply separately to each local summary, not to provider-native compaction. The segment limit includes the initial request. Where supported, an explicit session output cap is lowered to the remaining summary token budget on each request, including the first. An unspecified cap remains unspecified, so Wish does not raise a provider's implicit default. An unknown cap plus missing output usage prevents continuation. Provider-specific cap adjustments and implicit defaults mean these are continuation limits, not guaranteed billing limits.
 
-If a session's working directory disappears, Wish checks it when reopening the session, before model turns, and before starting shell commands. It switches the session to the current `defaults.cwd`, saves that change, and tells the model which directory disappeared and where subsequent commands will run. It does not recreate the missing directory. If the default is also unavailable, execution reports an error; history remains accessible and you can choose an existing directory in session settings.
+`defaults.cwd` accepts `"auto"` or an existing absolute path. Auto creates a private `data_dir/workspaces/<session-id>` directory for each new session. A fork or child of an automatic session gets a fresh directory, not a file copy. An explicitly chosen project is inherited as before. Use `--cwd auto` to override that inheritance. Shared MCP processes without a configured path use the server's starting directory when the default is automatic.
+
+`$WISH_WORKSPACE` points to the session's persistent workspace. Shell commands, tool paths and Markdown links such as `[source]($WISH_WORKSPACE/src/main.rs#line=10)` can use it. `$WISH_TMPDIR` is separate scratch space. The workspace variable exists only after allocation; unlike `$PWD` it stays fixed when you switch directories.
+
+Switching a session to another path does not move or remove its workspace. Select Auto again to return. Full session, group and folder archives retain these files and restore them into a managed workspace. Permanently deleting the session also deletes its workspace; a manually specified project is never treated as owned. A workspace separates files but does not sandbox shell access.
+
+Wish recreates a missing automatic workspace at the same path. If a manually chosen working directory disappears, Wish checks it when reopening the session, before model turns, and before starting shell commands. It switches the session to the current `defaults.cwd`, saves that change, and tells the model which directory disappeared and where subsequent commands will run. It does not recreate the missing directory. If the default is also unavailable, execution reports an error; history remains accessible and you can choose an existing directory in session settings.
 
 ### Tools and delivery modes (`defaults.tools`)
 

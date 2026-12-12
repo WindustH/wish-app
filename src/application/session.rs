@@ -70,6 +70,9 @@ pub struct Descriptor {
   pub id: String,
   pub provider: String,
   pub cwd: PathBuf,
+  /// Ownership survives switching back to a manually chosen project.
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub has_workspace: bool,
   /// Allocated once; old records acquire a scratch directory when first opened.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub temp_dir: Option<PathBuf>,
@@ -134,6 +137,7 @@ pub struct CreateSession {
   pub name: String,
   pub provider: String,
   pub config: SessionConfig,
+  #[serde(default)]
   pub cwd: PathBuf,
   /// Optional tools to switch from the API defaults: no shell and no web search, `ask_user` and
   /// MCP on.
@@ -261,6 +265,9 @@ impl SessionSlot {
       .write()
       .unwrap()
       .insert("WISH_TMPDIR".into(), temp_dir.to_string_lossy().into_owned());
+    if descriptor.has_workspace {
+      aliases.set_workspace(&app.data_dir.workspace(&descriptor.id));
+    }
     shell_config.live_env = aliases.environment.clone();
     let alias_notice = aliases.needs_notice();
     let switches = descriptor.tools;

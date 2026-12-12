@@ -210,7 +210,11 @@ pub async fn fork(app: Arc<App>, id: String) -> Result<Value, ApplicationError> 
     },
     name: format!("{} (copy)", descriptor.name),
     provider: descriptor.provider,
-    cwd: descriptor.cwd,
+    cwd: if descriptor.has_workspace && descriptor.cwd == app.data_dir.workspace(&descriptor.id) {
+      "auto".into()
+    } else {
+      descriptor.cwd
+    },
     tools: ToolChanges::from(descriptor.tools),
     config,
     metadata: session.get_metadata().clone(),

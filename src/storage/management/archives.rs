@@ -49,6 +49,8 @@ struct CatalogFields<'a> {
 
 #[derive(Serialize, Deserialize)]
 pub struct PendingRelease {
+  #[serde(default)]
+  pub has_workspace: bool,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub archive_id: Option<String>,
   pub temp_dir: Option<std::path::PathBuf>,

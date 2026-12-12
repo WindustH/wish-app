@@ -215,6 +215,9 @@ pub(super) fn write_session(
     w.manifest["model"] = record["status"]["config"]["model"].clone();
     w.manifest["included"] = json!({"blobs":include.include_blobs,"shell":include.include_shell,"transcript":include.include_transcript});
   }
+  if record["session"]["has_workspace"] == true {
+    w.workspace(app, id)?;
+  }
   w.json("management.json", &record)?;
   records(app, id, w, None, include.include_transcript)?;
   if include.include_blobs {

@@ -69,6 +69,7 @@ pub struct Writer {
   task_count: u64,
   blob_bytes: u64,
   shell_bytes: u64,
+  workspace_bytes: u64,
   export: bool,
   stop: tokio_util::sync::CancellationToken,
 }
@@ -115,6 +116,7 @@ impl Writer {
       task_count: 0,
       blob_bytes: 0,
       shell_bytes: 0,
+      workspace_bytes: 0,
       stop: app.lifecycle.stop.clone(),
     })
   }
@@ -122,8 +124,11 @@ impl Writer {
     if self.stop.is_cancelled() { Err(Error::shutting_down()) } else { Ok(()) }
   }
   pub fn entry(&mut self, name: &str, stored: bool) -> Result<(), Error> {
+    self.file_entry(name, stored, 0o644)
+  }
+  fn file_entry(&mut self, name: &str, stored: bool, mode: u32) -> Result<(), Error> {
     self.check()?;
-    let options = SimpleFileOptions::default().large_file(true);
+    let options = SimpleFileOptions::default().large_file(true).unix_permissions(mode);
     let options = if stored {
       options.compression_method(CompressionMethod::Stored)
     } else {
@@ -146,33 +151,77 @@ impl Writer {
     self.entry(name, false)?;
     self.bytes(&serde_json::to_vec(value).map_err(Error::internal)?)
   }
+  pub fn workspace(&mut self, app: &App, id: &str) -> Result<(), Error> {
+    // Exports can be shared outside this machine and are not a destructive release.
+    if self.export {
+      self.manifest["omitted"]["workspace"] = json!(true);
+      return Ok(());
+    }
+    crate::application::workspace::check_root(&app.data_dir)?;
+    self.manifest["counts"]["workspaces"] =
+      json!(self.manifest["counts"]["workspaces"].as_u64().unwrap_or_default() + 1);
+    self.tree(&app.data_dir.workspace(id), Path::new(""), "workspace")
+  }
   pub fn tree(&mut self, root: &Path, relative: &Path, prefix: &str) -> Result<(), Error> {
     self.check()?;
-    let path = root.join(relative);
+    let workspace = prefix == "workspace";
+    let path = if relative.as_os_str().is_empty() { root.to_owned() } else { root.join(relative) };
     let meta = match fs::symlink_metadata(&path) {
       Ok(m) => m,
-      Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+      Err(e) if !workspace && e.kind() == io::ErrorKind::NotFound => return Ok(()),
       Err(e) => return Err(Error::internal(e)),
     };
+    if workspace
+      && (!meta.is_file() && !meta.is_dir() || relative.as_os_str().is_empty() && !meta.is_dir())
+    {
+      return Err(
+        Error::conflict(format!(
+          "Cannot safely archive a link or special file in workspace: {}",
+          relative.display()
+        ))
+        .with_code("archive.workspace_unsupported"),
+      );
+    }
     if meta.is_symlink() {
       return Ok(());
     }
     if meta.is_dir() {
-      for child in fs::read_dir(path).map_err(Error::internal)? {
+      if workspace {
+        let rel = relative
+          .to_str()
+          .ok_or_else(|| Error::invalid("invalid workspace filename"))?
+          .replace(std::path::MAIN_SEPARATOR, "/");
+        if relative.components().count() > 64 {
+          return Err(Error::invalid("workspace path too deep"));
+        }
+        let name = format!("{}{prefix}/{rel}", self.prefix);
+        self
+          .zip
+          .add_directory(name, SimpleFileOptions::default().unix_permissions(0o700))
+          .map_err(package_zip)?;
+      }
+      for child in fs::read_dir(&path).map_err(Error::internal)? {
         let name = child.map_err(Error::internal)?.file_name();
         let name =
           name.to_str().ok_or_else(|| Error::invalid("archive requires UTF-8 filenames"))?;
         if name.contains(['\\', '\0']) {
           return Err(Error::invalid("unsafe archive filename"));
         }
-        if name.ends_with(".tmp")
-          || name.starts_with("terminal-login-") && name.ends_with(".sh")
-          || (relative.as_os_str().is_empty()
-            && (name == ".restore-owner" || (prefix == "shell" && name == ".restore-workdir")))
+        if !workspace
+          && (name.ends_with(".tmp")
+            || name.starts_with("terminal-login-") && name.ends_with(".sh")
+            || (relative.as_os_str().is_empty()
+              && (name == ".restore-owner" || (prefix == "shell" && name == ".restore-workdir"))))
         {
           continue;
         }
         self.tree(root, &relative.join(name), prefix)?;
+      }
+      if workspace
+        && meta.modified().ok()
+          != fs::symlink_metadata(&path).map_err(Error::internal)?.modified().ok()
+      {
+        return Err(Error::conflict("workspace changed while archiving"));
       }
     } else if meta.is_file() {
       let mut file = open_owned(root, relative).map_err(Error::internal)?;
@@ -207,7 +256,19 @@ impl Writer {
           .ok_or_else(|| Error::invalid("invalid archive filename"))?
           .replace(std::path::MAIN_SEPARATOR, "/")
       );
-      self.entry(&name, stored)?;
+      if workspace {
+        self.workspace_bytes += len;
+        #[cfg(unix)]
+        let mode = {
+          use std::os::unix::fs::PermissionsExt;
+          0o600 | (meta.permissions().mode() & 0o100)
+        };
+        #[cfg(not(unix))]
+        let mode = 0o600;
+        self.file_entry(&name, stored, mode)?;
+      } else {
+        self.entry(&name, stored)?;
+      }
       file.rewind().map_err(Error::internal)?;
       let mut left = len;
       while left > 0 {
@@ -227,6 +288,12 @@ impl Writer {
         self.bytes(&buf[..n])?;
         left -= n as u64;
       }
+      if workspace {
+        let after = fs::symlink_metadata(&path).map_err(Error::internal)?;
+        if !after.is_file() || after.len() != len || meta.modified().ok() != after.modified().ok() {
+          return Err(Error::conflict("workspace changed while archiving"));
+        }
+      }
     }
     Ok(())
   }
@@ -238,6 +305,9 @@ impl Writer {
       json!(self.manifest["external_links"].as_array().map_or(0, Vec::len));
     self.manifest["bytes"]["blobs"] = json!(self.blob_bytes);
     self.manifest["bytes"]["shell"] = json!(self.shell_bytes);
+    if self.manifest["counts"]["workspaces"].is_number() {
+      self.manifest["bytes"]["workspace"] = json!(self.workspace_bytes);
+    }
     self.manifest["original_bytes"] = json!(self.original);
     let manifest = self.manifest.clone();
     self.json("manifest.json", &manifest)?;
@@ -256,6 +326,9 @@ impl Writer {
         break;
       }
       hash.update(&buf[..n]);
+    }
+    if self.manifest["counts"]["workspaces"].is_number() {
+      super::restore::validate_workspace_zip(&mut file, len)?;
     }
     let mut archive = ZipArchive::new(file).map_err(Error::internal)?;
     // Before releasing source data, verify every entry CRC. Exports retain the source.

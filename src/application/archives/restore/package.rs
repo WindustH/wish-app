@@ -207,6 +207,28 @@ fn footer(file: &mut File, size: u64) -> Result<(u64, usize), Error> {
   Ok((start, count as usize))
 }
 
+// Validate path collisions and ZIP limits *before* a workspace archive can remove its source.
+pub(in crate::application::archives) fn validate_workspace_zip(
+  file: &mut File,
+  len: u64,
+) -> Result<(), Error> {
+  if len > MAX_ARCHIVE {
+    return Err(too_large());
+  }
+  footer(file, len)?;
+  let mut zip = ZipArchive::new(file.try_clone().map_err(file_error)?).map_err(|_| invalid())?;
+  Entries::scan(&mut zip)?;
+  file.rewind().map_err(file_error)?;
+  Ok(())
+}
+fn workspace_entry(name: &str) -> bool {
+  let local = if let Some(rest) = name.strip_prefix("sessions/") {
+    rest.split_once('/').map_or("", |(_, path)| path)
+  } else {
+    name
+  };
+  local.starts_with("workspace/")
+}
 struct Entries(BTreeMap<String, (usize, u64)>);
 impl Entries {
   fn scan(zip: &mut ZipArchive<File>) -> Result<Self, Error> {
@@ -223,9 +245,13 @@ impl Entries {
     for i in 0..zip.len() {
       let file = zip.by_index(i).map_err(|_| invalid())?;
       let name = std::str::from_utf8(file.name_raw()).map_err(|_| invalid())?;
-      if !safe_name(name)
-        || !file.is_file()
-        || file.unix_mode().is_some_and(|mode| !matches!(mode & 0o170000, 0 | 0o100000))
+      let workspace = workspace_entry(name);
+      let directory = workspace && file.is_dir() && name.ends_with('/') && file.size() == 0;
+      let path = if directory { &name[..name.len() - 1] } else { name };
+      let kind = if directory { 0o040000 } else { 0o100000 };
+      if !safe_name(path, workspace)
+        || !(directory || file.is_file())
+        || file.unix_mode().is_some_and(|mode| mode & 0o170000 != 0 && mode & 0o170000 != kind)
         || !matches!(file.compression(), CompressionMethod::Stored | CompressionMethod::Deflated)
       {
         return Err(invalid());
@@ -237,9 +263,9 @@ impl Entries {
         total.checked_add(file.size()).filter(|n| *n <= MAX_EXPANDED).ok_or_else(too_large)?;
       // A file cannot also be an ancestor of another entry. Check both original spelling and
       // portable case equivalence for every component, including implicit directories.
-      for (index, _) in name.match_indices('/').chain(std::iter::once((name.len(), ""))) {
-        let part = &name[..index];
-        let is_file = index == name.len();
+      for (index, _) in path.match_indices('/').chain(std::iter::once((path.len(), ""))) {
+        let part = &path[..index];
+        let is_file = !directory && index == path.len();
         let lower = part.to_lowercase();
         if let Some((previous, was_file)) = folded.insert(lower, (part.to_owned(), is_file))
           && (previous != part || is_file || was_file)
@@ -263,10 +289,10 @@ impl Entries {
     parse(zip, entry, MAX_METADATA)
   }
 }
-fn safe_name(name: &str) -> bool {
+fn safe_name(name: &str, workspace: bool) -> bool {
   !name.is_empty()
-    && name.len() <= 768
-    && name.split('/').count() <= 12
+    && name.len() <= (if workspace { 4000 } else { 768 })
+    && name.split('/').count() <= (if workspace { 68 } else { 12 })
     && name.split('/').all(|part| {
       let base = part.split('.').next().unwrap_or_default().to_ascii_uppercase();
       !part.is_empty()
@@ -488,6 +514,12 @@ impl Package {
       let item = engine(&mut zip, &mut entries, &prefix, &mut engine_bytes, &mut row_count)?;
       rows.push((id.clone(), item));
       let files = member_files(&mut zip, &mut entries, &prefix, app, id, &mut metadata_bytes)?;
+      if desc.has_workspace != files.files.iter().any(|entry| entry.name == "workspace/")
+        || !desc.has_workspace
+          && files.files.iter().any(|entry| entry.name.starts_with("workspace/"))
+      {
+        return Err(invalid());
+      }
       let env_redacted = desc.shell_override.as_ref().is_some_and(|shell| !shell.env.is_empty());
       members.insert(
         id.clone(),
@@ -587,9 +619,14 @@ impl Package {
   }
   pub(super) fn materialize(&mut self, app: &App, stage: &Path) -> Result<(), Error> {
     for (id, member) in &self.members {
-      for (sub, owner) in
-        [("blobs", stage.join("blobs").join(id)), ("shell", stage.join("shell").join(id))]
-      {
+      for (sub, owner) in [
+        ("blobs", stage.join("blobs").join(id)),
+        ("shell", stage.join("shell").join(id)),
+        ("workspace", stage.join("workspace").join(id)),
+      ] {
+        if sub == "workspace" && !member.descriptor.has_workspace {
+          continue;
+        }
         super::files::make_private(&owner)?;
         if sub == "shell" {
           super::files::make_private(&owner.join(".restore-workdir/wish-core").join(id))?;
@@ -598,11 +635,21 @@ impl Package {
         {
           let destination =
             stage.join(sub).join(id).join(entry.name.split_once('/').ok_or_else(invalid)?.1);
+          if entry.name.ends_with('/') {
+            super::files::make_private(&destination)?;
+            continue;
+          }
           super::files::make_private(destination.parent().ok_or_else(invalid)?)?;
           let mut file = super::files::new_file(&destination)?;
           match &entry.data {
             FileData::Verified(index) => {
-              let size = self.zip.by_index_data(*index).map_err(|_| invalid())?.size();
+              let data = self.zip.by_index_data(*index).map_err(|_| invalid())?;
+              let size = data.size();
+              #[cfg(unix)]
+              if sub == "workspace" && data.unix_mode().unwrap_or_default() & 0o100 != 0 {
+                use std::os::unix::fs::PermissionsExt;
+                file.set_permissions(std::fs::Permissions::from_mode(0o700)).map_err(file_error)?;
+              }
               stream(&mut self.zip, (*index, size), &mut file, || {
                 app.lifecycle.stop.is_cancelled()
               })?;
@@ -625,7 +672,9 @@ impl Member {
     // metadata alone may refer to an intentionally pruned file, and is kept unchanged.
     warn(warnings, "archive.external_links_inactive", self.links.len() as u64);
     warn(warnings, "archive.shell_env_redacted", u64::from(self.env_redacted));
-    warn(warnings, "archive.workdir_not_reused", 1);
+    if !self.descriptor.has_workspace {
+      warn(warnings, "archive.workdir_not_reused", 1);
+    }
     warn(warnings, "archive.pending_inputs_inactive", summary.queued);
     warn(
       warnings,
@@ -804,7 +853,8 @@ fn member_files(
     match short {
       "transcript.md" => stream(zip, entry, &mut io::sink(), || app.lifecycle.stop.is_cancelled())?,
       "blobs/.blobs.json" => {
-        blobs_manifest = Some(read_meta::<OwnerBlobSnapshot>(zip, entry, metadata_bytes, MAX_METADATA)?)
+        blobs_manifest =
+          Some(read_meta::<OwnerBlobSnapshot>(zip, entry, metadata_bytes, MAX_METADATA)?)
       }
       "blobs/.library.json" => {
         library = Some(read_meta::<Value>(zip, entry, metadata_bytes, MAX_METADATA)?)
@@ -826,6 +876,10 @@ fn member_files(
           result.links.insert(format!("{kind}:{link}"));
           inactive.push(value);
         }
+      }
+      _ if short.starts_with("workspace/") => {
+        stream(zip, entry, &mut io::sink(), || app.lifecycle.stop.is_cancelled())?;
+        result.files.push(OwnedFile { name: short.into(), data: FileData::Verified(entry.0) });
       }
       _ if short.starts_with("blobs/") => {
         let filename = &short[6..];

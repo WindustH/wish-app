@@ -255,7 +255,7 @@ pub async fn recover(app: &Arc<App>) -> Result<(), Error> {
       let storage = app.storage.clone();
       let target = owner.clone();
       blocking(move || Ok(crate::session::Session::delete_closed(&storage, &target)?)).await?;
-      super::session_edit::detach_files(app, &owner, pending.temp_dir).await?;
+      super::session_edit::detach_files(app, &owner, pending.temp_dir, pending.has_workspace).await?;
       let db = app.management.clone();
       let target = owner.clone();
       blocking(move || {

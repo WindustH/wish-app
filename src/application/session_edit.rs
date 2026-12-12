@@ -312,7 +312,14 @@ fn release_metadata(
   }
   // Keep relationship metadata through packaging, which takes (and scrubs) the record.
   let parent_id = record["session"]["parent_id"].as_str().map(str::to_owned);
-  Ok((parent_id, PendingRelease { temp_dir: temp, archive_id: None }))
+  Ok((
+    parent_id,
+    PendingRelease {
+      temp_dir: temp,
+      archive_id: None,
+      has_workspace: record["session"]["has_workspace"] == true,
+    },
+  ))
 }
 
 pub(super) async fn export(
@@ -397,7 +404,7 @@ pub(super) async fn finish_target(
   }
   let _ = app.events.send(json!({"type":"session_deleted","id":id,"parent_id":target.parent_id}));
   deletion?;
-  detach_files(app, id, temp).await?;
+  detach_files(app, id, temp, target.journal.has_workspace).await?;
   let db = app.management.clone();
   let owner = id.to_owned();
   let pending_archive = solo_archive.map(str::to_owned);
@@ -417,7 +424,15 @@ pub(super) async fn detach_files(
   app: &App,
   id: &str,
   temp: Option<std::path::PathBuf>,
+  has_workspace: bool,
 ) -> Result<(), ApplicationError> {
+  if has_workspace {
+    if uuid::Uuid::parse_str(id).is_err() {
+      return Err(ApplicationError::invalid("invalid workspace owner"));
+    }
+    super::workspace::check_root(&app.data_dir)?;
+    super::session_reclaim::detach(app, &app.data_dir.workspace(id)).await?;
+  }
   if let Some(path) = &temp {
     super::session_temp::validate(id, path)?;
   }

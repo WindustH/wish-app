@@ -598,6 +598,7 @@ impl SessionSlot {
       shell,
       cwd,
       self.get_descriptor().temp_dir.as_deref(),
+      self.aliases.workspace().as_deref(),
     );
     self.sender.enqueue_instruction_update(
       "wish_environment".into(),

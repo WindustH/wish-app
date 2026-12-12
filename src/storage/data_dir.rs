@@ -32,6 +32,12 @@ impl DataDir {
   pub fn blobs(&self, session: &str) -> PathBuf {
     self.blob_root().join(session)
   }
+  pub fn workspace_root(&self) -> PathBuf {
+    self.0.join("workspaces")
+  }
+  pub fn workspace(&self, id: &str) -> PathBuf {
+    self.workspace_root().join(id)
+  }
   /// Every session's shell output.
   pub fn shell_root(&self) -> PathBuf {
     self.0.join("shell")

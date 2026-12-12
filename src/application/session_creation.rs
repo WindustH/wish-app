@@ -97,13 +97,18 @@ impl App {
       .get_provider(&input.provider)
       .map_err(|error| error.with_code(SESSION_PROVIDER_UNAVAILABLE))?;
     input.config.validate()?;
-    if !input.cwd.is_absolute() {
+    if input.cwd.as_os_str().is_empty() {
+      input.cwd = self.config_file.lock().await.config.defaults.cwd.clone();
+    }
+    let automatic = super::workspace::auto(&input.cwd);
+    if !automatic && !input.cwd.is_absolute() {
       return Err(ApplicationError::invalid("cwd must be absolute"));
     }
-    if !tokio::fs::metadata(&input.cwd)
-      .await
-      .map_err(|e| ApplicationError::invalid(e.to_string()))?
-      .is_dir()
+    if !automatic
+      && !tokio::fs::metadata(&input.cwd)
+        .await
+        .map_err(|e| ApplicationError::invalid(e.to_string()))?
+        .is_dir()
     {
       return Err(ApplicationError::invalid("cwd must be a directory"));
     }
@@ -163,9 +168,10 @@ impl App {
       pending_selection: None,
       created_by: input.created_by,
       parent_id: input.parent_id,
-      id,
+      id: id.clone(),
       provider: input.provider,
-      cwd: input.cwd,
+      cwd: if automatic { self.data_dir.workspace(&id) } else { input.cwd },
+      has_workspace: automatic,
       tools,
       shell_override: source.as_ref().and_then(|slot| slot.get_descriptor().shell_override),
       created_at: Timestamp::now().0,
@@ -213,6 +219,7 @@ impl App {
           &effective_shell,
           &descriptor.cwd,
           descriptor.temp_dir.as_deref(),
+          automatic.then_some(descriptor.cwd.as_path()),
         ),
       }],
     };
@@ -228,11 +235,16 @@ impl App {
     let blob_directory = self.data_dir.blobs(&id);
     let shell_directory = self.data_dir.shell(&id);
     let aliases_directory = blob_directory.clone();
+    let data = self.data_dir.clone();
     let session = blocking(move || {
       let aliases = super::env_aliases::Aliases::open(&aliases_directory)?;
       if let Some(source) = source {
         aliases.inherit(&source.aliases, &management)?;
       }
+      // Allocate only after input validation and idempotent replay checks. Never
+      // recursively delete a workspace on an initialization error.
+      let workspace =
+        if automatic { Some(super::workspace::ensure(&data, &id, false)?) } else { None };
       let session = Session::create_initialized(
         storage,
         &id,
@@ -241,7 +253,12 @@ impl App {
         initial,
         first_message,
         Some(custom),
-      )?;
+      )
+      .inspect_err(|_| {
+        if let Some(path) = workspace {
+          let _ = std::fs::remove_dir(path);
+        }
+      })?;
       // Fresh sessions already contain the public environment instruction.
       aliases.mark_announced()?;
       Ok(session)
@@ -272,6 +289,9 @@ impl App {
         } else {
           super::draft_uploads::discard(self, &temporary.0).await;
           let _ = tokio::fs::remove_dir_all(&shell_directory).await;
+          if automatic {
+            let _ = tokio::fs::remove_dir(self.data_dir.workspace(&temporary.0)).await;
+          }
           let _ = super::session_temp::remove(&temporary.0, temporary.1.as_deref()).await;
         }
         return Err(error);

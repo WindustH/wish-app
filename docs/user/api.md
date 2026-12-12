@@ -77,6 +77,8 @@ Set `archive: true` on `POST /api/storage/prune`, `POST /api/sessions/{id}/libra
 
 ZIP format version 1 contains a manifest and the data selected for release. Full sessions include the management record, authoritative storage rows and their positions, owned files, and a Markdown transcript. Linked host files are represented by their descriptors. Scratch directories, derived search indexes and generated terminal login scripts are omitted. Configured shell environment values are redacted. Messages, attachments and command output retain their original contents.
 
+Full archives include an owned automatic workspace under `workspace/`, including hidden files and empty directories. Review these files for secrets before sharing a ZIP. Manual working directories and external link targets are not copied. Symbolic links, special files, unsafe names or ZIP limits can prevent archival; failure leaves the source session intact. Restoration never overwrites an existing workspace. Temporary exports do not include workspaces.
+
 A session subtree archive uses `kind: "session_group"` when it contains descendants.
 `sessions.json` records its root and member relationships, and each `sessions/{id}/` contains an
 individual full-session package layout. A solo archive retains `kind: "session"`. Export always
@@ -143,7 +145,7 @@ A folder archive uses `kind: "folder"`. Its `folders.json` contains the root ID,
 
 ### Creating sessions and sending messages
 
-`POST /api/sessions` requires `provider`, `cwd` (an existing absolute path on the host), and `config` (`tools: []` on create; Wish populates configured tools from switches):
+`POST /api/sessions` uses `defaults.cwd` if `cwd` is omitted. Set `cwd` to `"auto"` or an existing absolute path on the host. `PUT /api/sessions/{id}/cwd` also accepts `{"cwd":"auto"}`. The response always reports the resolved absolute `session.cwd`. Creation requires `provider` and `config` (`tools: []` on create; Wish populates configured tools from switches):
 
 ```json
 {

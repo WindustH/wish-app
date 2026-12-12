@@ -63,6 +63,7 @@ mod pagination;
 mod session_creation;
 mod session_reclaim;
 pub(crate) mod session_temp;
+mod workspace;
 
 pub(crate) mod credentials;
 

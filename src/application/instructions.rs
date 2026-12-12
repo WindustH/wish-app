@@ -135,14 +135,22 @@ pub fn environment_instruction(
   shell: &crate::task::ShellCommand,
   cwd: &std::path::Path,
   temp_dir: Option<&std::path::Path>,
+  workspace: Option<&std::path::Path>,
 ) -> String {
   let kind = shell.program.file_name().unwrap_or_default().to_string_lossy();
   let mut text = format!(
     "# Execution environment\nShell type: {kind}\nShell program: {}\nShell arguments: {}\nWorking directory: {}\nEach command starts in this working directory. Existing processes retain their original environment.",
     serde_json::json!(shell.program),
     serde_json::json!(shell.args),
-    serde_json::json!(cwd)
+    if workspace == Some(cwd) {
+      serde_json::json!("$WISH_WORKSPACE")
+    } else {
+      serde_json::json!(cwd)
+    }
   );
+  if workspace.is_some() {
+    text.push_str("\nSession workspace: $WISH_WORKSPACE. Keep project files here; this directory is archived and deleted with the session. Use [file]($WISH_WORKSPACE/file) for Markdown links.");
+  }
   let names: Vec<_> =
     shell.env.iter().filter(|(_, value)| value.is_some()).map(|(name, _)| name.as_str()).collect();
   if !names.is_empty() {
