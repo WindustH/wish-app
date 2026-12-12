@@ -1,6 +1,6 @@
 //! Skill access: what `wish skill` asks through the bridge, and the settings page's view of
 //! them. A session's skills switch is enforced here and nowhere else.
-use super::bridge_access as bridge;
+use super::bridge_access::CommandSource;
 use crate::application::error::{ApplicationError, blocking};
 use crate::application::{
   app::App,
@@ -14,13 +14,16 @@ use std::sync::Arc;
 /// Where the session a bridge request speaks for finds skills, when its skills switch is on.
 async fn session_roots(
   app: &Arc<App>,
-  id: &str,
-  token: Option<&str>,
+  source: CommandSource<'_>,
 ) -> Result<(Vec<Root>, SkillsConfig), ApplicationError> {
-  let slot = bridge::authenticate_session(app, id, token).await?;
+  let slot = source.resolve(app).await?;
   // Said to the model through the command's output, so it knows why and who can change it.
   let descriptor = slot.get_descriptor();
-  if !descriptor.tools.skills {
+  let enabled = match source {
+    CommandSource::Shell { .. } => descriptor.tools.skills,
+    CommandSource::Script(_) => descriptor.tools.script_permissions.skills,
+  };
+  if !enabled {
     return Err(ApplicationError::conflict(
       "Skills are disabled for this session. The user can enable them in the session's settings.",
     ));
@@ -52,15 +55,14 @@ fn show_skill(roots: &[Root], skill: &Skill) -> Result<Value, ApplicationError> 
 #[serde(deny_unknown_fields)]
 pub struct SkillsQuery {
   /// Words describing a task: the skills that fit it, best first, instead of all of them.
-  query: Option<String>,
+  pub(crate) query: Option<String>,
 }
-pub async fn session_list(
+pub(crate) async fn session_list(
   app: Arc<App>,
-  id: String,
+  source: CommandSource<'_>,
   query: SkillsQuery,
-  token: Option<&str>,
 ) -> Result<Value, ApplicationError> {
-  let (roots, config) = session_roots(&app, &id, token).await?;
+  let (roots, config) = session_roots(&app, source).await?;
   if query.query.as_ref().is_some_and(|query| query.len() > skills::QUERY_BYTES) {
     return Err(ApplicationError::invalid("skill query exceeds 256 bytes"));
   }
@@ -75,12 +77,12 @@ pub async fn session_list(
   })
   .await
 }
-pub async fn session_show(
+pub(crate) async fn session_show(
   app: Arc<App>,
-  (id, name): (String, String),
-  token: Option<&str>,
+  source: CommandSource<'_>,
+  name: String,
 ) -> Result<Value, ApplicationError> {
-  let (roots, config) = session_roots(&app, &id, token).await?;
+  let (roots, config) = session_roots(&app, source).await?;
   blocking(move || {
     let found = skills::discover(&roots).map_err(ApplicationError::invalid)?;
     let usable = found.usable(&config);

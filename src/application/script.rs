@@ -33,6 +33,8 @@ mod files;
 #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod host;
 #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+mod services;
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
 pub(crate) mod worker;
 /// Path-taking tools must consume the authorized bytes rather than reopen an
 /// attacker-replaceable path after checking it.

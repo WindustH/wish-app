@@ -3,7 +3,11 @@ use serde_json::{Map, Value, json};
 use std::path::Path;
 /// Saves a binary content block of a result - an image, audio, a resource's bytes - as a file, and
 /// puts its path where the data was, so neither the bridge nor the output carries base64.
-pub fn store_binary_content(result: &mut Value, directory: &Path) -> std::io::Result<()> {
+pub fn store_binary_content(
+  result: &mut Value,
+  directory: &Path,
+  visible_dir: &Path,
+) -> std::io::Result<()> {
   let mut encoded_total = 0usize;
   let mut save = |item: &mut Map<String, Value>, field: &str| -> std::io::Result<()> {
     let Some(data) = item.get(field).and_then(Value::as_str) else { return Ok(()) };
@@ -34,7 +38,8 @@ pub fn store_binary_content(result: &mut Value, directory: &Path) -> std::io::Re
       _ => "",
     };
     use sha2::Digest;
-    let path = directory.join(format!("{}{extension}", hex::encode(sha2::Sha256::digest(&bytes))));
+    let name = format!("{}{extension}", hex::encode(sha2::Sha256::digest(&bytes)));
+    let path = directory.join(&name);
     std::fs::create_dir_all(directory)?;
     let temporary = directory.join(format!(".{}.tmp", uuid::Uuid::new_v4()));
     if let Err(error) =
@@ -44,7 +49,7 @@ pub fn store_binary_content(result: &mut Value, directory: &Path) -> std::io::Re
       return Err(error);
     }
     item.remove(field);
-    item.insert("path".into(), json!(path));
+    item.insert("path".into(), json!(visible_dir.join(name)));
     Ok(())
   };
   let Some(content) = result.get_mut("content").and_then(Value::as_array_mut) else {

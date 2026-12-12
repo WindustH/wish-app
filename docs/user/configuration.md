@@ -263,7 +263,7 @@ Wish recreates a missing automatic workspace at the same path. If a manually cho
 
 ### Tools and delivery modes (`defaults.tools`)
 
-Each capability has an enable toggle and, for CLI-capable tools, a delivery mode (`"command"` for `wish <subcommand>` inside the shell, or `"tool"` for a direct model function tool). With `shell` off on Linux x86-64 or arm64, Wish advertises `script` instead of `shell`. Commands are available through `wish.call` in JavaScript; direct tools stay direct. Task, MCP and skills require Shell. Other platforms retain the direct-tool fallback.
+Each capability has an enable toggle and, for CLI-capable tools, a delivery mode (`"command"` for `wish <subcommand>` inside the shell, or `"tool"` for a direct model function tool). With `shell` off on Linux x86-64 or arm64, Wish advertises `script` instead of `shell`. Commands are available through `wish.call` in JavaScript; direct tools stay direct. Task requires Shell. Script access to MCP and skills is granted independently. Other platforms retain the direct-tool fallback.
 
 | Capability | Default enabled | Delivery field | Default delivery |
 | --- | --- | --- | --- |
@@ -282,10 +282,21 @@ Each capability has an enable toggle and, for CLI-capable tools, a delivery mode
 Edit **Script permissions** in the global tool settings, new-session settings, or a session's tool settings. Each new session copies the defaults. Later changes are not retroactive. The session tools API accepts the same object as `script_permissions`; replace the complete object, not individual bits. Example:
 
 ```json
-{"blobs":7,"shell":7,"workspace":63,"directories":[]}
+{"blobs":7,"shell":7,"workspace":63,"directories":[],"mcp":false,"skills":false}
 ```
 
 Sum the permitted bits: list/stat **1**, search **2**, read **4**, create **8**, modify **16**, delete **32**. Content search also requires read, and directory traversal requires list. `/blobs` and `/shell` are read-only at most. `/workspace` is session-private, even with a custom shell working directory. To grant a separate host directory, add e.g. `{"path":"/srv/project","permissions":7}` to `directories`. The first entry maps to `/allowed/1`. Up to 32 existing non-overlapping absolute directories are supported. Wish data (except the exact `memory` directory above), configuration, system pseudo-filesystems, symlinks, multiply linked files and nested mounts are excluded. Grant only trusted directories. Script permissions do **not** sandbox Shell, an operator terminal, or independently authorized services like Browser.
+
+With Shell off, the MCP and Skill switches set `script_permissions.mcp` and `script_permissions.skills`. Both default to false, including for existing sessions. They do not inherit or change the Shell switches. MCP can call enabled servers, which have their own permissions outside the script sandbox. Binary results use `/shell/mcp/` and require the `/shell` read permission. Skill only lists, searches and reads available instructions, not arbitrary files or programs.
+
+```js
+await wish.call('skill', { action: 'list' });
+await wish.call('skill', { action: 'find', query: 'formatting' });
+await wish.call('skill', { action: 'show', name: 'style' });
+await wish.call('mcp', { action: 'list' });
+await wish.call('mcp', { action: 'describe', server: 'example', tool: 'echo' });
+return await wish.call('mcp', { action: 'call', server: 'example', tool: 'echo', arguments: {text: 'hello'} });
+```
 
 Use `fs.mounts()` and `wish.commands()` to discover access. Example `script` body:
 

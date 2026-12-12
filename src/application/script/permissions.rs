@@ -21,11 +21,14 @@ pub struct Permissions {
   pub blobs: u8,
   pub shell: u8,
   pub workspace: u8,
+  // Independent of the default-on shell switches. Old grants authorize neither.
+  pub mcp: bool,
+  pub skills: bool,
   pub directories: Vec<Mount>,
 }
 impl Default for Permissions {
   fn default() -> Self {
-    Self { blobs: RO, shell: RO, workspace: RW, directories: vec![] }
+    Self { blobs: RO, shell: RO, workspace: RW, mcp: false, skills: false, directories: vec![] }
   }
 }
 #[derive(Deserialize)]
@@ -34,6 +37,10 @@ struct Wire {
   blobs: u8,
   shell: u8,
   workspace: u8,
+  #[serde(default)]
+  mcp: bool,
+  #[serde(default)]
+  skills: bool,
   #[serde(default)]
   directories: Vec<Mount>,
 }
@@ -56,7 +63,14 @@ impl TryFrom<Wire> for Permissions {
         return Err("script directories must be absolute, non-overlapping, non-root paths");
       }
     }
-    Ok(Self { blobs: w.blobs, shell: w.shell, workspace: w.workspace, directories: w.directories })
+    Ok(Self {
+      blobs: w.blobs,
+      shell: w.shell,
+      workspace: w.workspace,
+      mcp: w.mcp,
+      skills: w.skills,
+      directories: w.directories,
+    })
   }
 }
 impl Permissions {

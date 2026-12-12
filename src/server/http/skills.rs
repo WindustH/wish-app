@@ -1,5 +1,6 @@
 //! HTTP adapters; domain operations live in the application layer.
 use crate::application::app::App;
+use crate::application::bridge_access::CommandSource;
 use crate::application::skill_access;
 use crate::application::skill_access::{ShowQuery, SkillsQuery};
 use crate::server::error::ApiError;
@@ -17,7 +18,14 @@ pub async fn session_list(
   Query(query): Query<SkillsQuery>,
   headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-  Ok(Json(skill_access::session_list(app, id, query, super::bridge::bearer_token(&headers)).await?))
+  Ok(Json(
+    skill_access::session_list(
+      app,
+      CommandSource::Shell { id: &id, token: super::bridge::bearer_token(&headers) },
+      query,
+    )
+    .await?,
+  ))
 }
 pub async fn session_show(
   State(app): State<Arc<App>>,
@@ -25,7 +33,12 @@ pub async fn session_show(
   headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
   Ok(Json(
-    skill_access::session_show(app, (id, name), super::bridge::bearer_token(&headers)).await?,
+    skill_access::session_show(
+      app,
+      CommandSource::Shell { id: &id, token: super::bridge::bearer_token(&headers) },
+      name,
+    )
+    .await?,
   ))
 }
 pub async fn list(State(app): State<Arc<App>>) -> Result<Json<Value>, ApiError> {

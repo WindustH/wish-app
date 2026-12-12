@@ -1,4 +1,4 @@
-//! Authorization for commands issued by a session's shell.
+//! Authorization for commands issued by a session's shell or isolated script.
 use super::{app::App, error::ApplicationError, session::SessionSlot};
 use std::sync::Arc;
 pub async fn authenticate_session(
@@ -15,6 +15,34 @@ pub async fn authenticate_session(
   };
   slot.require_live()?;
   Ok(slot)
+}
+
+/// Shell callers must present the live bridge credential. A script can only use
+/// the slot pinned by its host; the worker never receives a token or selects an ID.
+#[derive(Clone, Copy)]
+pub(crate) enum CommandSource<'a> {
+  Shell { id: &'a str, token: Option<&'a str> },
+  Script(&'a Arc<SessionSlot>),
+}
+impl CommandSource<'_> {
+  pub(crate) async fn resolve(self, app: &Arc<App>) -> Result<Arc<SessionSlot>, ApplicationError> {
+    match self {
+      Self::Shell { id, token } => {
+        let slot = authenticate_session(app, id, token).await?;
+        if !slot.get_descriptor().tools.shell {
+          return Err(ApplicationError::shell_disabled());
+        }
+        Ok(slot)
+      }
+      Self::Script(slot) => {
+        slot.require_live()?;
+        if slot.get_descriptor().tools.shell || !super::script::AVAILABLE {
+          return Err(ApplicationError::conflict("script disabled"));
+        }
+        Ok(Arc::clone(slot))
+      }
+    }
+  }
 }
 
 /// The two session-management HTTP mutations accept either the operator credential or a live

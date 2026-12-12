@@ -18,7 +18,7 @@ fn err(e: impl std::fmt::Display) -> String {
   e.to_string()
 }
 fn commands(slot: &SessionSlot, settings: &ToolSwitches) -> Vec<Tool> {
-  let mut tools = vec![];
+  let mut tools = services::commands(&settings.script_permissions);
   for c in Capability::ALL {
     if c.command_backed()
       && settings.enabled(c)
@@ -61,15 +61,21 @@ async fn invoke(
   crate::application::command_trace::record_use(slot, &call.name, call.arguments.clone())
     .await
     .map_err(err)?;
-  let mut value = match Box::pin(slot.tools.execute_command(&call, control)).await {
-    ToolOutcome::Report { output, failed: false, .. }
-    | ToolOutcome::Success(output)
-    | ToolOutcome::SuccessWithMetadata { output, .. }
-    | ToolOutcome::SuccessWithInput { output, .. } => output,
-    ToolOutcome::SuccessWithProjection { model_output, .. } => model_output,
-    ToolOutcome::Report { text, .. } | ToolOutcome::Failed(text) => return Err(text),
-    ToolOutcome::Unknown(text) => return Err(format!("outcome unknown, do not retry: {text}")),
-    ToolOutcome::Cancelled => return Err("cancelled".into()),
+  let mut value = if matches!(call.name.as_str(), "mcp" | "skill") {
+    services::invoke(slot, &call.name, call.arguments)
+      .await
+      .map_err(|e| e.public_message().to_owned())?
+  } else {
+    match Box::pin(slot.tools.execute_command(&call, control)).await {
+      ToolOutcome::Report { output, failed: false, .. }
+      | ToolOutcome::Success(output)
+      | ToolOutcome::SuccessWithMetadata { output, .. }
+      | ToolOutcome::SuccessWithInput { output, .. } => output,
+      ToolOutcome::SuccessWithProjection { model_output, .. } => model_output,
+      ToolOutcome::Report { text, .. } | ToolOutcome::Failed(text) => return Err(text),
+      ToolOutcome::Unknown(text) => return Err(format!("outcome unknown, do not retry: {text}")),
+      ToolOutcome::Cancelled => return Err("cancelled".into()),
+    }
   };
   slot.aliases.shorten_value(&mut value);
   Ok(value)

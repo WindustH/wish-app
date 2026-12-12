@@ -40,7 +40,7 @@ pub fn agent_instructions(switches: ToolSwitches) -> String {
     );
   }
   if switches.enabled(crate::capability::Capability::Script) {
-    text.push_str("\n\n# Script environment\nShell is OFF. Use script, not system commands. fs.mounts() reports your grants. Use wish.commands(), wish.help(name) and await wish.call(name,args) for commands. /workspace is session-private. Use $WISH_WORKSPACE for workspace Markdown links. Do not treat a host working directory as a filesystem grant.");
+    text.push_str("\n\n# Script environment\nShell is OFF. Use script, not system commands. fs.mounts() reports your grants. Use wish.commands(), wish.help(name) and await wish.call(name,args) for commands. If enabled, mcp lists, describes and calls configured MCP tools; skill lists, finds and reads skills. /workspace is session-private. Use $WISH_WORKSPACE for workspace Markdown links. Do not treat a host working directory as a filesystem grant.");
   }
   if switches.blob && !switches.shell {
     text.push_str("\n\n# File references\nUse [label]($WISH_WORKSPACE/file), [label](wish://blob/$WISH_SESSION_ID_0/$WISH_BLOB_ID_0) or [label]($WISH_BLOB_ROOT/$WISH_BLOB_ID_0). Optional location: #line=42, #page=3 or #time=12.5. Blob operations are limited to list, show and mention by ID.");
@@ -265,7 +265,15 @@ pub fn delivery_notice(previous: ToolSwitches, next: ToolSwitches) -> String {
     ));
   }
   if previous.script_permissions != next.script_permissions && !next.shell {
-    changes.push("Script permissions changed; check fs.mounts()".into());
+    changes.push("Script permissions changed; check fs.mounts() and wish.commands()".into());
+    for (name, old, new) in [
+      ("mcp", previous.script_permissions.mcp, next.script_permissions.mcp),
+      ("skill", previous.script_permissions.skills, next.script_permissions.skills),
+    ] {
+      if old != new {
+        changes.push(format!("{name} in script: {}", if new { "enabled" } else { "disabled" }));
+      }
+    }
   }
   for (name, was, enabled) in [
     ("shell", previous.shell, next.shell),

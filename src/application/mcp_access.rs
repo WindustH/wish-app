@@ -1,9 +1,5 @@
-//! MCP access: the bridge a session's shell reaches its servers through, and the settings page's
-//! view of them.
-//!
-//! A session's MCP switch is enforced here and nowhere else; the token the bridge answers is
-//! checked in `bridge`.
-use super::bridge_access as bridge;
+//! Session MCP commands and the operator's settings view.
+use super::bridge_access::CommandSource;
 use crate::application::error::ApplicationError;
 use crate::application::{app::App, mcp::Caller, provider::Providers};
 use serde::Deserialize;
@@ -17,16 +13,19 @@ struct AdmittedCaller {
   providers: Providers,
   _admission: tokio::sync::OwnedRwLockReadGuard<()>,
 }
-async fn authenticate_bridge_caller(
+async fn admit(
   app: &Arc<App>,
-  id: &str,
-  token: Option<&str>,
+  source: CommandSource<'_>,
 ) -> Result<AdmittedCaller, ApplicationError> {
   app.lifecycle.require_open()?;
-  let slot = bridge::authenticate_session(app, id, token).await?;
+  let slot = source.resolve(app).await?;
   // Said to the model through the command's output, so it knows why and who can change it.
   let descriptor = slot.get_descriptor();
-  if !descriptor.tools.mcp {
+  let enabled = match source {
+    CommandSource::Shell { .. } => descriptor.tools.mcp,
+    CommandSource::Script(_) => descriptor.tools.script_permissions.mcp,
+  };
+  if !enabled {
     return Err(ApplicationError::conflict(
       "MCP is disabled for this session. The user can enable it in the session's settings.",
     ));
@@ -40,31 +39,29 @@ async fn authenticate_bridge_caller(
 
 #[derive(Deserialize)]
 pub struct ServersQuery {
-  server: Option<String>,
+  pub(crate) server: Option<String>,
 }
-pub async fn servers(
+pub(crate) async fn servers(
   app: Arc<App>,
-  id: String,
+  source: CommandSource<'_>,
   query: ServersQuery,
-  token: Option<&str>,
 ) -> Result<Value, ApplicationError> {
-  let admitted = authenticate_bridge_caller(&app, &id, token).await?;
+  let admitted = admit(&app, source).await?;
   let list = app.mcp.list(&admitted.caller, &admitted.providers, query.server.as_deref());
   Ok(json!(app.lifecycle.until_shutdown(list).await??))
 }
 
 #[derive(Deserialize)]
 pub struct ToolQuery {
-  server: String,
-  name: String,
+  pub(crate) server: String,
+  pub(crate) name: String,
 }
-pub async fn tool(
+pub(crate) async fn tool(
   app: Arc<App>,
-  id: String,
+  source: CommandSource<'_>,
   query: ToolQuery,
-  token: Option<&str>,
 ) -> Result<Value, ApplicationError> {
-  let admitted = authenticate_bridge_caller(&app, &id, token).await?;
+  let admitted = admit(&app, source).await?;
   let tool =
     app.mcp.describe_tool(&query.server, &query.name, &admitted.caller, &admitted.providers);
   Ok(app.lifecycle.until_shutdown(tool).await??)
@@ -81,13 +78,12 @@ pub struct CallInput {
 /// Body: `{"server", "tool", "arguments"}`. Returns the tool's result, with binary content saved as
 /// files. The call stops when the request does: a command interrupted in the shell drops it, and the
 /// server is told.
-pub async fn call(
+pub(crate) async fn call(
   app: Arc<App>,
-  id: String,
-  token: Option<&str>,
+  source: CommandSource<'_>,
   input: CallInput,
 ) -> Result<Value, ApplicationError> {
-  let admitted = authenticate_bridge_caller(&app, &id, token).await?;
+  let admitted = admit(&app, source).await?;
   let call = app.mcp.call(
     &input.server,
     &input.tool,
@@ -96,15 +92,19 @@ pub async fn call(
     &admitted.providers,
   );
   let mut result = app.lifecycle.until_shutdown(call).await??;
-  let directory =
-    std::path::absolute(app.data_dir.mcp_files(&id)).map_err(ApplicationError::internal)?;
+  let directory = std::path::absolute(app.data_dir.mcp_files(&admitted.caller.session))
+    .map_err(ApplicationError::internal)?;
+  let script = matches!(source, CommandSource::Script(_));
   super::error::blocking(move || {
     let _admitted = admitted;
-    crate::storage::mcp_files::store_binary_content(&mut result, &directory).map_err(|error| {
-      ApplicationError::unknown(format!(
-        "MCP call completed but its binary result could not be saved: {error}"
-      ))
-    })?;
+    let visible = if script { std::path::Path::new("/shell/mcp") } else { &directory };
+    crate::storage::mcp_files::store_binary_content(&mut result, &directory, visible).map_err(
+      |error| {
+        ApplicationError::unknown(format!(
+          "MCP call completed but its binary result could not be saved: {error}"
+        ))
+      },
+    )?;
     Ok(result)
   })
   .await
