@@ -338,44 +338,42 @@ fn run_query(
 ) -> Result<Value, String> {
   let limit = args.limit.unwrap_or(20);
   let filter = args.filter.unwrap_or_else(default_user_filter);
-  let (end_now, compactions_now) = reader.history_summary().map_err(|e| e.to_string())?;
-
+  // Resolve anchors, rows and compaction markers against the same append-only prefix.
+  let (mut end, mut compactions) = reader.history_summary().map_err(|e| e.to_string())?;
   let (page_order, start_after, anchor_label, anchor_seq) = if let Some(cursor) = &args.cursor {
+    if cursor.end_sequence > end {
+      return Err("cursor end exceeds history length".into());
+    }
+    end = cursor.end_sequence;
+    compactions.retain(|&seq| seq < end);
     let order = args.order.unwrap_or(cursor.order);
     (order, None, None, None)
   } else {
-    let (anchor, direction) = match args.anchor {
-      Some(HistoryAnchor::Start) => (HistoryAnchor::Start, args.direction.unwrap_or(Direction::After)),
-      Some(HistoryAnchor::Latest) => {
-        (HistoryAnchor::Latest, args.direction.unwrap_or(Direction::Before))
-      }
-      Some(HistoryAnchor::Compaction) => {
-        (HistoryAnchor::Compaction, args.direction.unwrap_or(Direction::Before))
-      }
-      None => match args.order {
-        Some(HistoryOrder::OldestFirst) => (HistoryAnchor::Start, Direction::After),
-        Some(HistoryOrder::NewestFirst) => (HistoryAnchor::Latest, Direction::Before),
-        None if !cross_session && !compactions_now.is_empty() => {
-          (HistoryAnchor::Compaction, args.direction.unwrap_or(Direction::Before))
-        }
-        None => (HistoryAnchor::Latest, args.direction.unwrap_or(Direction::Before)),
-      },
-    };
+    let anchor = args.anchor.unwrap_or(match args.order {
+      Some(HistoryOrder::OldestFirst) => HistoryAnchor::Start,
+      Some(HistoryOrder::NewestFirst) => HistoryAnchor::Latest,
+      None if !cross_session && !compactions.is_empty() => HistoryAnchor::Compaction,
+      None => HistoryAnchor::Latest,
+    });
+    let direction = args.direction.unwrap_or(match anchor {
+      HistoryAnchor::Start => Direction::After,
+      HistoryAnchor::Latest | HistoryAnchor::Compaction => Direction::Before,
+    });
     let (order, start_after, seq) = match (anchor, direction) {
       (HistoryAnchor::Start, Direction::After) => (HistoryOrder::OldestFirst, None, Some(0)),
       (HistoryAnchor::Start, Direction::Before) => {
         return Err("direction \"before\" cannot be used with anchor \"start\"".into());
       }
-      (HistoryAnchor::Latest, Direction::Before) => (HistoryOrder::NewestFirst, None, Some(end_now)),
+      (HistoryAnchor::Latest, Direction::Before) => (HistoryOrder::NewestFirst, None, Some(end)),
       (HistoryAnchor::Latest, Direction::After) => {
         return Err("direction \"after\" cannot be used with anchor \"latest\"".into());
       }
       (HistoryAnchor::Compaction, Direction::Before) => {
-        let seq = resolve_compaction(&compactions_now, args.compaction)?;
+        let seq = resolve_compaction(&compactions, args.compaction)?;
         (HistoryOrder::NewestFirst, Some(seq), Some(seq))
       }
       (HistoryAnchor::Compaction, Direction::After) => {
-        let seq = resolve_compaction(&compactions_now, args.compaction)?;
+        let seq = resolve_compaction(&compactions, args.compaction)?;
         (HistoryOrder::OldestFirst, seq.checked_sub(1), Some(seq))
       }
     };
@@ -391,10 +389,11 @@ fn run_query(
     .query_history_compact(
       filter,
       HistoryPageRequest { limit, order: page_order, cursor: args.cursor },
+      end,
       start_after,
     )
     .map_err(|e| e.to_string())?;
-  let compaction_seq = page.compactions.last().copied();
+  let compaction_seq = compactions.last().copied();
   let items: Vec<Value> = page
     .items
     .into_iter()
@@ -405,8 +404,8 @@ fn run_query(
     "anchor": anchor_label,
     "anchor_seq": anchor_seq,
     "compaction_seq": compaction_seq,
-    "compactions": page.compactions,
-    "end_seq": page.end_sequence,
+    "compactions": compactions,
+    "end_seq": end,
     "columns": ["seq", "gen", "at", "type", "preview"],
     "items": items,
     "next": page.next,

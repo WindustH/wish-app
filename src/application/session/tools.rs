@@ -455,10 +455,13 @@ impl SessionTools {
           Ok(request) => request,
           Err(error) => return ToolOutcome::Failed(error.to_string()),
         };
+        let list = matches!(request, crate::application::task_access::TaskRequest::List { .. });
         match control
           .run_until_cancelled(Box::pin(crate::application::task_access::execute(&app, slot, request, false)))
           .await
         {
+          // Lists are already model-facing tables, not process reports.
+          Some(Ok(output)) if list => ToolOutcome::Success(output),
           Some(Ok(output)) => ToolOutcome::Report {
             text: crate::tool::task_output::render(&output, false),
             output,

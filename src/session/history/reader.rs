@@ -23,8 +23,6 @@ pub struct CompactHistoryRow {
 pub struct CompactHistoryPage {
   pub items: Vec<CompactHistoryRow>,
   pub next: Option<HistoryCursor>,
-  pub end_sequence: u64,
-  pub compactions: Vec<u64>,
 }
 
 impl SessionReader {
@@ -142,12 +140,14 @@ impl SessionReader {
     })
   }
   /// Compact indexed query with short single-line previews, without polluting the storage cache.
+  /// `end` is the exclusive upper bound captured when resolving the anchor or cursor.
   /// When `page.cursor` is `None`, `start_after` optionally sets the initial sequence boundary
   /// (strictly `< start_after` for `NewestFirst`, strictly `> start_after` for `OldestFirst`).
   pub fn query_history_compact(
     &self,
     filter: HistoryFilter,
     page: HistoryPageRequest,
+    end: u64,
     start_after: Option<u64>,
   ) -> Result<CompactHistoryPage, SessionError> {
     validate_limit(page.limit)?;
@@ -157,11 +157,6 @@ impl SessionReader {
     }
     let reader = self.clone();
     self.storage.transaction(move |tx| {
-      let end = match &page.cursor {
-        Some(cursor) => cursor.end_sequence,
-        None => tx.list_len::<HistoryRecord>(&reader.history)?,
-      };
-      let compactions = tx.event_sequences(&reader.history, "ContextCompacted")?;
       let after = page.cursor.map(|cursor| cursor.after_sequence).or(start_after);
       let hits = tx.query_history_index(
         &reader.history,
@@ -202,7 +197,7 @@ impl SessionReader {
       } else {
         None
       };
-      Ok(CompactHistoryPage { items, next, end_sequence: end, compactions })
+      Ok(CompactHistoryPage { items, next })
     })
   }
   pub fn read_history_item(
