@@ -27,7 +27,9 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// How long a read page answers without asking the service again.
-const FRESH_FOR: Duration = Duration::from_secs(5 * 60);
+const FRESH_FOR: Duration = Duration::from_secs(30 * 60);
+/// Reopening a picker during an upstream outage should not repeat the failed refresh.
+const RETRY_AFTER: Duration = Duration::from_secs(60);
 
 /// Everything of a catalog call that its answer depends on.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -55,6 +57,7 @@ impl Key {
 struct Entry {
   page: ModelListPage,
   fetched_at: Instant,
+  retry_at: Option<Instant>,
 }
 
 /// The catalog pages one provider has read, with one fetch in flight at a time.
@@ -77,11 +80,11 @@ impl ModelCatalogCache {
     query: &ModelListQuery,
   ) -> Result<ModelListPage, crate::protocol::error::Error> {
     let key = Key::of(query);
-    if let Some(page) = self.fresh(&key, Instant::now()) {
+    if let Some(page) = self.cached(&key, Instant::now()) {
       return Ok(page);
     }
     let _one_fetch_at_a_time = self.fetching.lock().await;
-    if let Some(page) = self.fresh(&key, Instant::now()) {
+    if let Some(page) = self.cached(&key, Instant::now()) {
       return Ok(page);
     }
     match client.fetch_model_list(query).await {
@@ -94,35 +97,37 @@ impl ModelCatalogCache {
         {
           pages.remove(&oldest);
         }
-        pages.insert(key, Entry { page: page.clone(), fetched_at: Instant::now() });
+        pages.insert(key, Entry { page: page.clone(), fetched_at: Instant::now(), retry_at: None });
         Ok(page)
       }
-      Err(error) => match self.stale(&key) {
-        Some(page) => Ok(page),
-        None => Err(error),
-      },
+      Err(error) => {
+        let mut pages = self.pages.lock().unwrap();
+        let Some(entry) = pages.get_mut(&key) else { return Err(error) };
+        entry.retry_at = Some(Instant::now() + RETRY_AFTER);
+        Ok(entry.stale())
+      }
     }
   }
 
-  /// The page under a key, while it is still fresh to read at `now`.
-  fn fresh(&self, key: &Key, now: Instant) -> Option<ModelListPage> {
+  /// Do not advance the original fetch time when backing off after a failed refresh.
+  fn cached(&self, key: &Key, now: Instant) -> Option<ModelListPage> {
     let pages = self.pages.lock().unwrap();
     match pages.get(key) {
       Some(entry) if is_fresh(entry.fetched_at, now) => Some(entry.page.clone()),
+      Some(entry) if entry.retry_at.is_some_and(|retry| now < retry) => Some(entry.stale()),
       _ => None,
     }
   }
+}
 
-  /// The page under a key whatever its age, with a warning naming how old it is.
-  fn stale(&self, key: &Key) -> Option<ModelListPage> {
-    let pages = self.pages.lock().unwrap();
-    let entry = pages.get(key)?;
-    let mut page = entry.page.clone();
+impl Entry {
+  fn stale(&self) -> ModelListPage {
+    let mut page = self.page.clone();
     page.warnings.push(format!(
       "served from cache after an upstream error (page read {} seconds ago)",
-      entry.fetched_at.elapsed().as_secs()
+      self.fetched_at.elapsed().as_secs()
     ));
-    Some(page)
+    page
   }
 }
 
