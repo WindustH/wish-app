@@ -32,6 +32,10 @@ impl DataDir {
   pub fn blobs(&self, session: &str) -> PathBuf {
     self.blob_root().join(session)
   }
+  /// Shared plain-text notes, independent of session lifetimes.
+  pub fn memory(&self) -> PathBuf {
+    self.0.join("memory")
+  }
   pub fn workspace_root(&self) -> PathBuf {
     self.0.join("workspaces")
   }

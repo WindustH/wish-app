@@ -439,7 +439,7 @@ impl Shortener {
   }
   fn text(&self, text: &str) -> String {
     let mut text = text.to_owned();
-    for name in ["WISH_BLOB_ROOT", "WISH_TMPDIR", "WISH_WORKSPACE"] {
+    for name in ["WISH_BLOB_ROOT", "WISH_TMPDIR", "WISH_WORKSPACE", "WISH_MEMORY"] {
       if let Some(value) = self.env.get(name) {
         text = replace_path(&text, value, &format!("${name}"));
       }

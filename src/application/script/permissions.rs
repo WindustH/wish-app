@@ -84,7 +84,7 @@ impl Permissions {
         || !tokio::fs::metadata(path).await.is_ok_and(|v| v.is_dir())
       {
         return Err(Error::invalid(format!(
-          "script directory must be an existing non-symlink directory outside Wish data, configuration and system paths: {}",
+          "script directory must be an existing non-symlink directory outside Wish data (except its memory directory), configuration and system paths: {}",
           path.display()
         )));
       }
@@ -98,7 +98,9 @@ pub(super) fn reserved(
   config: &std::path::Path,
 ) -> bool {
   use std::path::Path;
-  [data, config, Path::new("/proc"), Path::new("/sys"), Path::new("/dev")]
-    .iter()
-    .any(|v| path.starts_with(v) || v.starts_with(path))
+  // Only the shared notes root itself may be explicitly granted inside Wish data.
+  ((path.starts_with(data) || data.starts_with(path)) && path != data.join("memory"))
+    || [config, Path::new("/proc"), Path::new("/sys"), Path::new("/dev")]
+      .iter()
+      .any(|v| path.starts_with(v) || v.starts_with(path))
 }

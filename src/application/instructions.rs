@@ -148,7 +148,7 @@ pub fn environment_instruction(
   workspace: Option<&std::path::Path>,
 ) -> String {
   if !enabled && super::script::AVAILABLE {
-    return "# Execution environment\nShell is off. Script paths are virtual. Use fs.mounts(); relative paths resolve inside /workspace, not the host working directory. Attachments accept $WISH_BLOB_ROOT/$WISH_BLOB_ID_0 etc. Use $WISH_WORKSPACE/file for workspace file links.".into();
+    return "# Execution environment\nShell is off. Script paths are virtual. Use fs.mounts(); $WISH_MEMORY holds shared text notes across sessions only if granted. Relative paths resolve inside /workspace, not the host working directory. Attachments accept $WISH_BLOB_ROOT/$WISH_BLOB_ID_0 etc. Use $WISH_WORKSPACE/file for workspace file links.".into();
   }
   let kind = shell.program.file_name().unwrap_or_default().to_string_lossy();
   let mut text = format!(
@@ -172,6 +172,7 @@ pub fn environment_instruction(
   if temp_dir.is_some() {
     text.push_str("\nSession temporary directory: $WISH_TMPDIR. Use \"$WISH_TMPDIR/file\" for scratch files. Its path is fixed for this session; temporary contents may be removed by the operating system.");
   }
+  text.push_str("\n$WISH_MEMORY is a persistent directory for plain-text notes shared across sessions. Use as needed; do not store secrets.");
   text.push_str("\nSession-local environment aliases: $WISH_SESSION_ID_0 is this session; $WISH_SESSION_ID_1, ... identify other sessions. $WISH_BLOB_ROOT is this session's blob directory; $WISH_BLOB_ID_0, ... identify files. Number suffixes use uppercase base 36: 0-9, A-Z, 10, 11, ... . Names are stable and never reused. Prefer aliases over raw IDs. Tools accept $NAME or ${NAME} literally; each new shell command receives their current values. Aliases assigned during an already-running command are available to the next command. For Markdown use [file](wish://blob/$WISH_SESSION_ID_0/$WISH_BLOB_ID_0) or [file]($WISH_BLOB_ROOT/$WISH_BLOB_ID_0); #line=N, #page=N and #time=SECONDS work on paths. Linked files keep their original local path for shell access.");
 
   text

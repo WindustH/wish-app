@@ -256,6 +256,8 @@ Switching a session to another path does not move or remove its workspace. Selec
 
 Wish recreates a missing automatic workspace at the same path. If a manually chosen working directory disappears, Wish checks it when reopening the session, before model turns, and before starting shell commands. It switches the session to the current `defaults.cwd`, saves that change, and tells the model which directory disappeared and where subsequent commands will run. It does not recreate the missing directory. If the default is also unavailable, execution reports an error; history remains accessible and you can choose an existing directory in session settings.
 
+`$WISH_MEMORY` points to `data_dir/memory/`, a plain directory for text notes shared across sessions. Wish creates the directory if missing, but does not seed files, index notes, or inject them into prompts. The directory is independent of session archives and deletion. Shell can use it directly. Script needs an explicit directory grant for its absolute path; once granted, use e.g. `fs.read('$WISH_MEMORY/notes.md')`.
+
 ### Tools and delivery modes (`defaults.tools`)
 
 Each capability has an enable toggle and, for CLI-capable tools, a delivery mode (`"command"` for `wish <subcommand>` inside the shell, or `"tool"` for a direct model function tool). With `shell` off on Linux x86-64 or arm64, Wish advertises `script` instead of `shell`. Commands are available through `wish.call` in JavaScript; direct tools stay direct. Task, MCP and skills require Shell. Other platforms retain the direct-tool fallback.
@@ -280,7 +282,7 @@ Edit **Script permissions** in the global tool settings, new-session settings, o
 {"blobs":7,"shell":7,"workspace":63,"directories":[]}
 ```
 
-Sum the permitted bits: list/stat **1**, search **2**, read **4**, create **8**, modify **16**, delete **32**. Content search also requires read, and directory traversal requires list. `/blobs` and `/shell` are read-only at most. `/workspace` is session-private, even with a custom shell working directory. To grant a separate host directory, add e.g. `{"path":"/srv/project","permissions":7}` to `directories`. The first entry maps to `/allowed/1`. Up to 32 existing non-overlapping absolute directories are supported. Wish data, configuration, system pseudo-filesystems, symlinks, multiply linked files and nested mounts are excluded. Grant only trusted directories. Script permissions do **not** sandbox Shell, an operator terminal, or independently authorized services like Browser.
+Sum the permitted bits: list/stat **1**, search **2**, read **4**, create **8**, modify **16**, delete **32**. Content search also requires read, and directory traversal requires list. `/blobs` and `/shell` are read-only at most. `/workspace` is session-private, even with a custom shell working directory. To grant a separate host directory, add e.g. `{"path":"/srv/project","permissions":7}` to `directories`. The first entry maps to `/allowed/1`. Up to 32 existing non-overlapping absolute directories are supported. Wish data (except the exact `memory` directory above), configuration, system pseudo-filesystems, symlinks, multiply linked files and nested mounts are excluded. Grant only trusted directories. Script permissions do **not** sandbox Shell, an operator terminal, or independently authorized services like Browser.
 
 Use `fs.mounts()` and `wish.commands()` to discover access. Example `script` body:
 

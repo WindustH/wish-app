@@ -144,8 +144,10 @@ impl App {
     let data_dir = DataDir::new(config.data_dir.clone()).map_err(ApplicationError::internal)?;
     tokio::fs::create_dir_all(data_dir.root()).await.map_err(ApplicationError::internal)?;
     let (database, management_database) = (data_dir.database(), data_dir.management_database());
+    let memory = data_dir.memory();
     let sample_limit = config.usage.stream_sample_limit;
     let (storage, management) = blocking(move || {
+      super::workspace::directory(&memory, true)?;
       let management = ManagementStore::open(&management_database)?;
       management.set_stream_sample_limit(sample_limit);
       // A limit lowered while the server was stopped applies now.

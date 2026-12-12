@@ -260,11 +260,10 @@ impl SessionSlot {
       .map_err(ApplicationError::internal)?;
     let alias_directory = blob_dir.clone();
     let aliases = blocking(move || super::env_aliases::Aliases::open(&alias_directory)).await?;
-    aliases
-      .environment
-      .write()
-      .unwrap()
-      .insert("WISH_TMPDIR".into(), temp_dir.to_string_lossy().into_owned());
+    aliases.environment.write().unwrap().extend([
+      ("WISH_TMPDIR".into(), temp_dir.to_string_lossy().into_owned()),
+      ("WISH_MEMORY".into(), app.data_dir.memory().to_string_lossy().into_owned()),
+    ]);
     if descriptor.has_workspace {
       aliases.set_workspace(&app.data_dir.workspace(&descriptor.id));
     }

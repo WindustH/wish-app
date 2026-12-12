@@ -11,12 +11,12 @@ pub fn auto(path: &Path) -> bool {
   path.as_os_str() == "auto"
 }
 
-fn directory(path: &Path, reuse: bool) -> Result<(), Error> {
+pub(super) fn directory(path: &Path, reuse: bool) -> Result<(), Error> {
   if reuse {
     match fs::symlink_metadata(path) {
       Ok(meta) if meta.is_dir() => return Ok(()),
       Err(e) if e.kind() == ErrorKind::NotFound => {}
-      Ok(_) => return Err(Error::conflict("workspace path is not a directory")),
+      Ok(_) => return Err(Error::conflict(format!("{} is not a directory", path.display()))),
       Err(e) => return Err(Error::internal(e)),
     }
   }
@@ -32,7 +32,7 @@ fn directory(path: &Path, reuse: bool) -> Result<(), Error> {
       if reuse && fs::symlink_metadata(path).map_err(Error::internal)?.is_dir() {
         Ok(())
       } else {
-        Err(Error::conflict("workspace path occupied or not a private directory"))
+        Err(Error::conflict(format!("{} occupied or not a private directory", path.display())))
       }
     }
     Err(e) => Err(Error::internal(e)),
