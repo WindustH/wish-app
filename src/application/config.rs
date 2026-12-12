@@ -487,7 +487,7 @@ impl Default for Defaults {
       model: String::new(),
       cwd: PathBuf::from("auto"),
       tools: ToolSwitches {
-        script_permissions: Default::default(),
+        script_permissions: super::script::permissions::Permissions::global_defaults(),
         event: false,
         event_delivery: ToolDelivery::Command,
         blob: true,

@@ -40,7 +40,7 @@ pub fn agent_instructions(switches: ToolSwitches) -> String {
     );
   }
   if switches.enabled(crate::capability::Capability::Script) {
-    text.push_str("\n\n# Script environment\nShell is OFF. Use script, not system commands. fs.mounts() reports your grants. Use wish.commands(), wish.help(name) and await wish.call(name,args) for commands. If enabled, mcp lists, describes and calls configured MCP tools; skill lists, finds and reads skills. /workspace is session-private. Use $WISH_WORKSPACE for workspace Markdown links. Do not treat a host working directory as a filesystem grant.");
+    text.push_str("\n\n# Script environment\nShell is OFF. Use script, not system commands. fs.mounts() reports your grants. Use wish.commands(), wish.help(name) and await wish.call(name,args) for commands. If enabled, mcp lists, describes and calls configured MCP tools; skill lists, finds and reads skills. /workspace is session-private. /memory is shared across sessions when granted. Use $WISH_WORKSPACE for workspace Markdown links. Do not treat a host working directory as a filesystem grant.");
   }
   if switches.blob && !switches.shell {
     text.push_str("\n\n# File references\nUse [label]($WISH_WORKSPACE/file), [label](wish://blob/$WISH_SESSION_ID_0/$WISH_BLOB_ID_0) or [label]($WISH_BLOB_ROOT/$WISH_BLOB_ID_0). Optional location: #line=42, #page=3 or #time=12.5. Blob operations are limited to list, show and mention by ID.");
@@ -148,7 +148,7 @@ pub fn environment_instruction(
   workspace: Option<&std::path::Path>,
 ) -> String {
   if !enabled && super::script::AVAILABLE {
-    return "# Execution environment\nShell is off. Script paths are virtual. Use fs.mounts(); $WISH_MEMORY holds shared text notes across sessions only if granted. Relative paths resolve inside /workspace, not the host working directory. Attachments accept $WISH_BLOB_ROOT/$WISH_BLOB_ID_0 etc. Use $WISH_WORKSPACE/file for workspace file links.".into();
+    return "# Execution environment\nShell is off. Script paths are virtual. Use fs.mounts(); /memory ($WISH_MEMORY) holds persistent notes shared across sessions when granted. Do not store secrets. Relative paths resolve inside /workspace, not the host working directory. Attachments accept $WISH_BLOB_ROOT/$WISH_BLOB_ID_0 etc. Use $WISH_WORKSPACE/file for workspace file links.".into();
   }
   let kind = shell.program.file_name().unwrap_or_default().to_string_lossy();
   let mut text = format!(
