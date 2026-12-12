@@ -58,6 +58,7 @@ Here is a working starting point (`config.example.json` in the repo):
 | `web_dir` | `null` | Custom static web directory (defaults to `web/` beside `wish`) | Restart |
 | `allowed_hosts` | `[]` | Extra `host[:port]` names allowed when no Bearer token is set | Restart |
 | `accounts` | `{}` | Shared credentials and subscription logins | Immediate |
+| `account_order` | `[]` | Account IDs in display order; omitted accounts follow by ID | Immediate |
 | `providers` | `{}` | Model providers | Immediate |
 | `defaults` | See below | Model, cwd, instructions, compaction, and tool defaults for new sessions | New sessions |
 | `proxy` | `{"mode": "environment"}` | Outbound proxy mode and credentials | Immediate |
@@ -69,6 +70,8 @@ Here is a working starting point (`config.example.json` in the repo):
 | `usage` | `{"stream_sample_limit": 20000}` | Max 1s stream speed samples kept (`null` for unlimited) | Immediate |
 
 ## Accounts
+
+Drag accounts in Settings to order the account status view and the sidebar quota display across clients. `account_order` only affects display. It never changes `credential_ids`, provider routing or failover. Unknown IDs and duplicates are ignored.
 
 Store credentials once under `accounts.<id>` so model providers, search, fetch, and media tools can share them via `credential_id`.
 

@@ -126,6 +126,14 @@ impl AccountConfig {
   }
 }
 impl Config {
+  pub(super) fn display_accounts(&self) -> impl Iterator<Item = &String> {
+    let mut seen = std::collections::BTreeSet::new();
+    self
+      .account_order
+      .iter()
+      .chain(self.accounts.keys())
+      .filter(move |id| self.accounts.contains_key(*id) && seen.insert(id.as_str()))
+  }
   /// Canonicalize legacy inline secrets without changing service IDs. Explicit shared references
   /// always win; old clients may update their account through the legacy service secret fields.
   pub fn migrate_accounts(&mut self) -> Result<(), ApplicationError> {
@@ -277,6 +285,10 @@ impl Config {
           account.api_key_env = service.api_key_env.take();
         }
       }
+    }
+    // Keep an implicit order implicit: opening an older file must not cause a write.
+    if !self.account_order.is_empty() {
+      self.account_order = self.display_accounts().cloned().collect();
     }
     Ok(())
   }

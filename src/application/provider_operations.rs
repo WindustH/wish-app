@@ -20,7 +20,21 @@ fn slot(provider: &Provider, index: usize, alternate: bool) -> super::provider::
     .with_alternate(alternate)
 }
 pub async fn list(app: Arc<App>) -> Value {
-  json!({"items":app.get_providers().values().map(|p|p.describe()).collect::<Vec<_>>()})
+  let (providers, accounts) = {
+    let file = app.config_file.lock().await;
+    let providers = app.get_providers();
+    let bound: std::collections::BTreeSet<_> =
+      providers.values().flat_map(|p| p.accounts.iter().map(|a| &a.account_id)).collect();
+    // Only public labels for accounts already referenced by these model services.
+    let accounts = file
+      .config
+      .display_accounts()
+      .filter(|id| bound.contains(id))
+      .map(|id| json!({"id":id,"name":file.config.accounts[id].name}))
+      .collect::<Vec<_>>();
+    (providers, accounts)
+  };
+  json!({"items":providers.values().map(|p|p.describe()).collect::<Vec<_>>(), "accounts":accounts})
 }
 pub async fn get(app: Arc<App>, id: String) -> Result<Value, ApplicationError> {
   Ok(app.get_provider(&id)?.describe())

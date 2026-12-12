@@ -29,6 +29,8 @@ pub struct Config {
   pub allowed_hosts: Vec<String>,
   pub providers: BTreeMap<String, ProviderConfig>,
   pub accounts: BTreeMap<String, super::accounts::AccountConfig>,
+  /// Presentation only. Service bindings retain their independent failover order.
+  pub account_order: Vec<String>,
   pub proxy: ProxyConfig,
   pub browser_executable: String,
   pub shell: ShellSettings,
@@ -540,6 +542,7 @@ impl Default for Config {
       ssh: None,
       providers: BTreeMap::new(),
       accounts: BTreeMap::new(),
+      account_order: Vec::new(),
       proxy: ProxyConfig::default(),
       browser_executable: String::new(),
       shell: ShellSettings::default(),
