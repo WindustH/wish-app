@@ -463,11 +463,16 @@ pub async fn submit_input(
   if mode.is_steer() {
     slot.execution_provider(&app)?;
   }
-  let policy = if input.attachments.iter().any(|a| a.perceive) {
+  let policy = if input.attachments.iter().any(|a| a.perceive || a.auto_perceive) {
     let desc = slot.get_descriptor();
     let id = desc.pending_selection.as_ref().map(|p| &p.provider).unwrap_or(&desc.provider);
-    let provider = app.get_provider(id)?;
-    Some(super::model_media::Policy::new(&provider, &slot.get_status().status.config.model))
+    match app.get_provider(id) {
+      Ok(provider) => {
+        Some(super::model_media::Policy::new(&provider, &slot.get_status().status.config.model))
+      }
+      Err(error) if input.attachments.iter().any(|a| a.perceive) => return Err(error),
+      Err(_) => None,
+    }
   } else {
     None
   };

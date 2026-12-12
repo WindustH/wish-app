@@ -268,6 +268,7 @@ async fn version() -> impl IntoResponse {
       "name": "wish",
       "version": env!("CARGO_PKG_VERSION"),
       "api_contract": api_contract::VERSION,
+      "auto_perceive": true,
     })),
   )
 }

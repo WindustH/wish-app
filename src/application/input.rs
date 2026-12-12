@@ -73,6 +73,9 @@ pub struct Attachment {
   pub kind: String,
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   pub perceive: bool,
+  /// Best effort only. Existing explicit perception stays strict; omission stays reference-only.
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub auto_perceive: bool,
   pub name: Option<String>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   byte_count: Option<usize>,
@@ -356,6 +359,7 @@ pub(super) async fn message(
   let mut expanded_bytes = 0usize;
   let mut attachments = Vec::new();
   let mut native = std::collections::HashMap::new();
+  let mut automatic = std::collections::HashMap::new();
   for attachment in &mut input.attachments {
     if !is_blob_id(&attachment.id) {
       return Err(ApplicationError::invalid("invalid attachment id"));
@@ -390,6 +394,19 @@ pub(super) async fn message(
         .await
         .map_err(ApplicationError::invalid)?;
       native.insert(attachments.len(), block);
+    } else if attachment.auto_perceive
+      && attachment.kind == "file"
+      && uses > 0
+      && !blob.path.is_empty()
+      && automatic.len() < 8
+      && let Some(policy) = policy
+      && policy.may_prepare(&blob.mime_type)
+    {
+      // Defer expensive preparation until required media have claimed their budget.
+      automatic.insert(
+        attachments.len(),
+        crate::tool::perceive::Selection::whole(blob.path.clone().into()),
+      );
     }
     attachment.byte_count = Some(blob.byte_count);
     let block = match attachment.kind.as_str() {
@@ -461,6 +478,35 @@ pub(super) async fn message(
       render_reference(management, owner, blob_dir, reference, uses, &mut expanded_bytes).await?,
     );
   }
+  // Preserve image and explicit native input semantics. Optional media are
+  // admitted in message order, never by retrying or re-enqueuing a user input.
+  let mut budget = super::model_media::Budget::default();
+  let mut remaining = super::model_media::Budget::bytes();
+  if let Some(policy) = policy
+    && (!native.is_empty() || !automatic.is_empty())
+  {
+    for part in &parts {
+      let blocks = match part {
+        Part::Text { .. } => continue,
+        Part::Reference { index } => rendered_references[*index].as_slice(),
+        Part::Attachment { index } => {
+          if let Some(block) = native.get(index) {
+            budget.reserve(policy, block, &mut remaining).map_err(ApplicationError::invalid)?;
+          }
+          std::slice::from_ref(&attachments[*index])
+        }
+      };
+      for block in blocks {
+        if let ContentBlock::ImageRef { byte_count, .. } = block {
+          let wire = byte_count.div_ceil(3) * 4;
+          if wire > remaining && !native.is_empty() {
+            return Err(ApplicationError::invalid("combined media limit exceeded"));
+          }
+          remaining = remaining.saturating_sub(wire);
+        }
+      }
+    }
+  }
   let mut content = Vec::new();
   for part in &parts {
     match part {
@@ -469,6 +515,14 @@ pub(super) async fn message(
         content.push(attachments[*index].clone());
         if let Some(block) = native.get(index) {
           content.push(block.clone());
+        } else if remaining > 0
+          && let Some(selection) = automatic.remove(index)
+          && let Some(policy) = policy
+          && let Ok(prepared) = super::model_media::prepare(&selection, policy).await
+          && let Ok((block, _)) = prepared.store(management, owner, blob_dir, policy).await
+          && budget.reserve(policy, &block, &mut remaining).is_ok()
+        {
+          content.push(block);
         }
       }
       Part::Reference { index } => content.extend(rendered_references[*index].iter().cloned()),
@@ -476,20 +530,6 @@ pub(super) async fn message(
   }
   if content.is_empty() {
     return Err(ApplicationError::invalid("message is empty"));
-  }
-  if let Some(policy) = policy
-    && !native.is_empty()
-  {
-    let mut budget = super::model_media::Budget::default();
-    let mut remaining = super::model_media::Budget::bytes();
-    for block in &content {
-      if let ContentBlock::ImageRef { byte_count, .. } = block {
-        remaining = remaining
-          .checked_sub(byte_count.div_ceil(3) * 4)
-          .ok_or_else(|| ApplicationError::invalid("combined media limit exceeded"))?;
-      }
-      budget.reserve(policy, block, &mut remaining).map_err(ApplicationError::invalid)?;
-    }
   }
   let mut metadata = json!({"custom":input.metadata,"attachments":input.attachments,"input_text":input.text,"input_parts":parts});
   if !input.references.is_empty() {
@@ -505,7 +545,11 @@ pub(super) async fn message(
   let owner_id = owner.to_owned();
   let library_metadata = metadata.clone();
   super::error::blocking(move || {
-    Ok(blobs::library::record_input(&db, &owner_id, super::library::attachments(&library_metadata))?)
+    Ok(blobs::library::record_input(
+      &db,
+      &owner_id,
+      super::library::attachments(&library_metadata),
+    )?)
   })
   .await?;
   let mut message = Message::User { content, metadata };
@@ -528,6 +572,9 @@ pub struct InitialAttachment {
   pub kind: String,
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   pub perceive: bool,
+  /// Best effort only. Existing explicit perception stays strict; omission stays reference-only.
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub auto_perceive: bool,
   pub name: Option<String>,
   pub placeholder: Option<String>,
   pub data_base64: Option<String>,
@@ -563,6 +610,7 @@ impl InitialInput {
         id: blob.id,
         kind: item.kind,
         perceive: item.perceive,
+        auto_perceive: item.auto_perceive,
         name: item.name,
         placeholder: item.placeholder,
         byte_count: Some(blob.byte_count),

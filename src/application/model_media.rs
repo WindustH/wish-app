@@ -99,6 +99,18 @@ impl Policy {
     };
     supported.then_some(()).ok_or("this deployment has no native input route for this format")
   }
+  // Containers such as MP4 and WebM can contain just audio. The bounded
+  // decoder checks the actual tracks and the exact route before admission.
+  pub(super) fn may_prepare(&self, mime: &str) -> bool {
+    if mime == "application/pdf" {
+      self.supports(Kind::Pdf).is_ok()
+    } else {
+      (mime.starts_with("audio/")
+        || mime.starts_with("video/")
+        || mime == "application/octet-stream")
+        && (self.supports(Kind::Audio).is_ok() || self.supports(Kind::Video).is_ok())
+    }
+  }
   fn max_bytes(&self) -> usize {
     if matches!(self.wire, Wire::BedrockConverse) { 4_500_000 } else { MAX_ITEM }
   }
