@@ -391,6 +391,7 @@ pub(crate) async fn execute(
     true,
     Some(name.into()),
     publication,
+    None,
   )
   .await?;
   let output = json!({"blob":blob.id,"name":name,"bytes":blob.byte_count,"path":blob.path});

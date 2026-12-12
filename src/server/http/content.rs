@@ -33,6 +33,7 @@ pub struct UploadQuery {
   #[serde(default)]
   temporary: bool,
   name: Option<String>,
+  previous_chat: Option<String>,
 }
 pub async fn list(
   State(app): State<Arc<App>>,
@@ -114,8 +115,16 @@ pub async fn upload(
   body: Body,
 ) -> Result<Json<Blob>, ApiError> {
   Ok(Json(
-    attachments::upload_stream(&app, &id, body.into_data_stream(), query.temporary, query.name)
-      .await?,
+    attachments::upload_published(
+      &app,
+      &id,
+      body.into_data_stream(),
+      query.temporary,
+      query.name,
+      None,
+      query.previous_chat,
+    )
+    .await?,
   ))
 }
 pub async fn download(

@@ -114,6 +114,9 @@ where
   Ok(Blob { id, mime_type, byte_count: count, path: canonical, linked: false, url: None })
 }
 
+pub(crate) const SIDE_CHAT_MIME: &str = "application/vnd.wish.side-chat+json";
+// Prefix is part of the JSON object, not a filename convention. The viewer validates all turns.
+pub(crate) const SIDE_CHAT_PREFIX: &[u8] = br#"{"format":"wish.side-chat/1","#;
 pub(crate) const WEBSITE_PREFIX: &str = "Wish-Website/1\n";
 pub(crate) const WEBSITE_MIME: &str = "application/vnd.wish.website";
 
@@ -140,6 +143,9 @@ pub(crate) fn save_website(
 
 /// Detect media and UTF-8 text consistently for uploads, catalogs and downloads.
 pub(crate) fn sniff_mime_type(bytes: &[u8]) -> &'static str {
+  if bytes.starts_with(SIDE_CHAT_PREFIX) {
+    return SIDE_CHAT_MIME;
+  }
   crate::utils::image_format::supported_mime(bytes)
     .or_else(|| crate::utils::media_format::mime(bytes))
     .unwrap_or_else(|| {

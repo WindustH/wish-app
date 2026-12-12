@@ -84,16 +84,17 @@ where
   B: AsRef<[u8]>,
   E: std::fmt::Display,
 {
-  upload_published(app, owner, stream, temporary, name, None).await
+  upload_published(app, owner, stream, temporary, name, None, None).await
 }
 
-pub(super) async fn upload_published<S, B, E>(
+pub(crate) async fn upload_published<S, B, E>(
   app: &Arc<App>,
   owner: &str,
   stream: S,
   temporary: bool,
   name: Option<String>,
   publication: Option<super::session::BlobPublication>,
+  previous_chat: Option<String>,
 ) -> Result<Blob, ApplicationError>
 where
   S: futures_util::Stream<Item = Result<B, E>>,
@@ -103,6 +104,11 @@ where
   app.lifecycle.require_open()?;
   if name.as_ref().is_some_and(|name| name.len() > 1024) {
     return Err(ApplicationError::invalid("file name exceeds 1024 bytes"));
+  }
+  if let Some(previous) = &previous_chat
+    && (temporary || !blobs::is_blob_id(previous))
+  {
+    return Err(ApplicationError::invalid("invalid previous side chat"));
   }
   let directory = app.data_dir.blobs(owner);
   let slot = app.get_session(owner).await?;
@@ -114,17 +120,53 @@ where
   let blob =
     blobs::save_upload_stream(&app.management, owner, &directory, stream, blobs::MAX_UPLOAD_BYTES)
       .await?;
+  if let Some(previous) = &previous_chat {
+    if blob.mime_type != blobs::SIDE_CHAT_MIME {
+      return Err(ApplicationError::invalid("expected side chat document"));
+    }
+    // Only an append to the same conversation may retire a visible library entry.
+    // A deleted parent is harmless: the next snapshot stands alone.
+    let parent = directory.join(previous);
+    if parent.try_exists().map_err(ApplicationError::internal)? {
+      let old = read_chat(&parent).await?;
+      let new = read_chat(&directory.join(&blob.id)).await?;
+      if old.id != new.id || !new.turns.starts_with(&old.turns) {
+        return Err(ApplicationError::invalid("side chat history mismatch"));
+      }
+    }
+  }
   let id = blob.id.clone();
   let owner_id = owner.to_owned();
   super::error::blocking(move || {
     let _publication = publication;
     slot.require_live()?;
     slot.aliases.blob(&id)?;
+    if let Some(previous) = previous_chat {
+      return Ok(slot.management.publish_side_chat(&owner_id, &id, &previous, name)?);
+    }
     Ok(blobs::library::record_upload(&slot.management, &owner_id, &id, name, temporary)?)
   })
   .await?;
   Ok(blob)
 }
+#[derive(serde::Deserialize)]
+struct ChatSnapshot {
+  id: uuid::Uuid,
+  turns: Vec<serde_json::Value>,
+}
+async fn read_chat(path: &Path) -> Result<ChatSnapshot, ApplicationError> {
+  let bytes = crate::utils::bounded_file::read(path, 8 * 1024 * 1024)
+    .await
+    .map_err(|_| ApplicationError::invalid("cannot read side chat"))?;
+  if !bytes.starts_with(blobs::SIDE_CHAT_PREFIX) {
+    return Err(ApplicationError::invalid("invalid side chat"));
+  }
+  crate::utils::blocking::cpu(move || serde_json::from_slice(&bytes))
+    .await
+    .map_err(ApplicationError::internal)?
+    .map_err(|_| ApplicationError::invalid("invalid side chat"))
+}
+
 pub async fn link(
   app: &Arc<App>,
   owner: &str,

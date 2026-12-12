@@ -560,6 +560,39 @@ impl ManagementStore {
     Ok(blobs)
   }
 
+  /// Publish the new immutable transcript and retire only the visible previous revision.
+  /// Keep historical file links valid and transfer folder, pin and custom title atomically.
+  pub fn publish_side_chat(
+    &self,
+    owner: &str,
+    id: &str,
+    previous: &str,
+    name: Option<String>,
+  ) -> Result<(), RepositoryError> {
+    use crate::storage::blobs::SIDE_CHAT_MIME;
+    let mut db = self.lock()?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let old = tx.query_row(
+      "SELECT blob_id,kind,mime_type,byte_count,source_path,url,visible,pinned,name,display_name,folder_id,modified_at,library_recorded
+       FROM blobs WHERE owner_id=?1 AND blob_id=?2 AND kind='file' AND mime_type=?3",
+      params![owner, previous, SIDE_CHAT_MIME], read_blob_row,
+    ).optional()?;
+    let (visible, pinned, title, display, folder) = old
+      .map(|old| (old.visible, old.pinned, old.name, old.display_name, old.folder_id))
+      .unwrap_or((true, false, None, None, None));
+    let changed = tx.execute(
+      "UPDATE blobs SET visible=?3,pinned=?4,name=?5,display_name=?6,folder_id=?7,library_recorded=1
+       WHERE owner_id=?1 AND blob_id=?2 AND kind='file' AND mime_type=?8 AND library_recorded=0",
+      params![owner,id,visible,pinned,title.or(name),display,folder,SIDE_CHAT_MIME],
+    )?;
+    // A retry after losing the response must not undo later changes to this item.
+    if changed == 1 && previous != id {
+      tx.execute("UPDATE blobs SET visible=0,pinned=0,folder_id=NULL WHERE owner_id=?1 AND blob_id=?2 AND kind='file' AND mime_type=?3",params![owner,previous,SIDE_CHAT_MIME])?;
+    }
+    tx.commit()?;
+    Ok(())
+  }
+
   pub fn record_blob_library(
     &self,
     owner: &str,
