@@ -45,7 +45,10 @@ fn open(root: &Root, rel: &Path, extra: O) -> io::Result<File> {
     sys::openat2(
       dir,
       rel,
-      O::RDONLY | O::CLOEXEC | O::NOFOLLOW | O::NONBLOCK | extra,
+      O::CLOEXEC
+        | O::NOFOLLOW
+        | extra
+        | if extra.contains(O::PATH) { O::empty() } else { O::RDONLY | O::NONBLOCK },
       Mode::empty(),
       R::BENEATH | R::NO_SYMLINKS | R::NO_MAGICLINKS | R::NO_XDEV,
     )?
@@ -202,7 +205,7 @@ impl Files {
     if self.reads.len() >= 10000 {
       return Err("too many files".into());
     }
-    self.reads.insert(path.into(), Sha256::digest(&bytes).into());
+    self.reads.entry(path.into()).or_insert_with(|| Sha256::digest(&bytes).into());
     Ok(bytes)
   }
   fn stat(&self, path: &Path) -> Result<Option<(bool, u64)>> {
@@ -451,14 +454,41 @@ impl Files {
   pub(super) fn request(&mut self, a: &Value) -> Result<Value> {
     let op = a[0].as_str().ok_or_else(invalid)?;
     match op {
- "mounts"=>return Ok(json!(self.roots.iter().map(|(name,r)| json!({"path":name,"permissions":([("list",LIST),("search",SEARCH),("read",READ),("create",CREATE),("modify",MODIFY),("delete",DELETE)].into_iter().filter_map(|(k,b)|(r.mask&b!=0).then_some(k)).collect::<Vec<_>>()),"host":name.starts_with("/allowed").then_some(&r.path),"available":r.dir.is_some()})).collect::<Vec<_>>())),
- "diff"=>return Ok(self.summary(true)),
- "rg"=>return self.search(Some(a[1].as_str().ok_or_else(invalid)?),&a[2]),"files"=>return self.search(None,&a[2]),_=>{}
- }
+      "mounts" => {
+        let actions = [
+          ("list", LIST),
+          ("search", SEARCH),
+          ("read", READ),
+          ("create", CREATE),
+          ("modify", MODIFY),
+          ("delete", DELETE),
+        ];
+        let mounts = self.roots.iter().map(|(name,r)|{
+          let permissions = actions.iter().filter_map(|(k,b)|(r.mask&b!=0).then_some(k)).collect::<Vec<_>>();
+          json!({"path":name,"permissions":permissions,"host":name.starts_with("/allowed").then_some(&r.path),"available":r.dir.is_some()})
+        }).collect();
+        return Ok(Value::Array(mounts));
+      }
+      "diff" => return Ok(self.summary(true)),
+      "rg" => return self.search(Some(a[1].as_str().ok_or_else(invalid)?), &a[2]),
+      "files" => return self.search(None, &a[2]),
+      _ => {}
+    }
     let p =
       self.path(a[1].as_str().or_else(|| (op == "list").then_some(".")).ok_or_else(invalid)?)?;
     match op {
-      "list" => return Ok(json!(self.list(&p)?)),
+      "list" => {
+        let mut entries = vec![];
+        for path in self.list(&p)? {
+          if let Some((dir, size)) = self.stat(&path)? {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            entries.push(
+              json!({"name":name,"path":path,"type":if dir{"directory"}else{"file"},"size":size}),
+            );
+          }
+        }
+        return Ok(Value::Array(entries));
+      }
       "stat" | "exists" => {
         self.root(&p, LIST)?;
         let info = self.stat(&p)?;
@@ -521,10 +551,10 @@ impl Files {
     let mut remaining = if diffs { 32768 } else { 0 };
     let mut edits = vec![];
     for (path, c) in &self.edits {
-      if c.before == c.after {
+      let readable = self.root(path, READ).is_ok();
+      if c.before == c.after && (readable || c.before.is_none()) {
         continue;
       }
-      let readable = self.root(path, READ).is_ok();
       let a = c.before.as_deref().unwrap_or_default();
       let b = c.after.as_deref().unwrap_or_default();
       let text = readable

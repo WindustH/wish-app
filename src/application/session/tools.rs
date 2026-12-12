@@ -118,7 +118,14 @@ impl SessionTools {
       let Some(slot) = self.slot.upgrade() else {
         return ToolOutcome::Failed("closed".into()).into();
       };
-      return crate::application::script::run(slot, call, control).await.into();
+      let outcome = crate::application::script::run(slot.clone(), call, control).await;
+      return crate::application::env_aliases::shorten_outcome(
+        &slot.aliases,
+        &slot.management,
+        outcome,
+      )
+      .await
+      .into();
     }
     let publication = if Capability::from_tool(&call.name) == Some(Capability::Perceive)
       || (call.name == "browser" && call.arguments["action"] == "screenshot")

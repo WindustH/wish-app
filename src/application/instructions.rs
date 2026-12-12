@@ -41,6 +41,9 @@ pub fn agent_instructions(switches: ToolSwitches) -> String {
   if switches.enabled(crate::capability::Capability::Script) {
     text.push_str("\n\n# Script environment\nShell is OFF. Use script, not system commands. fs.mounts() reports your grants. Use wish.commands(), wish.help(name) and await wish.call(name,args) for commands. /workspace is session-private. Use $WISH_WORKSPACE for workspace Markdown links. Do not treat a host working directory as a filesystem grant.");
   }
+  if switches.blob && !switches.shell {
+    text.push_str("\n\n# File references\nUse [label]($WISH_WORKSPACE/file), [label](wish://blob/$WISH_SESSION_ID_0/$WISH_BLOB_ID_0) or [label]($WISH_BLOB_ROOT/$WISH_BLOB_ID_0). Optional location: #line=42, #page=3 or #time=12.5. Blob operations are limited to list, show and mention by ID.");
+  }
   if switches.blob && switches.shell {
     text.push_str(
       "\n\n# File references\nIn your Markdown answer, use `[label](/absolute/path/file)` to create a clickable file mention without a tool call. Text line: `[label](/absolute/path/file.txt#line=42)` (1-based); PDF page: `[label](/absolute/path/file.pdf#page=3)` (1-based); video/audio time: `[label](/absolute/path/file.mp4#time=12.5)` (seconds). Existing blob: `[label](wish://blob/OWNER/ID)` with optional `#line=42`, `?page=3` or `?time=12.5`. Do not combine a line anchor with a page or time. Paths and blob IDs may use the registered $WISH_* session aliases; URL-encode spaces, # and other reserved characters in paths. These links open in the user's sidebar; they do not by themselves add files to the displayed Library.",

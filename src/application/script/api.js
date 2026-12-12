@@ -13,11 +13,20 @@
     if (lines[lines.length-1] === '') lines.pop();
     return lines.slice(start-1,end);
   };
+  fs.readText = fs.read;
+  fs.writeText = fs.write;
+  fs.appendText = fs.append;
+  fs.readLines = (path, {start, end} = {}) => fs.lines(path,start,end);
+  fs.edit = (path, {old, new: replacement}) => {
+    const text = fs.read(path);
+    if (typeof old !== 'string' || !old || typeof replacement !== 'string' || text.indexOf(old) < 0 || text.indexOf(old) !== text.lastIndexOf(old)) throw new Error('expected one exact match');
+    fs.write(path, text.replace(old, () => replacement));
+  };
   fs.head = (path,n=10) => fs.lines(path,1,n);
   fs.tail = (path,n=10) => n ? fs.lines(path).slice(-n) : [];
   fs.readBytes = path => new Uint8Array(send('readBytes',path));
   fs.writeBytes = (path,data) => send('writeBytes',path,Array.from(data));
-  const rg = (pattern,options={}) => send('rg',pattern,options);
+  const rg = (pattern,options={},extra={}) => send('rg',pattern,typeof options === 'string' ? {...extra,path:options} : options);
   rg.files = (options={}) => send('files',null,options);
   fs.glob = (glob,path) => rg.files({path,glob});
   const wish = {
