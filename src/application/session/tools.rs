@@ -288,9 +288,8 @@ impl SessionTools {
       if crate::utils::image_format::supported_mime(&header).is_some()
         || crate::utils::image_format::unsupported_format(&header) != "unknown or corrupt data"
       {
-        if sel.pages.is_some() || sel.start_s.is_some() {
-          return Err("images do not accept pages or time ranges".to_owned());
-        }
+        // A still image (or the first animation frame) has no selectable pages or clip.
+        // Provider-filled selectors must not prevent or change its normal decoding.
         let image = crate::utils::model_image::prepare_file(&sel.path).await?;
         let original = tokio::fs::metadata(&sel.path).await.map_err(|e| e.to_string())?.len();
         let output = json!({"kind":"image","path":sel.path,"mime_type":image.mime,"byte_count":image.bytes.len(),"original_byte_count":original,"model_image_max_edge":2048});

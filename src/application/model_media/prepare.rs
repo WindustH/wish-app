@@ -65,14 +65,10 @@ pub(crate) async fn prepare(sel: &Selection, policy: &Policy) -> Result<Prepared
   }
   let mut result = if header.starts_with(b"%PDF-") {
     policy.supports(Kind::Pdf).map_err(str::to_owned)?;
-    if sel.start_s.is_some() {
-      return Err("PDF accepts pages, not a time range".into());
-    }
+    sel.validate_pdf()?;
     pdf(&src, sel, policy).await?
   } else {
-    if sel.pages.is_some() {
-      return Err("pages is only valid for PDF".into());
-    }
+    sel.validate_av()?;
     if policy.supports(Kind::Audio).is_err() && policy.supports(Kind::Video).is_err() {
       return Err(
         "audio/video input unavailable; check the model input settings and deployment".into(),

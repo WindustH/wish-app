@@ -14,7 +14,7 @@
 //!   reasoning; a reasoning item without the material its form sends is dropped.
 //! - A compacted history becomes a `compaction` item, carrying the opaque payload back verbatim
 //!   with the service's own id when it gave one.
-//! - Tools are flat (`{"type": "function", "name", ...}` without `strict`) and the choice is a plain
+//! - Tools are flat (`{"type": "function", "name", ...}` with `strict: false`) and the choice is a plain
 //!   string. Caching is automatic on this wire, so `PromptCache::key` is the only control and rides
 //!   as `prompt_cache_key`; breakpoints have no spelling here.
 //! - `ReasoningConfig` renders as the `reasoning` object: every tier is available, `enabled: false`
@@ -195,11 +195,14 @@ fn render_tool_choice(choice: ToolChoice) -> &'static str {
 }
 
 fn render_tool(tool: &Tool) -> Value {
+  // Responses can normalize an omitted strict flag to a schema requiring every property.
+  // Wish tools depend on true omission (e.g. perceive's mutually exclusive selectors).
   json!({
     "type": "function",
     "name": tool.name,
     "description": tool.description,
     "parameters": tool.input_schema,
+    "strict": false,
   })
 }
 
