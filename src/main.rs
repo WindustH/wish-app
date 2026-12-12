@@ -17,6 +17,10 @@ mod transport;
 mod utils;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+  #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+  if std::env::args_os().nth(1).is_some_and(|arg| arg == "--script-worker") {
+    return application::script::worker::run();
+  }
   if std::env::args_os().nth(1).is_some_and(|arg| arg == "--blob-worker") {
     return application::blob_preview::worker::run();
   }

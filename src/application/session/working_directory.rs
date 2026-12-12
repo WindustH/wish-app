@@ -108,6 +108,7 @@ impl SessionSlot {
     self.tools.update_working_directory(cwd.clone());
     if let Some(notice) = notice {
       let text = crate::application::instructions::environment_instruction(
+        self.get_descriptor().tools.shell,
         &self.effective_shell.read().unwrap(),
         &cwd,
         self.get_descriptor().temp_dir.as_deref(),

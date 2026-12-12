@@ -3,7 +3,7 @@
 use serde_json::Value;
 
 /// One tool the model may call: a name, a description and the schema for its arguments.
-#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct Tool {
   pub name: String,
   pub description: String,

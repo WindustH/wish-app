@@ -91,6 +91,7 @@ impl Host for Adapter<'_> {
     Box::pin(async move {
       self.require(Permission::ImageGeneration)?;
       let owner = self.tools.slot.upgrade().ok_or("session is closed")?;
+      let mut snapshots = vec![];
       for image in request
         .images
         .iter_mut()
@@ -98,7 +99,13 @@ impl Host for Adapter<'_> {
         .chain(request.markup.iter_mut())
         .chain(request.references.iter_mut().map(|reference| &mut reference.image))
       {
-        *image = owner.aliases.expand(image).map_err(|e| e.to_string())?;
+        if owner.get_descriptor().tools.shell {
+          *image = owner.aliases.expand(image).map_err(|e| e.to_string())?;
+        } else {
+          let file = crate::application::script::snapshot(owner.clone(), image).await?;
+          *image = file.path().to_string_lossy().into_owned();
+          snapshots.push(file);
+        }
       }
       request.model = self.model.map(str::to_owned);
       let selected = self.services.iter().find(|service| {

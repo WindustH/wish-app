@@ -127,6 +127,28 @@ pub async fn execute(
   if !descriptor.tools.blob {
     return Err(ApplicationError::conflict("blob is disabled for this session"));
   }
+  if !descriptor.tools.shell {
+    use super::script::permissions::{LIST, READ};
+    let mask = descriptor.tools.script_permissions.blobs;
+    let allowed = match &request {
+      Request::List { .. } | Request::Show { .. } => mask & LIST != 0,
+      Request::Mention { source, .. } => {
+        mask & READ != 0
+          && (blobs::is_blob_id(source)
+            || std::path::Path::new(source)
+              .strip_prefix(slot.aliases.root())
+              .ok()
+              .and_then(|p| p.to_str())
+              .is_some_and(blobs::is_blob_id))
+      }
+      _ => false,
+    };
+    if !allowed {
+      return Err(ApplicationError::conflict(
+        "permission denied: blobs are read-only in script mode",
+      ));
+    }
+  }
   let owner = descriptor.id;
   match request {
     Request::List { all, start, limit } => {
@@ -159,10 +181,8 @@ pub async fn execute(
         "total": page.total,
       }))
     }
-    Request::Show { id } => {
-      serde_json::to_value(attachments::item(app, &owner, &id).await?)
-        .map_err(ApplicationError::internal)
-    }
+    Request::Show { id } => serde_json::to_value(attachments::item(app, &owner, &id).await?)
+      .map_err(ApplicationError::internal),
     Request::Add { path: input, name, visible } => {
       let path = path(&slot, &input)?;
       let name = name.or_else(|| path.file_name().map(|name| name.to_string_lossy().into_owned()));

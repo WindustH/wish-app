@@ -7,6 +7,7 @@ pub enum Capability {
   Blob,
   Sessions,
   Shell,
+  Script,
   Task,
   Browser,
   AskUser,
@@ -17,12 +18,13 @@ pub enum Capability {
 }
 impl Capability {
   /// Stable advertisement order for a newly built generation.
-  pub const ALL: [Self; 12] = [
+  pub const ALL: [Self; 13] = [
     Self::History,
     Self::Perceive,
     Self::Blob,
     Self::Sessions,
     Self::Shell,
+    Self::Script,
     Self::Task,
     Self::AskUser,
     Self::WebFetch,
@@ -40,6 +42,7 @@ impl Capability {
       "shell" | "shell_start" | "shell_edit" | "shell_poll" | "shell_write" | "shell_kill" => {
         Self::Shell
       }
+      "script" => Self::Script,
       "task" => Self::Task,
       "browser" => Self::Browser,
       "ask_user" => Self::AskUser,
@@ -62,7 +65,7 @@ impl Capability {
     }
   }
   pub fn command_backed(self) -> bool {
-    !matches!(self, Self::Perceive | Self::Shell)
+    !matches!(self, Self::Perceive | Self::Shell | Self::Script)
   }
   pub fn command_instruction(self) -> Option<&'static str> {
     Some(match self {

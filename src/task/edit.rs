@@ -59,16 +59,7 @@ impl EditCapture {
       Some(String::new())
     } else {
       let (before, after) = text.expect("validated text");
-      let input = InternedInput::new(before, after);
-      let mut diff = Diff::compute(Algorithm::Histogram, &input);
-      diff.postprocess_lines(&input);
-      let body = diff
-        .unified_diff(&LineDiffPrinter(&input.interner), UnifiedDiffConfig::default(), &input)
-        .to_string();
-      // Quote paths so tabs and newlines in a filename cannot corrupt the headers.
-      let label =
-        serde_json::to_string(&self.path.to_string_lossy()).expect("serialize path string");
-      Some(format!("--- {label}\n+++ {label}\n{body}"))
+      Some(text_diff(&self.path, before, after))
     };
     Ok(EditResult::Complete { path: self.path, changed, binary, diff })
   }
@@ -155,4 +146,16 @@ fn read_file(path: &Path) -> io::Result<Vec<u8>> {
     return Err(io::Error::new(io::ErrorKind::InvalidInput, "edit capture exceeds 2 MiB"));
   }
   Ok(bytes)
+}
+
+pub(crate) fn text_diff(path: &Path, before: &str, after: &str) -> String {
+  let input = InternedInput::new(before, after);
+  let mut diff = Diff::compute(Algorithm::Histogram, &input);
+  diff.postprocess_lines(&input);
+  let body = diff
+    .unified_diff(&LineDiffPrinter(&input.interner), UnifiedDiffConfig::default(), &input)
+    .to_string();
+  // Quote paths so tabs and newlines in a filename cannot corrupt the headers.
+  let label = serde_json::to_string(&path.to_string_lossy()).expect("serialize path string");
+  format!("--- {label}\n+++ {label}\n{body}")
 }

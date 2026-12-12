@@ -231,7 +231,12 @@ pub(super) async fn create_inner(
   let mut config = defaults.session_config();
   config.model = model;
   let mut tools = ToolChanges::from(defaults.tools);
-  if let Some(shell) = input.shell {
+  if !mine.tools.shell {
+    if input.shell == Some(true) {
+      return Err(forbidden("a restricted session cannot enable shell"));
+    }
+    tools = ToolChanges::from(mine.tools.clone());
+  } else if let Some(shell) = input.shell {
     tools.shell = Some(shell);
   }
   let slot = app

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 const REDACTED: &str = "<redacted>";
 
 pub struct ConfigFile {
-  path: PathBuf,
+  pub(super) path: PathBuf,
   pub config: Config,
   /// The SHA-256 of the file's bytes. A save names the revision it was read at.
   pub revision: String,

@@ -292,10 +292,15 @@ pub async fn set_tools(
   let mut session = slot.lock_idle_or_conflict().await?;
   slot.require_live()?;
   let previous = slot.get_descriptor().tools;
-  let next = previous.apply_changes(changes);
+  let next = previous.apply_changes(&changes);
   if previous == next {
     return Ok(slot.describe());
   }
+  let config = app.config_file.lock().await.path.clone();
+  next
+    .script_permissions
+    .validate_new(&previous.script_permissions, app.data_dir.root(), &config)
+    .await?;
   slot.switch_tools(changes).await?;
   let mut target = session.get_config().clone();
   target.tools.clear();
@@ -307,7 +312,9 @@ pub async fn set_tools(
     target.tools.iter().any(|wanted| wanted.name == tool.name)
       || (crate::capability::Capability::from_tool(&tool.name)
         .is_some_and(crate::capability::Capability::command_backed)
-        && next.allow(&tool.name))
+        && next.allow(&tool.name)
+        && previous.shell
+        && next.shell)
   });
   for tool in &target.tools {
     if !immediate.tools.iter().any(|existing| existing.name == tool.name) {
@@ -317,7 +324,7 @@ pub async fn set_tools(
   blocking(move || {
     session.defer_instruction_config(
       "wish_agent_instructions".into(),
-      crate::application::instructions::agent_instructions(next),
+      crate::application::instructions::agent_instructions(next.clone()),
       crate::application::instructions::delivery_notice(previous, next),
       immediate,
       target.tools,

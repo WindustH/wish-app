@@ -120,11 +120,12 @@ impl App {
     // Without a word from the request: no shell and no web search, and questions to the user and
     // MCP allowed. Web search stays off while no search provider could answer it.
     // Delivery defaults are copied once. Existing descriptors never follow global changes.
-    let delivery_defaults = self.config_file.lock().await.config.defaults.tools;
+    let delivery_defaults = self.config_file.lock().await.config.defaults.tools.clone();
     let baseline = if custom_instructions.is_some() {
       delivery_defaults
     } else {
       ToolSwitches {
+        script_permissions: delivery_defaults.script_permissions.clone(),
         blob: delivery_defaults.blob,
         blob_delivery: delivery_defaults.blob_delivery,
         history_search: delivery_defaults.history_search,
@@ -147,7 +148,16 @@ impl App {
         sessions_delivery: delivery_defaults.sessions_delivery,
       }
     };
-    let mut tools = baseline.apply_changes(input.tools);
+    let mut tools = baseline.apply_changes(&input.tools);
+    if input.tools.script_permissions.is_some() {
+      let config = self.config_file.lock().await.path.clone();
+      tools
+        .script_permissions
+        .validate_new(&baseline.script_permissions, self.data_dir.root(), &config)
+        .await?;
+    }
+    let has_workspace = automatic
+      || (!tools.shell && super::script::AVAILABLE && tools.script_permissions.workspace != 0);
     tools.web_search &= self.search.is_available(&self.get_service_accounts());
     tools.web_fetch &= self.fetch.available();
     let folder = input.folder.take();
@@ -171,8 +181,8 @@ impl App {
       id: id.clone(),
       provider: input.provider,
       cwd: if automatic { self.data_dir.workspace(&id) } else { input.cwd },
-      has_workspace: automatic,
-      tools,
+      has_workspace,
+      tools: tools.clone(),
       shell_override: source.as_ref().and_then(|slot| slot.get_descriptor().shell_override),
       created_at: Timestamp::now().0,
       updated_at: Timestamp::now().0,
@@ -224,6 +234,7 @@ impl App {
       metadata: json!({"source":"wish_environment"}),
       content: vec![crate::protocol::ContentBlock::Text {
         text: super::instructions::environment_instruction(
+          descriptor.tools.shell,
           &effective_shell,
           &descriptor.cwd,
           descriptor.temp_dir.as_deref(),
@@ -252,7 +263,7 @@ impl App {
       // Allocate only after input validation and idempotent replay checks. Never
       // recursively delete a workspace on an initialization error.
       let workspace =
-        if automatic { Some(super::workspace::ensure(&data, &id, false)?) } else { None };
+        if has_workspace { Some(super::workspace::ensure(&data, &id, false)?) } else { None };
       let session = Session::create_initialized(
         storage,
         &id,
@@ -297,7 +308,7 @@ impl App {
         } else {
           super::draft_uploads::discard(self, &temporary.0).await;
           let _ = tokio::fs::remove_dir_all(&shell_directory).await;
-          if automatic {
+          if has_workspace {
             let _ = tokio::fs::remove_dir(self.data_dir.workspace(&temporary.0)).await;
           }
           let _ = super::session_temp::remove(&temporary.0, temporary.1.as_deref()).await;

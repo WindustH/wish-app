@@ -13,6 +13,10 @@ name = "wish"
 path = "src/main.rs"
 
 [dependencies]
+boa_engine = { version = "0.22", default-features = false }
+grep-regex = "0.1"
+grep-searcher = "0.1"
+globset = "0.4"
 chrono = { version = "0.4.45", default-features = false, features = ["std"] }
 bytes = "1"
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }

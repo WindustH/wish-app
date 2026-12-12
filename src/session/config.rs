@@ -274,6 +274,26 @@ impl Session {
     self.failed_standby_spans.clear();
     Ok(())
   }
+  /// Rebind a saved delivery target on upgrade, without changing the current
+  /// generation's presentation or rewriting any sealed generations.
+  pub(crate) fn refresh_deferred_catalog(
+    &mut self,
+    tools: Vec<Tool>,
+    instructions: String,
+  ) -> Result<(), SessionError> {
+    const SOURCE: &str = "wish_agent_instructions";
+    let Some(saved) = self.record.next_generation_tools.as_ref() else { return Ok(()) };
+    if saved == &tools
+      && self.record.next_generation_instructions.get(SOURCE) == Some(&instructions)
+    {
+      return Ok(());
+    }
+    self.update(move |tx| {
+      tx.record.next_generation_tools = Some(tools);
+      tx.record.next_generation_instructions.insert(SOURCE.into(), instructions);
+      Ok(())
+    })
+  }
   pub fn has_deferred_instruction(&self, source: &str) -> bool {
     self.record.next_generation_instructions.contains_key(source)
   }

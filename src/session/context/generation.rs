@@ -211,10 +211,12 @@ impl SessionTransaction<'_, '_> {
       self.store.delete_list::<EntryId>(&old)?;
       activated.compaction_cursor = cursor;
     }
-    if let Some(tools) = &self.record.next_generation_tools {
-      activated.config.tools = tools.clone();
-      self.record.config.tools = tools.clone();
+    // Deferred delivery is a one-shot transition, not a permanent catalog.
+    // A standby may have been built with definitions from an older server.
+    if let Some(tools) = self.record.next_generation_tools.take() {
+      self.record.config.tools = tools;
     }
+    activated.config.tools.clone_from(&self.record.config.tools);
     activated.status = GenerationStatus::Active;
     activated.source = None;
     self.save_generation(&activated)?;

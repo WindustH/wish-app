@@ -270,7 +270,7 @@ impl SessionSlot {
     }
     shell_config.live_env = aliases.environment.clone();
     let alias_notice = aliases.needs_notice();
-    let switches = descriptor.tools;
+    let switches = descriptor.tools.clone();
     let mut status = SessionStatus::read(&session);
     if let Some(run) = session.last_run() {
       let storage = app.storage.clone();

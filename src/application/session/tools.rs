@@ -65,6 +65,7 @@ pub struct SessionTools {
 impl SessionTools {
   pub(crate) fn specifications(&self, capability: Capability) -> Vec<crate::protocol::Tool> {
     match capability {
+      Capability::Script => vec![crate::application::script::specification()],
       Capability::History => self.history.get_specifications(),
       Capability::Perceive => vec![perceive::specification()],
       Capability::Blob => vec![crate::application::blob_access::specification()],
@@ -113,6 +114,12 @@ impl SessionTools {
     call: &ToolCall,
     control: &ExecutionControl,
   ) -> PublishedOutcome {
+    if call.name == "script" {
+      let Some(slot) = self.slot.upgrade() else {
+        return ToolOutcome::Failed("closed".into()).into();
+      };
+      return crate::application::script::run(slot, call, control).await.into();
+    }
     let publication = if Capability::from_tool(&call.name) == Some(Capability::Perceive)
       || (call.name == "browser" && call.arguments["action"] == "screenshot")
     {
@@ -257,6 +264,7 @@ impl SessionTools {
   ) -> ToolOutcome {
     let mut call = call.clone();
     if let Some(slot) = self.slot.upgrade()
+      && slot.get_descriptor().tools.shell
       && let Some(path) = call.arguments["path"].as_str()
     {
       match slot.aliases.expand(path) {
@@ -283,7 +291,14 @@ impl SessionTools {
       return ToolOutcome::Failed("the session is closed".into());
     };
     let work = async {
-      let sel = perceive::Selection::parse(&call)?;
+      let mut sel = perceive::Selection::parse(&call)?;
+      let original_path = sel.path.clone();
+      let _snapshot;
+      if !slot.get_descriptor().tools.shell {
+        _snapshot =
+          crate::application::script::snapshot(slot.clone(), &sel.path.to_string_lossy()).await?;
+        sel.path = _snapshot.path().to_owned();
+      }
       let header = crate::application::model_media::signature(&sel.path).await?;
       if crate::utils::image_format::supported_mime(&header).is_some()
         || crate::utils::image_format::unsupported_format(&header) != "unknown or corrupt data"
@@ -292,7 +307,7 @@ impl SessionTools {
         // Provider-filled selectors must not prevent or change its normal decoding.
         let image = crate::utils::model_image::prepare_file(&sel.path).await?;
         let original = tokio::fs::metadata(&sel.path).await.map_err(|e| e.to_string())?.len();
-        let output = json!({"kind":"image","path":sel.path,"mime_type":image.mime,"byte_count":image.bytes.len(),"original_byte_count":original,"model_image_max_edge":2048});
+        let output = json!({"kind":"image","path":original_path,"mime_type":image.mime,"byte_count":image.bytes.len(),"original_byte_count":original,"model_image_max_edge":2048});
         return Ok(Self::store_image(slot, publication, image, output).await);
       }
       let app = slot.app.upgrade().ok_or("server is closed")?;
@@ -303,7 +318,7 @@ impl SessionTools {
       let prepared = crate::application::model_media::prepare(&sel, &policy).await?;
       let (block, mut output) =
         prepared.store(&slot.management, &desc.id, &slot.blob_dir, &policy).await?;
-      output["path"] = json!(sel.path);
+      output["path"] = json!(original_path);
       drop(publication);
       Ok::<_, String>(ToolOutcome::SuccessWithInput {
         output,
@@ -432,6 +447,20 @@ impl ToolExecutor for SessionTools {
   }
 }
 impl SessionTools {
+  /// Deliberately bypass the script entrypoint: command dispatch is not recursive.
+  pub(crate) async fn execute_command(
+    &self,
+    call: &ToolCall,
+    control: &ExecutionControl,
+  ) -> ToolOutcome {
+    let publication = if call.name == "browser" && call.arguments["action"] == "screenshot" {
+      let Some(slot) = self.slot.upgrade() else { return ToolOutcome::Failed("closed".into()) };
+      Some(Arc::new(slot.blob_publication.clone().read_owned().await))
+    } else {
+      None
+    };
+    self.execute_inner(call, control, publication).await
+  }
   async fn execute_inner(
     &self,
     call: &ToolCall,
@@ -455,7 +484,9 @@ impl SessionTools {
           Err(error) => return ToolOutcome::Failed(error.to_string()),
         };
         match control
-          .run_until_cancelled(Box::pin(crate::application::blob_access::execute(&app, slot, request)))
+          .run_until_cancelled(Box::pin(crate::application::blob_access::execute(
+            &app, slot, request,
+          )))
           .await
         {
           Some(Ok(output)) => ToolOutcome::Success(output),
@@ -475,7 +506,9 @@ impl SessionTools {
           Err(error) => return ToolOutcome::Failed(error.to_string()),
         };
         match control
-          .run_until_cancelled(Box::pin(crate::application::session_access::execute(app, slot, request)))
+          .run_until_cancelled(Box::pin(crate::application::session_access::execute(
+            app, slot, request,
+          )))
           .await
         {
           Some(Ok(output)) => ToolOutcome::Success(output),
@@ -496,7 +529,9 @@ impl SessionTools {
         };
         let list = matches!(request, crate::application::task_access::TaskRequest::List { .. });
         match control
-          .run_until_cancelled(Box::pin(crate::application::task_access::execute(&app, slot, request, false)))
+          .run_until_cancelled(Box::pin(crate::application::task_access::execute(
+            &app, slot, request, false,
+          )))
           .await
         {
           // Lists are already model-facing tables, not process reports.
@@ -545,8 +580,12 @@ impl SessionTools {
           return ToolOutcome::Failed("session is closed".into());
         };
         let self_id = slot.get_descriptor().id;
-        let requested_session =
-          call.arguments.get("session").and_then(|value| value.as_str()).map(str::trim).filter(|s| !s.is_empty());
+        let requested_session = call
+          .arguments
+          .get("session")
+          .and_then(|value| value.as_str())
+          .map(str::trim)
+          .filter(|s| !s.is_empty());
         if let Some(target_raw) = requested_session {
           let Some(app) = slot.app.upgrade() else {
             return ToolOutcome::Failed("server is closed".into());
@@ -555,11 +594,11 @@ impl SessionTools {
             Ok(value) => value,
             Err(error) => return ToolOutcome::Failed(error.to_string()),
           };
-          let target = match crate::application::peer_commands::resolve_session(&app, expanded).await
-          {
-            Ok(target) => target,
-            Err(error) => return ToolOutcome::Failed(error.to_string()),
-          };
+          let target =
+            match crate::application::peer_commands::resolve_session(&app, expanded).await {
+              Ok(target) => target,
+              Err(error) => return ToolOutcome::Failed(error.to_string()),
+            };
           let target_id = target.get_descriptor().id;
           let cross_session = target_id != self_id;
           if cross_session && !slot.get_descriptor().tools.sessions {
@@ -588,7 +627,7 @@ impl SessionSlot {
   ) -> Result<SessionConfig, ApplicationError> {
     const RETIRED_TOOLS: &[&str] = &["history_search", "view_image"];
     config.tools.retain(|tool| !RETIRED_TOOLS.contains(&tool.name.as_str()));
-    let switches = self.descriptor.read().unwrap().tools;
+    let switches = self.descriptor.read().unwrap().tools.clone();
     if let Some(tool) = config.tools.iter().find(|tool| !switches.allow(&tool.name)) {
       return Err(ApplicationError::invalid(format!("no executor for tool {}", tool.name)));
     }
@@ -606,6 +645,7 @@ impl SessionSlot {
         ordered.push(config.tools.remove(index));
       } else if Capability::from_tool(&previous.name).is_some_and(Capability::command_backed)
         && switches.allow(&previous.name)
+        && !switches.enabled(Capability::Script)
       {
         ordered.push(previous);
       }
@@ -616,10 +656,10 @@ impl SessionSlot {
   }
   /// Turns optional tools on or off; the caller then reinstalls the session's tool list.
   pub async fn switch_tools(&self, changes: ToolChanges) -> Result<(), ApplicationError> {
-    let previous = self.descriptor.read().unwrap().tools;
-    let next = previous.apply_changes(changes);
-    self.tools.switch(next).await?;
-    self.descriptor.write().unwrap().tools = next;
+    let previous = self.descriptor.read().unwrap().tools.clone();
+    let next = previous.apply_changes(&changes);
+    self.tools.switch(next.clone()).await?;
+    self.descriptor.write().unwrap().tools = next.clone();
     if previous.mcp
       && !next.mcp
       && let Some(app) = self.app.upgrade()
@@ -634,6 +674,7 @@ impl SessionSlot {
     cwd: &std::path::Path,
   ) -> Result<(), ApplicationError> {
     let text = crate::application::instructions::environment_instruction(
+      self.get_descriptor().tools.shell,
       shell,
       cwd,
       self.get_descriptor().temp_dir.as_deref(),
@@ -732,7 +773,13 @@ fn make_image_generate(slot: Weak<SessionSlot>) -> crate::tool::image_generate::
         let owner_id = owner.get_descriptor().id;
         app
           .images
-          .generate(&request, &app.get_service_accounts(), &app.management, &owner_id, &owner.blob_dir)
+          .generate(
+            &request,
+            &app.get_service_accounts(),
+            &app.management,
+            &owner_id,
+            &owner.blob_dir,
+          )
           .await
       })
     }),

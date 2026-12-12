@@ -425,6 +425,13 @@ fn safe_descriptor(app: &App, mut desc: Descriptor, package: &Package) -> Descri
   desc.initial_input_digest = None;
   desc.initial_settings_digest = None;
   desc.pending_selection = None;
+  // An archive is never authority to mount operator files.
+  desc.tools.script_permissions = crate::application::script::permissions::Permissions {
+    blobs: 0,
+    shell: 0,
+    workspace: 0,
+    directories: vec![],
+  };
   desc.shell_override = None;
   if desc.created_by.as_ref().is_some_and(|id| !package.members.contains_key(id)) {
     desc.created_by = None;

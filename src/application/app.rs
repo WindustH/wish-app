@@ -418,6 +418,12 @@ impl App {
       if session.get_state().is_stable() {
         let current = session.get_config().clone();
         let config = slot.configure_tools(current.clone())?;
+        let mut target = current;
+        target.tools.clear();
+        session.refresh_deferred_catalog(
+          slot.configure_tools(target)?.tools,
+          crate::application::instructions::agent_instructions(slot.get_descriptor().tools),
+        )?;
         crate::application::instructions::persist_agent_instructions(
           &mut session,
           config,
@@ -446,6 +452,16 @@ impl App {
   ) -> Result<Value, ApplicationError> {
     let mut file = self.config_file.lock().await;
     let next = file.read_save(&revision, value).await?;
+    next
+      .defaults
+      .tools
+      .script_permissions
+      .validate_new(
+        &file.config.defaults.tools.script_permissions,
+        self.data_dir.root(),
+        &file.path,
+      )
+      .await?;
     let prepared = self.prepare_config(&next, &file.config)?;
     file.write(next).await?;
     self.apply_config(prepared, &file.config).await;

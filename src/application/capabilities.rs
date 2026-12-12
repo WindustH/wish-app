@@ -52,15 +52,15 @@ macro_rules! deserialize_tool_settings {
 // Preserve existing serde names/defaults: older session records use this exact shape.
 macro_rules! tool_settings {
   ($( $(#[$attribute:meta])* pub $name:ident: $kind:ty, )*) => {
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
     pub struct ToolSwitches { $( pub $name: $kind, )* }
-    #[derive(Clone, Copy, Default, Serialize)]
+    #[derive(Clone, Default, Serialize)]
     pub struct ToolChanges { $( pub $name: Option<$kind>, )* }
     deserialize_tool_settings!(ToolSwitches { $( $(#[$attribute])* $name: $kind, )* });
     deserialize_tool_settings!(ToolChanges { $( $name: Option<$kind>, )* });
     impl ToolSwitches {
-      pub fn apply_changes(self, changes: ToolChanges) -> Self {
-        Self { $( $name: changes.$name.unwrap_or(self.$name), )* }
+      pub fn apply_changes(&self, changes: &ToolChanges) -> Self {
+        Self { $( $name: changes.$name.clone().unwrap_or_else(|| self.$name.clone()), )* }
       }
     }
     impl From<ToolSwitches> for ToolChanges {
@@ -82,6 +82,7 @@ tool_settings! {
   pub history_search_delivery: ToolDelivery,
   /// The simple `shell` tool and session task commands.
   pub shell: bool,
+  #[serde(default)] pub script_permissions: super::script::permissions::Permissions,
   #[serde(default = "command_delivery")]
   pub task_delivery: ToolDelivery,
   #[serde(default)]
@@ -116,10 +117,10 @@ tool_settings! {
 }
 impl ToolSwitches {
   /// Whether a tool of this name runs under these switches.
-  pub(crate) fn allow(self, name: &str) -> bool {
+  pub(crate) fn allow(&self, name: &str) -> bool {
     Capability::from_tool(name).is_some_and(|capability| self.enabled(capability))
   }
-  pub(crate) fn enabled(self, capability: Capability) -> bool {
+  pub(crate) fn enabled(&self, capability: Capability) -> bool {
     match capability {
       Capability::ExtensionDiscovery => {
         crate::extensions::catalog::registrations().iter().any(|registration| {
@@ -128,6 +129,7 @@ impl ToolSwitches {
         })
       }
       Capability::Perceive => true,
+      Capability::Script => !self.shell && super::script::AVAILABLE,
       Capability::Blob => self.blob,
       Capability::History => self.history_search,
       Capability::Shell | Capability::Task => self.shell,
@@ -139,7 +141,7 @@ impl ToolSwitches {
       Capability::WebSearch => self.web_search,
     }
   }
-  pub(crate) fn delivery(self, capability: Capability) -> ToolDelivery {
+  pub(crate) fn delivery(&self, capability: Capability) -> ToolDelivery {
     match capability {
       Capability::ExtensionDiscovery => {
         if crate::extensions::catalog::registrations().iter().any(|registration| {
@@ -160,10 +162,12 @@ impl ToolSwitches {
       Capability::WebFetch => self.web_fetch_delivery,
       Capability::ImageGenerate => self.image_generate_delivery,
       Capability::WebSearch => self.web_search_delivery,
-      Capability::Perceive | Capability::Shell => ToolDelivery::Tool,
+      Capability::Perceive | Capability::Shell | Capability::Script => ToolDelivery::Tool,
     }
   }
-  pub(crate) fn advertised(self, capability: Capability) -> bool {
-    self.enabled(capability) && (!self.shell || self.delivery(capability) == ToolDelivery::Tool)
+  pub(crate) fn advertised(&self, capability: Capability) -> bool {
+    self.enabled(capability)
+      && ((!self.shell && !super::script::AVAILABLE)
+        || self.delivery(capability) == ToolDelivery::Tool)
   }
 }

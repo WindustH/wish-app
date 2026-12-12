@@ -35,6 +35,7 @@ pub(crate) mod provider;
 pub(crate) mod provider_operations;
 pub(crate) mod runtime_status;
 pub(crate) mod sampling;
+pub(crate) mod script;
 pub(crate) mod search;
 pub(crate) mod session;
 pub(crate) mod session_access;

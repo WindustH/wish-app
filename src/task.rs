@@ -1,5 +1,6 @@
 //! Supervised session tasks: process lifecycle, output, stdin and file-edit capture.
 mod edit;
+pub(crate) use edit::text_diff;
 mod operation;
 mod platform;
 mod process;

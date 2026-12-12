@@ -456,7 +456,7 @@ fn deserialize_default_tools<'de, D: serde::Deserializer<'de>>(
   deserializer: D,
 ) -> Result<ToolSwitches, D::Error> {
   let changes = ToolChanges::deserialize(deserializer)?;
-  Ok(Defaults::default().tools.apply_changes(changes))
+  Ok(Defaults::default().tools.apply_changes(&changes))
 }
 
 fn deserialize_default_run<'de, D: serde::Deserializer<'de>>(
@@ -485,6 +485,7 @@ impl Default for Defaults {
       model: String::new(),
       cwd: PathBuf::from("auto"),
       tools: ToolSwitches {
+        script_permissions: Default::default(),
         blob: true,
         blob_delivery: ToolDelivery::Command,
         history_search: true,

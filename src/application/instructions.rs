@@ -38,7 +38,10 @@ pub fn agent_instructions(switches: ToolSwitches) -> String {
       "\nRun `wish <command> --help` for full usage. Availability follows session settings.",
     );
   }
-  if switches.blob {
+  if switches.enabled(crate::capability::Capability::Script) {
+    text.push_str("\n\n# Script environment\nShell is OFF. Use script, not system commands. fs.mounts() reports your grants. Use wish.commands(), wish.help(name) and await wish.call(name,args) for commands. /workspace is session-private. Use $WISH_WORKSPACE for workspace Markdown links. Do not treat a host working directory as a filesystem grant.");
+  }
+  if switches.blob && switches.shell {
     text.push_str(
       "\n\n# File references\nIn your Markdown answer, use `[label](/absolute/path/file)` to create a clickable file mention without a tool call. Text line: `[label](/absolute/path/file.txt#line=42)` (1-based); PDF page: `[label](/absolute/path/file.pdf#page=3)` (1-based); video/audio time: `[label](/absolute/path/file.mp4#time=12.5)` (seconds). Existing blob: `[label](wish://blob/OWNER/ID)` with optional `#line=42`, `?page=3` or `?time=12.5`. Do not combine a line anchor with a page or time. Paths and blob IDs may use the registered $WISH_* session aliases; URL-encode spaces, # and other reserved characters in paths. These links open in the user's sidebar; they do not by themselves add files to the displayed Library.",
     );
@@ -81,7 +84,9 @@ fn extension_instructions(switches: ToolSwitches) -> String {
       direct.join(", ")
     ));
   }
-  if !commands.is_empty() {
+  if !commands.is_empty() && !switches.shell {
+    text.push_str("\nScript: await wish.call('extension_tools',{action:'search',tags:['search']}); inspect with {action:'inspect',tool:name}, then await wish.call(name,args).");
+  } else if !commands.is_empty() {
     text.push_str(&format!(
       "\nShell ({}): `wish extension search <tag>` → `wish extension inspect TOOL` → `wish extension call TOOL --json '<arguments>'`.",
       commands.join(", ")
@@ -132,11 +137,15 @@ pub fn persist_agent_instructions(
 
 /// A separate managed prefix keeps environment updates independent of capability instructions.
 pub fn environment_instruction(
+  enabled: bool,
   shell: &crate::task::ShellCommand,
   cwd: &std::path::Path,
   temp_dir: Option<&std::path::Path>,
   workspace: Option<&std::path::Path>,
 ) -> String {
+  if !enabled && super::script::AVAILABLE {
+    return "# Execution environment\nShell is off. Script paths are virtual. Use fs.mounts(); relative paths resolve inside /workspace, not the host working directory. Attachments accept $WISH_BLOB_ROOT/$WISH_BLOB_ID_0 etc. Use $WISH_WORKSPACE/file for workspace file links.".into();
+  }
   let kind = shell.program.file_name().unwrap_or_default().to_string_lossy();
   let mut text = format!(
     "# Execution environment\nShell type: {kind}\nShell program: {}\nShell arguments: {}\nWorking directory: {}\nEach command starts in this working directory. Existing processes retain their original environment.",
@@ -169,6 +178,8 @@ pub fn delivery_notice(previous: ToolSwitches, next: ToolSwitches) -> String {
   let route = |enabled: bool, shell: bool, delivery: ToolDelivery| {
     if !enabled {
       "disabled"
+    } else if !shell && super::script::AVAILABLE && delivery == ToolDelivery::Command {
+      "Wish command in script"
     } else if shell && delivery == ToolDelivery::Command {
       "Wish command in shell"
     } else {
@@ -235,6 +246,15 @@ pub fn delivery_notice(previous: ToolSwitches, next: ToolSwitches) -> String {
       changes.push(format!("{name}: {old} -> {new}"));
     }
   }
+  if previous.shell != next.shell && super::script::AVAILABLE {
+    changes.push(format!(
+      "script: {}",
+      if next.shell { "disabled" } else { "enabled; use wish.commands() and wish.help(name)" }
+    ));
+  }
+  if previous.script_permissions != next.script_permissions && !next.shell {
+    changes.push("Script permissions changed; check fs.mounts()".into());
+  }
   for (name, was, enabled) in [
     ("shell", previous.shell, next.shell),
     ("wish mcp", previous.mcp, next.mcp),
@@ -245,7 +265,7 @@ pub fn delivery_notice(previous: ToolSwitches, next: ToolSwitches) -> String {
     }
   }
   format!(
-    "Tool availability changed. Follow these settings for subsequent calls, even if the initial instructions or retained tool definitions describe an earlier route:\n{}\nFor command usage, run `wish <command> --help`. The next generation will use updated initial instructions and tool definitions.",
+    "Tool availability changed. Follow these settings for subsequent calls, even if the initial instructions or retained tool definitions describe an earlier route:\n{}\nUse `wish <command> --help` in Shell or `wish.help(name)` in script. The next generation will use updated initial instructions and tool definitions.",
     changes.join("\n")
   ) + &extension_instructions(next)
 }
