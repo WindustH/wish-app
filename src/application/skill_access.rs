@@ -16,13 +16,9 @@ async fn session_roots(
   app: &Arc<App>,
   source: CommandSource<'_>,
 ) -> Result<(Vec<Root>, SkillsConfig), ApplicationError> {
-  let slot = source.resolve(app).await?;
-  // Said to the model through the command's output, so it knows why and who can change it.
-  let descriptor = slot.get_descriptor();
-  let enabled = match source {
-    CommandSource::Shell { .. } => descriptor.tools.skills,
-    CommandSource::Script(_) => descriptor.tools.script_permissions.skills,
-  };
+  let (_, descriptor) = source.resolve(app).await?;
+  let tools = &descriptor.tools;
+  let enabled = if tools.shell { tools.skills } else { tools.script_permissions.skills };
   if !enabled {
     return Err(ApplicationError::conflict(
       "Skills are disabled for this session. The user can enable them in the session's settings.",

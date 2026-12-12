@@ -12,17 +12,17 @@ pub(super) fn commands(grants: &Permissions) -> Vec<Tool> {
   let mut tools = vec![];
   if grants.mcp {
     tools.push(Tool {
-      name:"mcp".into(),
-      description:"List enabled MCP servers and tools (optional server); describe a tool by server and tool; call with arguments. Binary results use /shell/mcp subject to file permissions. Calls take effect immediately.".into(),
-      input_schema:json!({"type":"object","required":["action"],"additionalProperties":false,"properties":{
+      name: "mcp".into(),
+      description: "List enabled MCP servers and tools (optional server); describe a tool by server and tool; call with arguments. Binary results use /shell/mcp subject to file permissions. Calls take effect immediately.".into(),
+      input_schema: json!({"type":"object","required":["action"],"additionalProperties":false,"properties":{
         "action":{"enum":["list","describe","call"]},"server":{"type":"string"},"tool":{"type":"string"},"arguments":{"type":"object"}}}),
     });
   }
   if grants.skills {
     tools.push(Tool {
-      name:"skill".into(),
-      description:"List available skills, find by query, or show instructions by name. Reading a skill does not grant filesystem access or run scripts.".into(),
-      input_schema:json!({"type":"object","required":["action"],"additionalProperties":false,"properties":{
+      name: "skill".into(),
+      description: "List available skills, find by query, or show instructions by name. Reading a skill does not grant filesystem access or run scripts.".into(),
+      input_schema: json!({"type":"object","required":["action"],"additionalProperties":false,"properties":{
         "action":{"enum":["list","find","show"]},"query":{"type":"string"},"name":{"type":"string"}}}),
     });
   }

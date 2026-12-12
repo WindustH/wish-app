@@ -62,7 +62,7 @@ async fn invoke(
     .await
     .map_err(err)?;
   let mut value = if matches!(call.name.as_str(), "mcp" | "skill") {
-    services::invoke(slot, &call.name, call.arguments)
+    Box::pin(services::invoke(slot, &call.name, call.arguments))
       .await
       .map_err(|e| e.public_message().to_owned())?
   } else {

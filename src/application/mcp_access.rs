@@ -18,13 +18,9 @@ async fn admit(
   source: CommandSource<'_>,
 ) -> Result<AdmittedCaller, ApplicationError> {
   app.lifecycle.require_open()?;
-  let slot = source.resolve(app).await?;
-  // Said to the model through the command's output, so it knows why and who can change it.
-  let descriptor = slot.get_descriptor();
-  let enabled = match source {
-    CommandSource::Shell { .. } => descriptor.tools.mcp,
-    CommandSource::Script(_) => descriptor.tools.script_permissions.mcp,
-  };
+  let (slot, descriptor) = source.resolve(app).await?;
+  let tools = &descriptor.tools;
+  let enabled = if tools.shell { tools.mcp } else { tools.script_permissions.mcp };
   if !enabled {
     return Err(ApplicationError::conflict(
       "MCP is disabled for this session. The user can enable it in the session's settings.",

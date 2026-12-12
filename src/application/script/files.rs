@@ -107,6 +107,12 @@ impl Files {
         mount("/workspace", path, p.workspace);
       }
       mount("/blobs", slot.blob_dir.clone(), p.blobs);
+      // Pin the result mount before the first MCP call, even for a session that
+      // has never run a shell command. No new read permission is implied.
+      if p.mcp && p.shell != 0 {
+        crate::application::workspace::directory(&data.shell_root(), true).map_err(err)?;
+        crate::application::workspace::directory(&data.shell(&d.id), true).map_err(err)?;
+      }
       mount("/shell", data.shell(&d.id), p.shell);
       let data = std::fs::canonicalize(data.root()).map_err(err)?;
       let config = std::fs::canonicalize(config).map_err(err)?;

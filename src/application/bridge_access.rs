@@ -25,23 +25,23 @@ pub(crate) enum CommandSource<'a> {
   Script(&'a Arc<SessionSlot>),
 }
 impl CommandSource<'_> {
-  pub(crate) async fn resolve(self, app: &Arc<App>) -> Result<Arc<SessionSlot>, ApplicationError> {
-    match self {
-      Self::Shell { id, token } => {
-        let slot = authenticate_session(app, id, token).await?;
-        if !slot.get_descriptor().tools.shell {
-          return Err(ApplicationError::shell_disabled());
-        }
-        Ok(slot)
-      }
+  pub(crate) async fn resolve(
+    self,
+    app: &Arc<App>,
+  ) -> Result<(Arc<SessionSlot>, super::session::Descriptor), ApplicationError> {
+    let slot = match self {
+      Self::Shell { id, token } => authenticate_session(app, id, token).await?,
       Self::Script(slot) => {
         slot.require_live()?;
-        if slot.get_descriptor().tools.shell || !super::script::AVAILABLE {
-          return Err(ApplicationError::conflict("script disabled"));
-        }
-        Ok(Arc::clone(slot))
+        Arc::clone(slot)
       }
+    };
+    // Check the route and the grant against one settings snapshot.
+    let descriptor = slot.get_descriptor();
+    if matches!(self, Self::Shell { .. }) != descriptor.tools.shell {
+      return Err(ApplicationError::conflict("execution engine changed"));
     }
+    Ok((slot, descriptor))
   }
 }
 
