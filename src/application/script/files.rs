@@ -116,10 +116,6 @@ impl Files {
       mount("/shell", data.shell(&d.id), p.shell);
       let data = std::fs::canonicalize(data.root()).map_err(err)?;
       let config = std::fs::canonicalize(config).map_err(err)?;
-      let memory = data.join("memory");
-      if !protected(&memory, &config) {
-        mount("/memory", memory, p.memory);
-      }
       for (i, m) in p.directories.into_iter().enumerate() {
         if reserved(&m.path, &data, &config) {
           continue;
@@ -141,18 +137,6 @@ impl Files {
     if text.len() > 4096 || text.contains('\0') || text.is_empty() {
       return Err(DENIED.into());
     }
-    // Resolve the alias to its virtual root before expanding host paths. Both
-    // spellings must share the permission check, staged edits and conflict keys.
-    let raw = Path::new(text);
-    let memory_path;
-    let text = if let Ok(relative) =
-      raw.strip_prefix("$WISH_MEMORY").or_else(|_| raw.strip_prefix("${WISH_MEMORY}"))
-    {
-      memory_path = Path::new("/memory").join(relative);
-      memory_path.to_str().ok_or_else(invalid)?
-    } else {
-      text
-    };
     let expanded = if text.contains("$WISH_") || text.contains("${WISH_") {
       self.slot.aliases.expand(text).map_err(err)?
     } else {
@@ -165,7 +149,7 @@ impl Files {
       return Err(DENIED.into());
     }
     let mut path = Path::new("/workspace").join(path);
-    if !path.starts_with("/memory") && !self.roots.keys().any(|k| path.starts_with(k)) {
+    if !self.roots.keys().any(|k| path.starts_with(k)) {
       for (name, root) in &self.roots {
         if let Ok(rel) = path.strip_prefix(&root.path) {
           path = name.join(rel);

@@ -21,7 +21,6 @@ pub struct Permissions {
   pub blobs: u8,
   pub shell: u8,
   pub workspace: u8,
-  pub memory: u8,
   // Independent of the default-on shell switches. Old grants authorize neither.
   pub mcp: bool,
   pub skills: bool,
@@ -29,15 +28,7 @@ pub struct Permissions {
 }
 impl Default for Permissions {
   fn default() -> Self {
-    Self {
-      blobs: RO,
-      shell: RO,
-      workspace: RW,
-      memory: 0,
-      mcp: false,
-      skills: false,
-      directories: vec![],
-    }
+    Self { blobs: RO, shell: RO, workspace: RW, mcp: false, skills: false, directories: vec![] }
   }
 }
 #[derive(Deserialize)]
@@ -46,8 +37,9 @@ struct Wire {
   blobs: u8,
   shell: u8,
   workspace: u8,
-  #[serde(default)]
-  memory: u8,
+  // Read legacy grants without exposing or granting them to new sessions.
+  #[serde(rename = "memory")]
+  _retired: Option<serde::de::IgnoredAny>,
   #[serde(default)]
   mcp: bool,
   #[serde(default)]
@@ -58,8 +50,7 @@ struct Wire {
 impl TryFrom<Wire> for Permissions {
   type Error = &'static str;
   fn try_from(w: Wire) -> Result<Self, Self::Error> {
-    if w.blobs > RO || w.shell > RO || w.workspace > RW || w.memory > RW || w.directories.len() > 32
-    {
+    if w.blobs > RO || w.shell > RO || w.workspace > RW || w.directories.len() > 32 {
       return Err("invalid script permissions");
     }
     for (i, m) in w.directories.iter().enumerate() {
@@ -79,7 +70,6 @@ impl TryFrom<Wire> for Permissions {
       blobs: w.blobs,
       shell: w.shell,
       workspace: w.workspace,
-      memory: w.memory,
       mcp: w.mcp,
       skills: w.skills,
       directories: w.directories,
@@ -87,11 +77,6 @@ impl TryFrom<Wire> for Permissions {
   }
 }
 impl Permissions {
-  /// Existing session descriptors without an explicit grant keep no shared
-  /// access. Only the global defaults for newly created sessions start writable.
-  pub(crate) fn global_defaults() -> Self {
-    Self { memory: RW, ..Self::default() }
-  }
   /// Validate newly granted paths at the operator boundary. The runtime still
   /// has to enforce this policy on every mount (paths can disappear or move).
   pub(crate) async fn validate_new(

@@ -136,7 +136,7 @@ pub fn environment_instruction(
   workspace: Option<&std::path::Path>,
 ) -> String {
   if !enabled && super::script::AVAILABLE {
-    return "# Execution environment\nShell is off. `fs.mounts()` lists grants. Relative paths use /workspace (session-private). /memory ($WISH_MEMORY) is shared across sessions; no secrets. Attachments: $WISH_BLOB_ROOT/$WISH_BLOB_ID_0.".into();
+    return "# Execution environment\nShell is off. `fs.mounts()` lists grants. Relative paths use /workspace (session-private). Attachments: $WISH_BLOB_ROOT/$WISH_BLOB_ID_0.".into();
   }
   let kind = shell.program.file_name().unwrap_or_default().to_string_lossy();
   let mut text = format!(
@@ -160,7 +160,6 @@ pub fn environment_instruction(
   if temp_dir.is_some() {
     text.push_str("\n$WISH_TMPDIR: scratch files.");
   }
-  text.push_str("\n$WISH_MEMORY: persistent notes shared across sessions; no secrets.");
   text.push_str("\nPrefer aliases: $WISH_SESSION_ID_0 (this session), $WISH_SESSION_ID_1, … (others), $WISH_BLOB_ROOT/$WISH_BLOB_ID_0 (session files). Suffixes are base 36. Tools accept literal $NAME or ${NAME}; new aliases reach the next shell command.");
   text
 }

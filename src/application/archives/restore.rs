@@ -430,7 +430,6 @@ fn safe_descriptor(app: &App, mut desc: Descriptor, package: &Package) -> Descri
     blobs: 0,
     shell: 0,
     workspace: 0,
-    memory: 0,
     mcp: false,
     skills: false,
     directories: vec![],
