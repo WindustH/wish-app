@@ -122,7 +122,7 @@ pub fn render(output: &serde_json::Value, tool: &str) -> String {
     output["content"].as_str().unwrap_or_default()
   );
   if let Some(cursor) = output["next_cursor"].as_str() {
-    text.push_str(&format!("\n\n[Page incomplete: starts at character {} of {}. Continue with cursor {cursor}; CLI: wish extension call {tool} --json '{{\"cursor\":\"{cursor}\"}}']", output["start"], output["total_chars"]));
+    text.push_str(&format!("\n\n[Page incomplete: starts at character {} of {}. Continue with cursor {cursor}; CLI: wish web_fetch call {tool} --json '{{\"cursor\":\"{cursor}\"}}']", output["start"], output["total_chars"]));
   }
   text
 }

@@ -2,15 +2,19 @@
 use super::client::{BridgeClient, Failure};
 use serde_json::{Value, json};
 pub async fn run(name: &str, args: Vec<String>) -> i32 {
-  match execute(name, args).await {
+  run_as(name, name, args).await
+}
+/// Keep diagnostics on the user-facing command even when the bridge target is a supplier.
+pub(super) async fn run_as(command: &str, name: &str, args: Vec<String>) -> i32 {
+  match execute(command, name, args).await {
     Ok(()) => 0,
     Err((code, message)) => {
-      eprintln!("wish {name}: {message}");
+      eprintln!("wish {command}: {message}");
       code
     }
   }
 }
-async fn execute(name: &str, mut args: Vec<String>) -> Result<(), Failure> {
+async fn execute(command: &str, name: &str, mut args: Vec<String>) -> Result<(), Failure> {
   let structured = args.first().is_some_and(|arg| arg == "--output-json");
   if structured {
     args.remove(0);
@@ -26,15 +30,13 @@ async fn execute(name: &str, mut args: Vec<String>) -> Result<(), Failure> {
         include_str!("help/blob.txt")
       } else if name.starts_with("history_") {
         include_str!("help/history.txt")
-      } else if crate::extensions::catalog::is_tool(name) {
-        "Use wish extension search, wish extension inspect TOOL, or wish extension call TOOL --json '<arguments>'."
       } else {
         include_str!("help/ask_user.txt")
       }
     );
     return Ok(());
   }
-  let bridge = BridgeClient::from_environment(name)?;
+  let bridge = BridgeClient::from_environment(command)?;
   let url = bridge.url(&format!("commands/{name}"), &[])?;
   let output = if args == ["--schema"] {
     bridge.send(bridge.client.get(url)).await?

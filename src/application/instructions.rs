@@ -24,7 +24,7 @@ pub fn agent_instructions(switches: ToolSwitches) -> String {
     }
     if has_service_commands(&switches) {
       commands
-        .push("Choose a provider: `--service ID`; see `wish extension --help` for discovery.");
+        .push("Web and image providers: `wish <command> list`, `inspect TOOL`, `--service ID`.");
     }
     commands.push("Usage: `wish <command> --help`");
     sections.push(commands.join("\n"));

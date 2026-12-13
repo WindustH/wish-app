@@ -15,7 +15,7 @@ fn prefix(text: &str, limit: usize) -> &str {
 }
 
 /// Returns true only when every unquoted top-level shell command segment invokes `wish ...`.
-/// Standalone `wish` CLI commands (such as `wish history read`, `wish extension call`, or
+/// Standalone `wish` CLI commands (such as `wish history read`, `wish image_generate call`, or
 /// `wish task poll`) emit structured JSON or explicitly polled raw slices and must not be
 /// chopped mid-line.
 fn is_pure_wish_command(command: &str) -> bool {
