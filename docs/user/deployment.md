@@ -4,15 +4,15 @@ A Wish deployment needs four things: the `wish` binary, a `config.json`, a writa
 
 ## Building from source
 
-Requires Rust and Node.js 22.19+:
+The server needs only Rust and this repository. Cargo downloads the pinned
+Wish Core revision on the first build; no sibling runtime checkout is required.
+The optional Web bundle also requires Node.js 22.19+:
 
 ```sh
 git clone https://github.com/WindustH/wish-web.git
 (cd wish-web && ./pnpmw install --frozen-lockfile && ./pnpmw build)
 
 git clone https://github.com/WindustH/wish-app.git
-git clone https://github.com/WindustH/wish-core.git
-git -C wish-core checkout --detach "$(cat wish-app/core.rev)"
 cd wish-app
 cargo build --release --locked
 

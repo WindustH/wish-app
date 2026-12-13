@@ -4621,7 +4621,7 @@ dependencies = [
 
 [[package]]
 name = "wish-app"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -4670,6 +4670,7 @@ dependencies = [
 [[package]]
 name = "wish-core"
 version = "0.3.0"
+source = "git+https://github.com/WindustH/wish-core.git?rev=f785235225f4445683b0af2cf6424da0fc61ddeb#f785235225f4445683b0af2cf6424da0fc61ddeb"
 dependencies = [
  "base64 0.23.1",
  "futures-util",
@@ -4688,6 +4689,7 @@ dependencies = [
 [[package]]
 name = "wish-protocol"
 version = "0.3.0"
+source = "git+https://github.com/WindustH/wish-core.git?rev=f785235225f4445683b0af2cf6424da0fc61ddeb#f785235225f4445683b0af2cf6424da0fc61ddeb"
 dependencies = [
  "base64 0.23.1",
  "bytes",

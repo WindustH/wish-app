@@ -23,15 +23,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           path: wish-app
-      - name: Resolve runtime revision
-        id: runtime
-        shell: bash
-        run: echo "sha=$(tr -d '\r\n' < wish-app/core.rev)" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v7
-        with:
-          repository: ${{ vars.WISH_RUNTIME_REPOSITORY || 'WindustH/wish-core' }}
-          ref: ${{ steps.runtime.outputs.sha }}
-          path: wish-core
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -62,17 +53,21 @@ jobs:
           python3 -m pip install Pillow
           sudo apt-get update
           sudo apt-get install -y ffmpeg poppler-utils
+      - name: Locate the runtime for external source-level tests
+        if: ${{ inputs.test_repository != '' || vars.WISH_TEST_REPOSITORY != '' }}
+        working-directory: wish-app
+        run: |
+          manifest=$(cargo metadata --format-version 1 --locked | jq -er '.packages[] | select(.name=="wish-core") | .manifest_path')
+          echo "WISH_CORE_REPO=$(dirname "$manifest")" >> "$GITHUB_ENV"
       - name: Architecture boundaries
         if: ${{ inputs.test_repository != '' || vars.WISH_TEST_REPOSITORY != '' }}
         working-directory: wish-test
         env:
           WISH_APP_REPO: ${{ github.workspace }}/wish-app
-          WISH_CORE_REPO: ${{ github.workspace }}/wish-core
         run: python3 tools/check_architecture.py
       - name: External integration and black-box checks
         if: ${{ inputs.test_repository != '' || vars.WISH_TEST_REPOSITORY != '' }}
         working-directory: wish-test
         env:
           WISH_APP_REPO: ${{ github.workspace }}/wish-app
-          WISH_CORE_REPO: ${{ github.workspace }}/wish-core
         run: python3 run_tests.py core_engine server_api extensions library_media -q

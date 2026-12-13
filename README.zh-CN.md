@@ -42,3 +42,5 @@ wish
 ## 许可协议
 
 [MIT](LICENSE)
+
+单独构建服务端：`git clone https://github.com/WindustH/wish-app.git && cd wish-app && cargo build --locked --release`。Cargo 会自动拉取固定版本的 [Wish Core](https://github.com/WindustH/wish-core)，无需并排克隆。可选的 Web 界面见[部署说明](docs/user/deployment.md)。

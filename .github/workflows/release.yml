@@ -97,15 +97,6 @@ jobs:
         with:
           ref: ${{ steps.release.outputs.tag }}
           path: wish-app
-      - name: Resolve runtime revision
-        id: runtime
-        shell: bash
-        run: echo "sha=$(tr -d '\r\n' < wish-app/core.rev)" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v7
-        with:
-          repository: ${{ vars.WISH_RUNTIME_REPOSITORY || 'WindustH/wish-core' }}
-          ref: ${{ steps.runtime.outputs.sha }}
-          path: wish-core
 
       - name: Install Rust target
         run: rustup target add ${{ matrix.target }}

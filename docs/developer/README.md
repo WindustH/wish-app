@@ -1,11 +1,13 @@
 # Developer Notes
 
-`wish-app` builds the single Rust 2024 executable (`wish`). It depends on a
-separate [Wish Core](https://github.com/WindustH/wish-core) checkout at
-`../wish-core`. Check out the exact revision in `core.rev` to reproduce a build.
-The runtime can be built, tested, and embedded without this application.
-When changing both, commit Core first, then update the pin and Cargo.lock here.
- These notes cover how the engine is layered, how sessions and tools execute, and which invariants must hold when changing serialized types or schemas.
+`wish-app` builds the single Rust 2024 executable (`wish`). Cargo fetches
+[Wish Core](https://github.com/WindustH/wish-core) at the exact Git revision in
+`Cargo.toml`; `cargo build --locked` works from this repository alone.
+To upgrade Core, change `rev`, run `cargo update -p wish-core`, and commit both
+manifest and lockfile. For unpublished work use a local Cargo `[patch]` override,
+not a committed path dependency. The runtime builds independently.
+
+These notes cover how the engine is layered, how sessions and tools execute, and which invariants must hold when changing serialized types or schemas.
 
 For installation, `config.json`, or HTTP API usage, see the [User Guides](../user/README.md).
 

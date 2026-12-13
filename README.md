@@ -42,3 +42,5 @@ The complete offline manual is embedded in the executable: run `wish docs`, `wis
 ## License
 
 [MIT](LICENSE)
+
+Build just the server: `git clone https://github.com/WindustH/wish-app.git && cd wish-app && cargo build --locked --release`. Cargo fetches [Wish Core](https://github.com/WindustH/wish-core) automatically. See [deployment](docs/user/deployment.md) for the optional Web bundle.
