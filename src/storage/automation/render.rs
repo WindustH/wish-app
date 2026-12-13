@@ -114,7 +114,6 @@ impl Presentation {
     event: &Value,
   ) -> (String, String) {
     let wake = rule.mode == "wake";
-    let external = rule.kind == "external.received";
     let visible = rule.visible(event, owner, fields);
     let instruction = if rule.instruction.trim().is_empty() {
       String::new()
@@ -126,11 +125,13 @@ impl Presentation {
     } else {
       (String::new(), instruction)
     };
-    let tag = match (wake, external || rule.kind == "custom.emitted") {
-      (true, true) => "untrusted",
-      (false, true) => "context · untrusted",
-      (true, false) => "wake",
-      (false, false) => "context",
+    let tag = match (wake, rule.kind.as_str()) {
+      (true, "external.received") => "external",
+      (false, "external.received") => "context · external",
+      (true, "custom.emitted") => "custom",
+      (false, "custom.emitted") => "context · custom",
+      (true, _) => "wake",
+      (false, _) => "context",
     };
     let body = match self.format {
       Format::Template => fill(&self.template, event).unwrap_or_default(),
