@@ -43,6 +43,7 @@ enum Action {
 struct PolicyChange {
   allow_wake: Option<bool>,
   paused: Option<bool>,
+  unlimited: Option<bool>,
   hourly: Option<u32>,
   daily: Option<u32>,
   cooldown: Option<u32>,
@@ -52,6 +53,7 @@ impl PolicyChange {
     let policy = Policy {
       allow_wake: self.allow_wake.unwrap_or(current.allow_wake),
       paused: self.paused.unwrap_or(current.paused),
+      unlimited: self.unlimited.unwrap_or(current.unlimited),
       hourly: self.hourly.unwrap_or(current.hourly),
       daily: self.daily.unwrap_or(current.daily),
       cooldown: self.cooldown.unwrap_or(current.cooldown),
@@ -285,6 +287,7 @@ pub(crate) fn specification() -> Tool {
    "id":{"oneOf":[{"type":"integer"},{"type":"string"}]},
    "policy":{"type":"object","additionalProperties":false,"properties":{
       "allow_wake":{"type":"boolean"},"paused":{"type":"boolean"},
+      "unlimited":{"type":"boolean","description":"Skip hourly, daily and cooldown limits only. May incur unbounded charges."},
       "hourly":{"type":"integer","minimum":1,"maximum":60},"daily":{"type":"integer","minimum":1,"maximum":500},
       "cooldown":{"type":"integer","minimum":5,"maximum":86400}
    }},

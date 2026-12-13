@@ -15,6 +15,7 @@ type Result<T> = std::result::Result<T, Error>;
 pub(super) const SCHEMA:&str="
 CREATE TABLE IF NOT EXISTS auto_policy(owner TEXT PRIMARY KEY REFERENCES wish_objects(name) ON DELETE CASCADE,
  paused INTEGER NOT NULL DEFAULT 0, allow_wake INTEGER NOT NULL DEFAULT 0, hourly INTEGER NOT NULL DEFAULT 10, daily INTEGER NOT NULL DEFAULT 50, cooldown INTEGER NOT NULL DEFAULT 30, last INTEGER NOT NULL DEFAULT 0, hour INTEGER NOT NULL DEFAULT 0, day INTEGER NOT NULL DEFAULT 0, hcount INTEGER NOT NULL DEFAULT 0,dcount INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS auto_unlimited(owner TEXT PRIMARY KEY REFERENCES auto_policy(owner) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS auto_sub(id TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES auto_policy(owner) ON DELETE CASCADE,
  source TEXT REFERENCES wish_objects(name) ON DELETE CASCADE, rule TEXT NOT NULL,enabled INTEGER NOT NULL,agent INTEGER NOT NULL, due INTEGER, secret TEXT, dropped INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS auto_agent_token(sub TEXT PRIMARY KEY REFERENCES auto_sub(id) ON DELETE CASCADE);
@@ -69,13 +70,14 @@ pub(crate) struct Rule {
 pub(crate) struct Policy {
   pub paused: bool,
   pub allow_wake: bool,
+  pub unlimited: bool,
   pub hourly: u32,
   pub daily: u32,
   pub cooldown: u32,
 }
 impl Default for Policy {
   fn default() -> Self {
-    Self { paused: false, allow_wake: false, hourly: 10, daily: 50, cooldown: 30 }
+    Self { paused: false, allow_wake: false, unlimited: false, hourly: 10, daily: 50, cooldown: 30 }
   }
 }
 #[derive(Default)]
@@ -267,7 +269,9 @@ impl Transaction<'_> {
       self
         .sql
         .query_row(
-          "SELECT paused,allow_wake,hourly,daily,cooldown FROM auto_policy WHERE owner=?",
+          "SELECT paused,allow_wake,hourly,daily,cooldown,
+                  EXISTS(SELECT 1 FROM auto_unlimited WHERE owner=?1)
+           FROM auto_policy WHERE owner=?1",
           [key],
           |r| {
             Ok(Policy {
@@ -276,6 +280,7 @@ impl Transaction<'_> {
               hourly: r.get(2)?,
               daily: r.get(3)?,
               cooldown: r.get(4)?,
+              unlimited: r.get(5)?,
             })
           },
         )
@@ -285,6 +290,12 @@ impl Transaction<'_> {
   }
   pub(crate) fn set_policy(&mut self, key: &str, p: Policy) -> Result<()> {
     self.sql.execute("INSERT INTO auto_policy(owner,paused,allow_wake,hourly,daily,cooldown) VALUES(?,?,?,?,?,?) ON CONFLICT(owner) DO UPDATE SET paused=excluded.paused,allow_wake=excluded.allow_wake,hourly=excluded.hourly,daily=excluded.daily,cooldown=excluded.cooldown",params![key,p.paused,p.allow_wake,p.hourly,p.daily,p.cooldown])?;
+    // An opt-in row leaves existing policies, numeric limits and usage counters intact.
+    if p.unlimited {
+      self.sql.execute("INSERT OR IGNORE INTO auto_unlimited(owner) VALUES(?)", [key])?;
+    } else {
+      self.sql.execute("DELETE FROM auto_unlimited WHERE owner=?", [key])?;
+    }
     if p.paused || !p.allow_wake {
       self.hold(key)?;
     }
@@ -480,8 +491,8 @@ impl Transaction<'_> {
         Ok(Work::Notify(session_id(&key)))
       }
       _ => {
-        if !self.wake_allowed(&key)? {
-          self.defer_wake(id, "paused or activation budget reached")?;
+        if let Some(reason) = self.wake_blocker(&key)? {
+          self.defer_wake(id, &reason)?;
           return Ok(Work::More);
         }
         self.sql.execute("UPDATE auto_delivery SET status='starting' WHERE id=?", [id])?;
@@ -525,16 +536,31 @@ impl Transaction<'_> {
     self.sql.execute("UPDATE auto_delivery SET status='inbox',error=? WHERE id=? AND status IN ('wake','starting')",params![reason,id])?;
     Ok(())
   }
-  fn wake_allowed(&self, key: &str) -> Result<bool> {
-    let t = now() as i64;
-    Ok(self.sql.query_row("SELECT allow_wake AND NOT paused AND last+cooldown<=?2 AND (hour!=?2/3600 OR hcount<hourly) AND (day!=?2/86400 OR dcount<daily) FROM auto_policy WHERE owner=?1",params![key,t],|r|r.get(0)).optional()?.unwrap_or(false))
+  // Check both at dispatch and when claiming the event. A policy may change in between.
+  fn wake_blocker(&self, key: &str) -> Result<Option<String>> {
+    let reason = self
+      .sql
+      .query_row(
+        "SELECT CASE
+         WHEN paused THEN 'paused'
+         WHEN NOT allow_wake THEN 'wake disabled'
+         WHEN EXISTS(SELECT 1 FROM auto_unlimited WHERE owner=?1) THEN NULL
+         WHEN day=?2/86400 AND dcount>=daily THEN 'daily activation budget reached'
+         WHEN hour=?2/3600 AND hcount>=hourly THEN 'hourly activation budget reached'
+         WHEN last+cooldown>?2 THEN 'activation cooldown'
+       END FROM auto_policy WHERE owner=?1",
+        params![key, now() as i64],
+        |r| r.get(0),
+      )
+      .optional()?;
+    Ok(reason.unwrap_or_else(|| Some("wake disabled".into())))
   }
   pub(crate) fn take_events(&mut self, key: &str, wake: Option<i64>) -> Result<Vec<Value>> {
     if wake.is_none() && !self.automation.index.context.contains(key) {
       return Ok(vec![]);
     }
     if let Some(id) = wake {
-      if !self.wake_allowed(key)? || !self.sql.query_row("SELECT EXISTS(SELECT 1 FROM auto_delivery d JOIN auto_sub s ON s.id=d.sub WHERE s.owner=? AND d.id=? AND d.status='starting')",params![key,id],|r|r.get::<_,bool>(0))? {return Ok(vec![])}
+      if self.wake_blocker(key)?.is_some() || !self.sql.query_row("SELECT EXISTS(SELECT 1 FROM auto_delivery d JOIN auto_sub s ON s.id=d.sub WHERE s.owner=? AND d.id=? AND d.status='starting')",params![key,id],|r|r.get::<_,bool>(0))? {return Ok(vec![])}
       let t = now() as i64;
       self.sql.execute("UPDATE auto_policy SET last=?2, hcount=CASE WHEN hour=?2/3600 THEN hcount+1 ELSE 1 END,hour=?2/3600,dcount=CASE WHEN day=?2/86400 THEN dcount+1 ELSE 1 END,day=?2/86400 WHERE owner=?1",params![key,t])?;
     }
