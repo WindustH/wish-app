@@ -26,7 +26,7 @@ use std::{
   collections::{BTreeMap, HashMap},
   path::{Path, PathBuf},
   sync::{
-    Arc, Mutex, RwLock,
+    Arc, Mutex, RwLock, Weak,
     atomic::{AtomicUsize, Ordering},
   },
   time::{Duration, Instant},
@@ -181,7 +181,7 @@ impl McpConfig {
 }
 
 /// Why an MCP request could not be served.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum McpFailure {
   ShuttingDown,
   /// No such server or tool, or the server is switched off.
@@ -251,6 +251,34 @@ struct Settings {
   config: McpConfig,
   proxy: ProxyConfig,
   default_cwd: PathBuf,
+  // Publish provider bindings with their MCP configuration. A request that
+  // waited for admission cannot install a previous account's endpoint.
+  providers: Providers,
+}
+impl Settings {
+  fn provider_key(&self, id: &str) -> Option<&str> {
+    self.providers.get(id).filter(|p| p.config.enabled).map(|p| p.client.get_api_key())
+  }
+  fn unchanged(&self, previous: &Self, id: &str) -> bool {
+    let Some(server) = self.config.servers.get(id) else { return false };
+    if previous.config.servers.get(id) != Some(server) {
+      return false;
+    }
+    match server.transport {
+      McpTransport::Stdio => {
+        server.scope == McpScope::Session
+          || server.cwd.is_some()
+          || self.default_cwd == previous.default_cwd
+      }
+      McpTransport::Http => {
+        self.proxy.policy(server.proxy_enabled) == previous.proxy.policy(server.proxy_enabled)
+          && server
+            .auth_provider
+            .as_deref()
+            .is_none_or(|id| self.provider_key(id) == previous.provider_key(id))
+      }
+    }
+  }
 }
 
 #[derive(Clone, Hash, PartialEq, Eq)]
@@ -261,13 +289,13 @@ struct InstanceKey {
 }
 
 struct Instance {
+  catalog: Arc<CatalogSlot>,
   endpoint: Endpoint,
-  cwd: PathBuf,
   connection: tokio::sync::OnceCell<TrackedConnection>,
   last_used: Mutex<Instant>,
   active: AtomicUsize,
   // Also counts an instance whose handshake hasn't produced a connection yet.
-  _lifetime: TaskTrackerToken,
+  lifetime: TaskTrackerToken,
 }
 impl Instance {
   fn connection(&self) -> Option<&Connection> {
@@ -311,10 +339,58 @@ impl Drop for TrackedConnection {
 /// same tools, so listing them never needs a session's own instance.
 #[derive(Clone, Default)]
 struct ServerCatalog {
+  discovery: Weak<Discovery>,
   tools: Option<Vec<Value>>,
   server: Value,
   error: Option<Diagnostic>,
   checked_at: Option<u64>,
+}
+
+type Discovery = tokio::sync::OnceCell<Result<Vec<Value>, McpFailure>>;
+
+// An asynchronous write belongs to the configuration which admitted it, not to
+// whichever server happens to have the same ID when the response arrives.
+#[derive(Default)]
+struct CatalogSlot {
+  current: Mutex<ServerCatalog>,
+}
+impl CatalogSlot {
+  fn cached(&self) -> Option<Vec<Value>> {
+    self.current.lock().unwrap().tools.clone()
+  }
+  fn failed(&self, failure: &McpFailure) {
+    let mut catalog = self.current.lock().unwrap();
+    catalog.error = Some(failure.public().diagnostic());
+    catalog.checked_at = Some(crate::utils::time::Timestamp::now().0);
+  }
+  async fn discover(&self, connection: &Connection) -> Result<Vec<Value>, McpFailure> {
+    // Share failures only among callers already waiting for this list. A new
+    // listing, or a tools/list_changed notification, can refresh immediately.
+    let flight = {
+      let mut current = self.current.lock().unwrap();
+      if let Some(tools) = &current.tools {
+        return Ok(tools.clone());
+      }
+      current.discovery.upgrade().unwrap_or_else(|| {
+        let flight = Arc::new(Discovery::new());
+        current.discovery = Arc::downgrade(&flight);
+        flight
+      })
+    };
+    flight
+      .get_or_init(|| async {
+        let result = connection.list_tools().await.map_err(McpFailure::from);
+        let mut current = self.current.lock().unwrap();
+        if current.discovery.ptr_eq(&Arc::downgrade(&flight)) {
+          current.checked_at = Some(crate::utils::time::Timestamp::now().0);
+          current.tools = result.as_ref().ok().cloned();
+          current.error = result.as_ref().err().map(|error| error.public().diagnostic());
+        }
+        result
+      })
+      .await
+      .clone()
+  }
 }
 
 pub struct McpHub {
@@ -322,25 +398,25 @@ pub struct McpHub {
   closing: TaskTracker,
   settings: RwLock<Settings>,
   instances: Mutex<HashMap<InstanceKey, Arc<Instance>>>,
-  catalogs: Arc<Mutex<HashMap<String, ServerCatalog>>>,
+  catalogs: Mutex<HashMap<String, Arc<CatalogSlot>>>,
 }
 
 impl McpHub {
-  pub fn new(config: McpConfig, proxy: ProxyConfig, default_cwd: PathBuf) -> Self {
+  pub fn new(
+    config: McpConfig,
+    proxy: ProxyConfig,
+    default_cwd: PathBuf,
+    providers: &Providers,
+  ) -> Self {
     Self {
       closing: TaskTracker::new(),
-      settings: RwLock::new(Settings { config, proxy, default_cwd }),
+      settings: RwLock::new(Settings { config, proxy, default_cwd, providers: providers.clone() }),
       instances: Mutex::new(HashMap::new()),
-      catalogs: Arc::new(Mutex::new(HashMap::new())),
+      catalogs: Mutex::new(HashMap::new()),
     }
   }
 
-  fn resolve(
-    &self,
-    server: &McpServerConfig,
-    cwd: &Path,
-    providers: &Providers,
-  ) -> Result<Endpoint, McpFailure> {
+  fn resolve(&self, server: &McpServerConfig, cwd: &Path) -> Result<Endpoint, McpFailure> {
     let settings = self.settings.read().unwrap();
     Ok(match server.transport {
       McpTransport::Stdio => Endpoint::Stdio {
@@ -352,12 +428,8 @@ impl McpHub {
       McpTransport::Http => {
         let mut headers = server.headers.clone();
         if let Some(id) = &server.auth_provider {
-          let provider = providers
-            .get(id)
-            .filter(|provider| provider.config.enabled)
-            .ok_or(McpFailure::Connect)?;
-          headers
-            .insert("authorization".into(), format!("Bearer {}", provider.client.get_api_key()));
+          let key = settings.provider_key(id).ok_or(McpFailure::Connect)?;
+          headers.insert("authorization".into(), format!("Bearer {key}"));
         }
         Endpoint::Http {
           url: server.url.clone(),
@@ -378,7 +450,11 @@ impl McpHub {
       _ => {
         // Shared servers and config probes have no owning session.
         let cwd = self.settings.read().unwrap().default_cwd.clone();
-        if super::workspace::auto(&cwd) { std::env::current_dir().unwrap_or_else(|_| std::env::temp_dir()) } else { cwd }
+        if super::workspace::auto(&cwd) {
+          std::env::current_dir().unwrap_or_else(|_| std::env::temp_dir())
+        } else {
+          cwd
+        }
       }
     }
   }
@@ -398,12 +474,7 @@ impl McpHub {
 
   /// Lease a current instance before releasing the registry lock, so the reaper cannot
   /// retire it between lookup and use. A closed connection is replaced.
-  fn get_instance(
-    &self,
-    id: &str,
-    caller: &Caller,
-    providers: &Providers,
-  ) -> Result<(Busy, Duration), McpFailure> {
+  fn get_instance(&self, id: &str, caller: &Caller) -> Result<(Busy, Duration), McpFailure> {
     let mut instances = self.instances.lock().unwrap();
     if self.closing.is_closed() {
       return Err(McpFailure::ShuttingDown);
@@ -420,98 +491,62 @@ impl McpHub {
       return Ok((Busy::new(instance.clone()), timeout));
     }
     let cwd = self.start_directory(&server, Some(caller));
-    let endpoint = self.resolve(&server, &cwd, providers)?;
+    let endpoint = self.resolve(&server, &cwd)?;
     let instance = Arc::new(Instance {
+      catalog: self.catalogs.lock().unwrap().entry(id.to_owned()).or_default().clone(),
       endpoint,
-      cwd,
       connection: tokio::sync::OnceCell::new(),
       last_used: Mutex::new(Instant::now()),
       active: AtomicUsize::new(0),
-      _lifetime: self.closing.token(),
+      lifetime: self.closing.token(),
     });
     instances.insert(key, instance.clone());
     Ok((Busy::new(instance), timeout))
   }
 
-  /// The instance's connection, opened on first use. Opening lists the tools into the catalog.
-  async fn connect<'a>(
-    &self,
-    id: &str,
-    instance: &'a Instance,
-  ) -> Result<&'a Connection, McpFailure> {
-    let catalogs = self.catalogs.clone();
-    let result = instance
+  /// Keep handshake and discovery separate: an explicit tool listing must
+  /// not repeat a failed tools/list just because it opened the connection.
+  async fn connect(instance: &Instance) -> Result<&Connection, McpFailure> {
+    let catalog = &instance.catalog;
+    let tracked = instance
       .connection
       .get_or_try_init(|| async {
-        let stale = {
-          let (catalogs, server) = (Arc::downgrade(&catalogs), id.to_owned());
-          move || {
-            if let Some(catalogs) = catalogs.upgrade()
-              && let Some(catalog) = catalogs.lock().unwrap().get_mut(&server)
-            {
-              catalog.tools = None;
-            }
+        let weak = Arc::downgrade(catalog);
+        let stale = move || {
+          if let Some(slot) = weak.upgrade() {
+            let mut catalog = slot.current.lock().unwrap();
+            catalog.tools = None;
+            catalog.discovery = Weak::new();
           }
         };
-        let connection = Connection::open(&instance.endpoint, stale).await?;
-        let connection = TrackedConnection::new(connection, self.closing.token());
-        let tools = connection.get().list_tools().await;
-        let mut catalogs = catalogs.lock().unwrap();
-        let catalog = catalogs.entry(id.to_owned()).or_default();
-        catalog.server = connection.get().describe_server();
-        catalog.checked_at = Some(crate::utils::time::Timestamp::now().0);
-        match tools {
-          Ok(tools) => {
-            catalog.tools = Some(tools);
-            catalog.error = None;
-          }
-          Err(error) => catalog.error = Some(McpFailure::from(error).public().diagnostic()),
-        }
-        Ok::<_, McpError>(connection)
+        let connection =
+          Connection::open(&instance.endpoint, stale).await.map_err(McpFailure::from)?;
+        let connection =
+          TrackedConnection::new(connection, instance.lifetime.task_tracker().token());
+        catalog.current.lock().unwrap().server = connection.get().describe_server();
+        Ok::<_, McpFailure>(connection)
       })
-      .await;
-    match result {
-      Ok(connection) => Ok(connection.get()),
-      Err(error) => {
-        let mut catalogs = self.catalogs.lock().unwrap();
-        let catalog = catalogs.entry(id.to_owned()).or_default();
-        let failure = McpFailure::from(error);
-        catalog.error = Some(failure.public().diagnostic());
-        catalog.checked_at = Some(crate::utils::time::Timestamp::now().0);
-        Err(failure)
-      }
-    }
+      .await
+      .inspect_err(|error| catalog.failed(error))?;
+    Ok(tracked.get())
   }
 
   /// A server's tools: from the catalog, or read through the caller's instance when unknown.
-  async fn get_tools(
-    &self,
-    id: &str,
-    caller: &Caller,
-    providers: &Providers,
-  ) -> Result<Vec<Value>, McpFailure> {
-    let cached = || self.catalogs.lock().unwrap().get(id).and_then(|c| c.tools.clone());
-    if let Some(tools) = cached() {
+  async fn get_tools(&self, id: &str, caller: &Caller) -> Result<Vec<Value>, McpFailure> {
+    {
+      let _instances = self.instances.lock().unwrap();
       self.find_server(id)?;
-      return Ok(tools);
+      if let Some(tools) = self.catalogs.lock().unwrap().get(id).and_then(|slot| slot.cached()) {
+        return Ok(tools);
+      }
     }
-    let (busy, _) = self.get_instance(id, caller, providers)?;
-    let connection = self.connect(id, &busy.0).await?;
-    if let Some(tools) = cached() {
-      return Ok(tools);
-    }
-    let tools = connection.list_tools().await?;
-    self.catalogs.lock().unwrap().entry(id.to_owned()).or_default().tools = Some(tools.clone());
-    Ok(tools)
+    let (busy, _) = self.get_instance(id, caller)?;
+    let connection = Self::connect(&busy.0).await?;
+    busy.0.catalog.discover(connection).await
   }
 
   /// Every enabled server with its tools, each summarized by the first line of its description.
-  pub async fn list(
-    &self,
-    caller: &Caller,
-    providers: &Providers,
-    only: Option<&str>,
-  ) -> Result<Vec<Value>, McpFailure> {
+  pub async fn list(&self, caller: &Caller, only: Option<&str>) -> Result<Vec<Value>, McpFailure> {
     let ids: Vec<String> = {
       let settings = self.settings.read().unwrap();
       settings
@@ -527,7 +562,7 @@ impl McpHub {
     }
     use futures_util::StreamExt;
     let listed = futures_util::stream::iter(ids.into_iter().map(|id| async move {
-      match self.get_tools(&id, caller, providers).await {
+      match self.get_tools(&id, caller).await {
         Ok(tools) => json!({"server": id, "tools": tools.iter().map(|tool| json!({
           "name": tool["name"],
           "description": tool["description"].as_str().and_then(|d| d.lines().map(str::trim).find(|l| !l.is_empty())),
@@ -547,10 +582,9 @@ impl McpHub {
     id: &str,
     tool: &str,
     caller: &Caller,
-    providers: &Providers,
   ) -> Result<Value, McpFailure> {
     self
-      .get_tools(id, caller, providers)
+      .get_tools(id, caller)
       .await?
       .into_iter()
       .find(|candidate| candidate["name"] == tool)
@@ -564,26 +598,39 @@ impl McpHub {
     tool: &str,
     arguments: Map<String, Value>,
     caller: &Caller,
-    providers: &Providers,
   ) -> Result<Value, McpFailure> {
-    let (busy, timeout) = self.get_instance(id, caller, providers)?;
-    let connection = self.connect(id, &busy.0).await?;
+    let (busy, timeout) = self.get_instance(id, caller)?;
+    let opening = busy.0.connection().is_none();
+    let connection = Self::connect(&busy.0).await?;
+    if opening && busy.0.catalog.current.lock().unwrap().tools.is_none() {
+      // Direct calls can still work without discovery. The catalog records
+      // any error for settings; do not make a failed list a call failure.
+      let _ = busy.0.catalog.discover(connection).await;
+    }
     Ok(connection.call_tool(tool, arguments, timeout).await?)
   }
 
   /// Opens a connection of its own to a server, reads its tools into the catalog and closes it: the
   /// check behind the settings page's button.
-  pub async fn check(&self, id: &str, providers: &Providers) -> Result<Value, McpFailure> {
-    let server =
-      self.settings.read().unwrap().config.servers.get(id).cloned().ok_or(McpFailure::NotFound)?;
-    let cwd = self.start_directory(&server, None);
-    let endpoint = self.resolve(&server, &cwd, providers)?;
-    let lifetime = {
+  pub async fn check(&self, id: &str) -> Result<Value, McpFailure> {
+    let (endpoint, slot, lifetime) = {
       let _instances = self.instances.lock().unwrap();
       if self.closing.is_closed() {
         return Err(McpFailure::ShuttingDown);
       }
-      self.closing.token()
+      let server = self
+        .settings
+        .read()
+        .unwrap()
+        .config
+        .servers
+        .get(id)
+        .cloned()
+        .ok_or(McpFailure::NotFound)?;
+      let cwd = self.start_directory(&server, None);
+      let endpoint = self.resolve(&server, &cwd)?;
+      let slot = self.catalogs.lock().unwrap().entry(id.to_owned()).or_default().clone();
+      (endpoint, slot, self.closing.token())
     };
     let opened = Connection::open(&endpoint, || {}).await;
     let mut catalog = ServerCatalog {
@@ -615,7 +662,7 @@ impl McpHub {
         Err(failure)
       }
     };
-    self.catalogs.lock().unwrap().insert(id.to_owned(), catalog);
+    *slot.current.lock().unwrap() = catalog;
     result
   }
 
@@ -634,7 +681,8 @@ impl McpHub {
     ids
       .iter()
       .map(|id| {
-        let catalog = catalogs.get(id).cloned().unwrap_or_default();
+        let catalog =
+          catalogs.get(id).map(|slot| slot.current.lock().unwrap().clone()).unwrap_or_default();
         let live: Vec<_> = instances
           .iter()
           .filter(|(server, instance)| {
@@ -672,28 +720,12 @@ impl McpHub {
     default_cwd: PathBuf,
     providers: &Providers,
   ) {
-    // Publish new settings and retire old instances in the same admission order as lookup.
+    let next = Settings { config, proxy, default_cwd, providers: providers.clone() };
     let mut instances = self.instances.lock().unwrap();
-    let previous = {
-      let mut settings = self.settings.write().unwrap();
-      let previous = std::mem::replace(&mut settings.config, config);
-      settings.proxy = proxy;
-      settings.default_cwd = default_cwd;
-      previous
-    };
-    let current = self.settings.read().unwrap().config.clone();
-    {
-      let mut catalogs = self.catalogs.lock().unwrap();
-      catalogs.retain(|id, _| {
-        current.servers.get(id) == previous.servers.get(id) && current.servers.contains_key(id)
-      });
-    }
-    instances.retain(|key, instance| {
-      current.servers.get(&key.server).filter(|server| server.enabled).is_some_and(|server| {
-        previous.servers.get(&key.server) == Some(server)
-          && self.resolve(server, &instance.cwd, providers).is_ok_and(|e| e == instance.endpoint)
-      })
-    });
+    let mut settings = self.settings.write().unwrap();
+    self.catalogs.lock().unwrap().retain(|id, _| next.unchanged(&settings, id));
+    instances.retain(|key, _| next.unchanged(&settings, &key.server));
+    *settings = next;
   }
 
   /// Closes instances nobody has called for their server's idle time, and ones already closed.

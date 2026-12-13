@@ -1,16 +1,14 @@
 //! Session MCP commands and the operator's settings view.
 use super::bridge_access::CommandSource;
 use crate::application::error::ApplicationError;
-use crate::application::{app::App, mcp::Caller, provider::Providers};
+use crate::application::{app::App, mcp::Caller};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
 
-/// The session a bridge request speaks for, when its MCP switch is on, and the providers as they
-/// stand.
+/// The session a bridge request speaks for, when its MCP switch is on.
 struct AdmittedCaller {
   caller: Caller,
-  providers: Providers,
   _admission: tokio::sync::OwnedRwLockReadGuard<()>,
 }
 async fn admit(
@@ -28,7 +26,6 @@ async fn admit(
   }
   Ok(AdmittedCaller {
     caller: Caller { session: descriptor.id, cwd: descriptor.cwd },
-    providers: app.get_providers(),
     _admission: slot.admit()?,
   })
 }
@@ -43,7 +40,7 @@ pub(crate) async fn servers(
   query: ServersQuery,
 ) -> Result<Value, ApplicationError> {
   let admitted = admit(&app, source).await?;
-  let list = app.mcp.list(&admitted.caller, &admitted.providers, query.server.as_deref());
+  let list = app.mcp.list(&admitted.caller, query.server.as_deref());
   Ok(json!(app.lifecycle.until_shutdown(list).await??))
 }
 
@@ -58,8 +55,7 @@ pub(crate) async fn tool(
   query: ToolQuery,
 ) -> Result<Value, ApplicationError> {
   let admitted = admit(&app, source).await?;
-  let tool =
-    app.mcp.describe_tool(&query.server, &query.name, &admitted.caller, &admitted.providers);
+  let tool = app.mcp.describe_tool(&query.server, &query.name, &admitted.caller);
   Ok(app.lifecycle.until_shutdown(tool).await??)
 }
 
@@ -80,13 +76,7 @@ pub(crate) async fn call(
   input: CallInput,
 ) -> Result<Value, ApplicationError> {
   let admitted = admit(&app, source).await?;
-  let call = app.mcp.call(
-    &input.server,
-    &input.tool,
-    input.arguments,
-    &admitted.caller,
-    &admitted.providers,
-  );
+  let call = app.mcp.call(&input.server, &input.tool, input.arguments, &admitted.caller);
   let mut result = app.lifecycle.until_shutdown(call).await??;
   let directory = std::path::absolute(app.data_dir.mcp_files(&admitted.caller.session))
     .map_err(ApplicationError::internal)?;
@@ -114,6 +104,5 @@ pub async fn list(app: Arc<App>) -> Value {
 /// Connects to a server on a connection of its own and lists its tools.
 pub async fn check(app: Arc<App>, id: String) -> Result<Value, ApplicationError> {
   app.lifecycle.require_open()?;
-  let providers = app.get_providers();
-  Ok(app.lifecycle.until_shutdown(app.mcp.check(&id, &providers)).await??)
+  Ok(app.lifecycle.until_shutdown(app.mcp.check(&id)).await??)
 }

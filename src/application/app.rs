@@ -172,7 +172,12 @@ impl App {
     }
     let (events, _) = tokio::sync::broadcast::channel(256);
     let bearer_token = config.bearer_token_env.as_ref().map(|key| read_secret(key)).transpose()?;
-    let mcp = McpHub::new(config.mcp.clone(), config.proxy.clone(), config.defaults.cwd.clone());
+    let mcp = McpHub::new(
+      config.mcp.clone(),
+      config.proxy.clone(),
+      config.defaults.cwd.clone(),
+      &providers,
+    );
     let bridge = Bridge::new(&data_dir);
     let app = Arc::new(Self {
       cooldowns,
