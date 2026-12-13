@@ -305,6 +305,9 @@ pub async fn set_tools(
   if previous.event && !next.event {
     let key = crate::session::Session::build_key(&id);
     blocking(move || Ok(app.storage.transaction(move |t| t.revoke_agent_rules(&key))?)).await?;
+  } else if previous.event_permissions.issue_token && !next.event_permissions.issue_token {
+    let key = crate::session::Session::build_key(&id);
+    blocking(move || Ok(app.storage.transaction(move |t| t.revoke_agent_tokens(&key))?)).await?;
   }
   slot.switch_tools(changes).await?;
   let mut target = session.get_config().clone();

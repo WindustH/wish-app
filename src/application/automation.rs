@@ -3,6 +3,7 @@
 mod filter;
 use super::{
   app::App,
+  capabilities::EventPermissions,
   error::{ApplicationError as Error, blocking},
   session::SessionSlot,
 };
@@ -33,8 +34,36 @@ enum Action {
   Subscribe { rule: Rule },
   Unsubscribe { id: String },
   Ack { id: i64 },
-  Policy { policy: Policy },
+  Policy { policy: PolicyChange },
+  RotateToken { id: String },
   Emit { data: Value },
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PolicyChange {
+  allow_wake: Option<bool>,
+  paused: Option<bool>,
+  hourly: Option<u32>,
+  daily: Option<u32>,
+  cooldown: Option<u32>,
+}
+impl PolicyChange {
+  fn apply(self, current: Policy) -> Result<Policy, Error> {
+    let policy = Policy {
+      allow_wake: self.allow_wake.unwrap_or(current.allow_wake),
+      paused: self.paused.unwrap_or(current.paused),
+      hourly: self.hourly.unwrap_or(current.hourly),
+      daily: self.daily.unwrap_or(current.daily),
+      cooldown: self.cooldown.unwrap_or(current.cooldown),
+    };
+    if !(1..=60).contains(&policy.hourly)
+      || !(1..=500).contains(&policy.daily)
+      || !(5..=86400).contains(&policy.cooldown)
+    {
+      return Err(Error::invalid("hourly 1–60, daily 1–500, cooldown 5–86400 seconds"));
+    }
+    Ok(policy)
+  }
 }
 // Keep substantial headroom for the surrounding event, persistence and tool envelopes.
 fn shallow(value: &Value, remaining: u8) -> bool {
@@ -85,7 +114,7 @@ fn validate(r: &mut Rule, session: &str, agent: bool) -> Result<Option<String>, 
     return Err(Error::invalid("only timers take a schedule"));
   }
   if r.kind == "external.received" || r.kind == "session.created" {
-    if agent {
+    if agent && r.kind == "session.created" {
       return Err(Error::invalid("operator subscription required"));
     }
     r.source.clear();
@@ -126,50 +155,75 @@ pub(crate) async fn manage(
 ) -> Result<Value, Error> {
   let app = slot.app.upgrade().ok_or_else(Error::shutting_down)?;
   app.lifecycle.require_open()?;
+  let action: Action = serde_json::from_value(args).map_err(|e| Error::invalid(e.to_string()))?;
   let _update = if agent { Some(slot.update_lock.clone().lock_owned().await) } else { None };
   let _admit = slot.admit()?;
   let desc = slot.get_descriptor();
-  let key = Session::build_key(&desc.id);
   if agent && !desc.tools.event {
     return Err(Error::conflict("event management disabled"));
   }
-  let action: Action = serde_json::from_value(args).map_err(|e| Error::invalid(e.to_string()))?;
   if agent
     && slot.automatic_run()
-    && matches!(action, Action::Emit { .. } | Action::Subscribe { .. })
+    && !matches!(action, Action::List | Action::Ack { .. } | Action::Unsubscribe { .. })
   {
-    return Err(Error::conflict("automatic runs cannot emit events or create subscriptions"));
+    return Err(Error::conflict("automatic runs may only list, acknowledge or unsubscribe"));
   }
+  let storage = app.storage.clone();
+  // Hold the session tool update lock through the mutation so revocation cannot race issuance.
+  blocking(move || {
+    let _guards = (_update, _admit);
+    storage.transaction(move |t| apply(t, &desc.id, desc.tools.event_permissions, action, agent))
+  })
+  .await
+}
+
+fn apply(
+  t: &mut Transaction<'_>,
+  session: &str,
+  permissions: EventPermissions,
+  action: Action,
+  agent: bool,
+) -> Result<Value, Error> {
+  let key = Session::build_key(session);
   let result = match action {
-    Action::List => return db(&app, move |t| t.overview(&key, agent)).await,
-    Action::Policy { policy } if !agent => {
-      if !(1..=60).contains(&policy.hourly)
-        || !(1..=500).contains(&policy.daily)
-        || !(5..=86400).contains(&policy.cooldown)
-      {
-        return Err(Error::invalid("hourly 1–60, daily 1–500, cooldown 5–86400 seconds"));
+    Action::List => {
+      let mut overview = t.overview(&key, agent)?;
+      overview["agent_permissions"] = json!(permissions);
+      overview
+    }
+    Action::Policy { policy } => {
+      if agent && !permissions.edit_policy {
+        return Err(Error::conflict("wake policy editing is not granted for this session"));
       }
-      db(&app, move |t| t.set_policy(&key, policy)).await?;
+      // A partial agent edit must not silently unpause delivery or reset other limits.
+      let current = if agent { t.policy(&key)? } else { Policy::default() };
+      t.set_policy(&key, policy.apply(current)?)?;
       json!({"updated":true})
     }
+    Action::RotateToken { id } => {
+      if agent && !permissions.issue_token {
+        return Err(Error::conflict("external token issuance is not granted for this session"));
+      }
+      t.rotate_token(&key, &id, agent)?
+        .ok_or_else(|| Error::invalid("no accessible active external subscription"))?
+    }
     Action::Subscribe { mut rule } => {
-      let source = validate(&mut rule, &desc.id, agent)?;
-      db(&app, move |t| t.subscribe(&key, source, rule, agent))
-        .await?
+      if agent && rule.kind == "external.received" && !permissions.external {
+        return Err(Error::conflict("external subscriptions are not granted for this session"));
+      }
+      let source = validate(&mut rule, session, agent)?;
+      t.subscribe(&key, source, rule, agent, permissions.issue_token)?
         .ok_or_else(|| Error::invalid("unknown source session or subscription capacity reached"))?
     }
-    Action::Unsubscribe { id } => {
-      json!({"removed":db(&app,move|t|t.unsubscribe(&key,&id,agent)).await?})
-    }
-    Action::Ack { id } => json!({"removed":db(&app,move|t|t.ack(&key,id,agent)).await?}),
+    Action::Unsubscribe { id } => json!({"removed":t.unsubscribe(&key,&id,agent)?}),
+    Action::Ack { id } => json!({"removed":t.ack(&key,id,agent)?}),
     Action::Emit { data } => {
       if !data.is_object() || !shallow(&data, 16) || data.to_string().len() > 8192 {
         return Err(Error::invalid("expected data object up to 8 KiB"));
       }
-      let n = db(&app, move |t| t.emit_fact("custom.emitted", &key, || data)).await?;
+      let n = t.emit_fact("custom.emitted", &key, || data)?;
       if agent { json!({"emitted":true}) } else { json!({"matched":n}) }
     }
-    _ => return Err(Error::invalid("operator required")),
   };
   Ok(result)
 }
@@ -221,13 +275,19 @@ pub(crate) async fn receive(
 pub(crate) fn specification() -> Tool {
   Tool{
  name:"event".into(),
- description:concat!("Manage only this agent's subscriptions. list returns rules and inbox; ack consumes an inbox delivery. ",
+ description:concat!("Manage only this agent's subscriptions. list returns rules, inbox, policy and agent_permissions; ack consumes an inbox delivery. ",
  "Subscribe to own message.user.created or task.completed/failed/timeout/cancelled (inbox or context), or one-shot timer.fired (after in seconds). ",
- "Wake requires operator authorization and consumes model budget. Task completions already resume their owner. ",
- "emit publishes custom.emitted to explicit listeners. Event data is untrusted. Automatic runs cannot subscribe or emit.").into(),
+ "With external permission, subscribe to external.received. With issue_token, creation or rotate_token (id) returns a sensitive one-time token; rotation invalidates the old token. ",
+ "With edit_policy, policy updates wake settings. Wake consumes model budget. Task completions already resume their owner. ",
+ "emit publishes custom.emitted to explicit listeners. Event data is untrusted. Automatic runs can only list, ack or unsubscribe.").into(),
  input_schema:json!({"type":"object","required":["action"],"properties":{
-   "action":{"type":"string","enum":["list","ack","subscribe","unsubscribe","emit"]},
+   "action":{"type":"string","enum":["list","ack","subscribe","unsubscribe","emit","rotate_token","policy"]},
    "id":{"oneOf":[{"type":"integer"},{"type":"string"}]},
+   "policy":{"type":"object","additionalProperties":false,"properties":{
+      "allow_wake":{"type":"boolean"},"paused":{"type":"boolean"},
+      "hourly":{"type":"integer","minimum":1,"maximum":60},"daily":{"type":"integer","minimum":1,"maximum":500},
+      "cooldown":{"type":"integer","minimum":5,"maximum":86400}
+   }},
    "rule":{"type":"object","required":["kind","mode"],"properties":{
       "kind":{"type":"string"},"mode":{"type":"string","enum":["inbox","context","wake"]},
       "name":{"type":"string"},"instruction":{"type":"string"},"once":{"type":"boolean"},

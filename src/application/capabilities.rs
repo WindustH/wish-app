@@ -2,6 +2,15 @@
 use crate::capability::Capability;
 use serde::{Deserialize, Serialize};
 
+/// User delegation is independent of the wake policy. Replacing a policy cannot grant access.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EventPermissions {
+  pub external: bool,
+  pub issue_token: bool,
+  pub edit_policy: bool,
+}
+
 /// How an enabled capability is presented to the model.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -60,7 +69,9 @@ macro_rules! tool_settings {
     deserialize_tool_settings!(ToolChanges { $( $name: Option<$kind>, )* });
     impl ToolSwitches {
       pub fn apply_changes(&self, changes: &ToolChanges) -> Self {
-        Self { $( $name: changes.$name.clone().unwrap_or_else(|| self.$name.clone()), )* }
+        let mut next = Self { $( $name: changes.$name.clone().unwrap_or_else(|| self.$name.clone()), )* };
+        if !next.event { next.event_permissions = EventPermissions::default(); }
+        next
       }
     }
     impl From<ToolSwitches> for ToolChanges {
@@ -83,6 +94,7 @@ tool_settings! {
   /// The simple `shell` tool and session task commands.
   pub shell: bool,
   #[serde(default)] pub event:bool,
+  #[serde(default)] pub event_permissions: EventPermissions,
   #[serde(default="command_delivery")] pub event_delivery:ToolDelivery,
   #[serde(default)] pub script_permissions: super::script::permissions::Permissions,
   #[serde(default = "command_delivery")]

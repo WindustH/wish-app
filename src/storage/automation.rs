@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS auto_policy(owner TEXT PRIMARY KEY REFERENCES wish_ob
  paused INTEGER NOT NULL DEFAULT 0, allow_wake INTEGER NOT NULL DEFAULT 0, hourly INTEGER NOT NULL DEFAULT 10, daily INTEGER NOT NULL DEFAULT 50, cooldown INTEGER NOT NULL DEFAULT 30, last INTEGER NOT NULL DEFAULT 0, hour INTEGER NOT NULL DEFAULT 0, day INTEGER NOT NULL DEFAULT 0, hcount INTEGER NOT NULL DEFAULT 0,dcount INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS auto_sub(id TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES auto_policy(owner) ON DELETE CASCADE,
  source TEXT REFERENCES wish_objects(name) ON DELETE CASCADE, rule TEXT NOT NULL,enabled INTEGER NOT NULL,agent INTEGER NOT NULL, due INTEGER, secret TEXT, dropped INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS auto_agent_token(sub TEXT PRIMARY KEY REFERENCES auto_sub(id) ON DELETE CASCADE);
 CREATE INDEX IF NOT EXISTS auto_by_owner ON auto_sub(owner);
 CREATE INDEX IF NOT EXISTS auto_by_source ON auto_sub(source);
 CREATE INDEX IF NOT EXISTS auto_due ON auto_sub(due) WHERE enabled=1 AND due IS NOT NULL;
@@ -230,6 +231,37 @@ impl Transaction<'_> {
     self.refresh_routes = true;
     self.signal_events = true;
   }
+  pub(crate) fn revoke_agent_tokens(&self, key: &str) -> Result<()> {
+    // A user may have rotated a token on an agent-created rule since delegation.
+    // Revoke only credentials actually issued to the agent, never a user's replacement.
+    self.sql.execute(
+      "UPDATE auto_sub SET secret=NULL WHERE owner=? AND id IN (SELECT sub FROM auto_agent_token)",
+      [key],
+    )?;
+    self.sql.execute(
+      "DELETE FROM auto_agent_token WHERE sub IN (SELECT id FROM auto_sub WHERE owner=?)",
+      [key],
+    )?;
+    Ok(())
+  }
+  pub(crate) fn rotate_token(&self, key: &str, id: &str, agent: bool) -> Result<Option<Value>> {
+    let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let digest = crate::storage::blobs::blob_id(token.as_bytes());
+    let changed = self.sql.execute(
+      "UPDATE auto_sub SET secret=? WHERE owner=? AND id=? AND enabled=1 AND (NOT ? OR agent=1)
+       AND json_extract(rule,'$.kind')='external.received'",
+      params![digest, key, id, agent],
+    )?;
+    if changed == 0 {
+      return Ok(None);
+    }
+    if agent {
+      self.sql.execute("INSERT OR IGNORE INTO auto_agent_token(sub) VALUES(?)", [id])?;
+    } else {
+      self.sql.execute("DELETE FROM auto_agent_token WHERE sub=?", [id])?;
+    }
+    Ok(Some(json!({"id":id, "token":token})))
+  }
   pub(crate) fn policy(&self, key: &str) -> Result<Policy> {
     Ok(
       self
@@ -276,20 +308,21 @@ impl Transaction<'_> {
     source: Option<String>,
     rule: Rule,
     agent: bool,
+    issue_token: bool,
   ) -> Result<Option<Value>> {
     if self.sql.query_row("SELECT (SELECT count(*) FROM auto_sub)>=2048 OR (SELECT count(*) FROM auto_sub WHERE owner=?1)>=64 OR (?2 IS NOT NULL AND NOT EXISTS(SELECT 1 FROM wish_objects WHERE name=?2))",params![key,source],|r|r.get::<_,bool>(0))? {return Ok(None)}
     let id = Uuid::new_v4().to_string();
-    let secret = (rule.kind == "external.received")
-      .then(|| format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()));
-    let digest = secret.as_ref().map(|s| crate::storage::blobs::blob_id(s.as_bytes()));
     let due = (rule.kind == "timer.fired").then(|| (now() + rule.after) as i64);
     self.sql.execute("INSERT OR IGNORE INTO auto_policy(owner) VALUES(?)", [key])?;
     self.sql.execute(
-      "INSERT INTO auto_sub(id,owner,source,rule,enabled,agent,due,secret) VALUES(?,?,?,?,1,?,?,?)",
-      params![id, key, source, serde_json::to_string(&rule)?, agent, due, digest],
+      "INSERT INTO auto_sub(id,owner,source,rule,enabled,agent,due) VALUES(?,?,?,?,1,?,?)",
+      params![id, key, source, serde_json::to_string(&rule)?, agent, due],
     )?;
     self.changed();
-    Ok(Some(json!({"id":id,"token":secret})))
+    if rule.kind == "external.received" && (!agent || issue_token) {
+      return self.rotate_token(key, &id, agent);
+    }
+    Ok(Some(json!({"id":id,"token":null})))
   }
   pub(crate) fn revoke_agent_rules(&mut self, key: &str) -> Result<()> {
     if self.sql.execute("DELETE FROM auto_sub WHERE owner=? AND agent=1", [key])? > 0 {
@@ -313,7 +346,7 @@ impl Transaction<'_> {
   pub(crate) fn overview(&self, key: &str, agent: bool) -> Result<Value> {
     let mut subs = vec![];
     let mut inbox = vec![];
-    let mut q=self.sql.prepare("SELECT id,rule,enabled,agent,due,dropped FROM auto_sub WHERE owner=? AND (NOT ? OR agent=1) ORDER BY rowid DESC")?;
+    let mut q=self.sql.prepare("SELECT id,rule,enabled,agent,due,dropped,secret IS NOT NULL FROM auto_sub WHERE owner=? AND (NOT ? OR agent=1) ORDER BY rowid DESC")?;
     let mut rows = q.query(params![key, agent])?;
     while let Some(row) = rows.next()? {
       let mut rule: Value = serde_json::from_str(&row.get::<_, String>(1)?)?;
@@ -322,6 +355,9 @@ impl Transaction<'_> {
       rule["agent"] = json!(row.get::<_, bool>(3)?);
       rule["due"] = json!(row.get::<_, Option<i64>>(4)?);
       rule["dropped"] = json!(row.get::<_, i64>(5)?);
+      if rule["kind"] == "external.received" {
+        rule["has_token"] = json!(row.get::<_, bool>(6)?);
+      }
       subs.push(rule);
     }
     let mut q=self.sql.prepare("SELECT d.id,d.sub,d.status,d.error,e.body FROM auto_sub s JOIN auto_delivery d ON d.sub=s.id JOIN auto_event e ON e.id=d.event WHERE s.owner=? AND d.status NOT IN ('filter','starting') AND (NOT ? OR s.agent=1) ORDER BY d.id LIMIT 100")?;

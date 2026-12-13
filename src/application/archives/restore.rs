@@ -435,6 +435,7 @@ fn safe_descriptor(app: &App, mut desc: Descriptor, package: &Package) -> Descri
     skills: false,
     directories: vec![],
   };
+  desc.tools.event_permissions = Default::default();
   desc.shell_override = None;
   if desc.created_by.as_ref().is_some_and(|id| !package.members.contains_key(id)) {
     desc.created_by = None;

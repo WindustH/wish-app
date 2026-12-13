@@ -23,7 +23,15 @@ async fn execute(command: &str, name: &str, mut args: Vec<String>) -> Result<(),
     println!(
       "{}",
       if name == "event" {
-        r#"wish event list | --schema | --json '{"action":"subscribe","rule":{"kind":"timer.fired","mode":"wake","after":600}}' | --stdin"#
+        r#"wish event list     Show your rules, inbox, policy and agent_permissions.
+wish event --schema | --json '<arguments>' | --stdin
+Example: wish event --json '{"action":"subscribe","rule":{"kind":"timer.fired","mode":"wake","after":600}}'
+Only with the matching session grant in Built-in tools → Event:
+  external:    wish event --json '{"action":"subscribe","rule":{"kind":"external.received","mode":"inbox"}}'
+  issue_token: wish event --json '{"action":"rotate_token","id":"SUBSCRIPTION_ID"}'
+  edit_policy: wish event --json '{"action":"policy","policy":{"allow_wake":true}}'
+External tokens are sensitive and only returned on creation (if granted) or rotation. Rotation invalidates the old token.
+POST /api/event-sources/{id}/events with the subscription bearer token, not a session token. Wake-ups may incur charges."#
       } else if name == "browser" {
         include_str!("help/browser.txt")
       } else if name == "blob" {
