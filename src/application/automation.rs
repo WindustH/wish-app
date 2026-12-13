@@ -367,7 +367,7 @@ pub(crate) struct External {
   id: String,
   #[serde(rename = "type")]
   kind: String,
-  data: Value,
+  data: Option<Value>,
 }
 pub(crate) async fn receive(
   app: Arc<App>,
@@ -378,6 +378,7 @@ pub(crate) async fn receive(
   if token.len() != 64 {
     return Err(Error::unauthorized());
   }
+  let mut data = input.data.unwrap_or_else(|| json!({}));
   if input.specversion != "1.0"
     || input.id.trim().is_empty()
     || input.id.chars().any(char::is_control)
@@ -385,13 +386,14 @@ pub(crate) async fn receive(
     || input.id.len() > 128
     || input.kind.len() > 128
     || input.kind.trim().is_empty()
-    || !input.data.is_object()
-    || !shallow(&input.data, 16)
-    || input.data.to_string().len() > 8192
+    || !data.is_object()
+    || !shallow(&data, 16)
+    || data.to_string().len() > 8192
   {
-    return Err(Error::invalid("expected CloudEvents 1.0 id, type, and data object up to 8 KiB"));
+    return Err(Error::invalid(
+      "expected CloudEvents 1.0 id, type, and optional data object up to 8 KiB",
+    ));
   }
-  let mut data = input.data;
   data["external_type"] = json!(input.kind);
   let r = db(&app, move |t| t.external(&id, &token, &input.id, data)).await?;
   let status = match r {

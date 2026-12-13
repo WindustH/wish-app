@@ -155,12 +155,12 @@ fn conversation(instruction: Option<Message>, messages: Vec<Message>) -> Vec<Mes
         && prev["subscription"] == metadata["subscription"]
         && let [ContentBlock::Text { text: line }] = content.as_slice()
         && let [ContentBlock::Text { text }] = blocks.as_mut_slice()
-        && let Some((tag, value)) = line.split_once("] ")
-        && tag.starts_with('[')
-        && text.contains(&format!("{tag}] "))
       {
-        text.push('\n');
-        text.push_str(value);
+        // A template can itself start with brackets. Never parse the rendered text.
+        if !text.is_empty() && !line.is_empty() {
+          text.push('\n');
+        }
+        text.push_str(line);
         continue;
       }
     }
@@ -183,7 +183,7 @@ fn project_events(messages: &mut [Message], last: Option<u64>) {
     *count += 1;
     if view["since"].as_u64() != last && view["keep"].as_u64().is_some_and(|keep| *count > keep) {
       metadata["event_retired"] = serde_json::Value::Bool(true);
-      *content = vec![ContentBlock::Text { text: "[event]".into() }];
+      *content = vec![ContentBlock::Text { text: String::new() }];
     }
   }
   let mut instructions = std::collections::HashSet::new();

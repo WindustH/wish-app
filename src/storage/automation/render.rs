@@ -71,14 +71,11 @@ fn fill(template: &str, event: &Value) -> Result<String, &'static str> {
     }
     rest = tail;
   }
-  if rest.contains("}}")
-    || keys.is_empty()
-    || keys.contains("data") && keys.iter().any(|k| k.starts_with("data."))
-  {
-    return Err("use a field like {{data.text}}; do not mix data with individual data keys");
+  if rest.contains("}}") || keys.contains("data") && keys.iter().any(|k| k.starts_with("data.")) {
+    return Err("unexpected }} or mixed data and individual data keys");
   }
   out.push_str(rest);
-  Ok(out.lines().filter(|s| !s.trim().is_empty()).collect::<Vec<_>>().join("\n"))
+  Ok(out)
 }
 impl Presentation {
   pub fn validate(&self, rule: &Rule) -> Result<(), &'static str> {
@@ -113,31 +110,22 @@ impl Presentation {
     fields: &[String],
     event: &Value,
   ) -> (String, String) {
-    let wake = rule.mode == "wake";
-    let visible = rule.visible(event, owner, fields);
-    let instruction = if rule.instruction.trim().is_empty() {
-      String::new()
-    } else {
-      format!("Subscription instruction: {}\n", rule.instruction)
-    };
-    let (inline, temporary) = if self.scope == Scope::Each {
-      (instruction, String::new())
-    } else {
-      (String::new(), instruction)
-    };
-    let tag = match (wake, rule.kind.as_str()) {
-      (true, "external.received") => "external",
-      (false, "external.received") => "context · external",
-      (true, "custom.emitted") => "custom",
-      (false, "custom.emitted") => "context · custom",
-      (true, _) => "wake",
-      (false, _) => "context",
-    };
     let body = match self.format {
       Format::Template => fill(&self.template, event).unwrap_or_default(),
       Format::Raw => safe(event),
-      Format::Json => safe(&visible),
+      Format::Json => safe(&rule.visible(event, owner, fields)),
+      // Transport metadata alone isn't a prompt. Explicit projections still work.
+      Format::Compact
+        if rule.kind == "external.received"
+          && fields.is_empty()
+          && event["data"]
+            .as_object()
+            .is_some_and(|data| data.keys().all(|k| k == "external_type")) =>
+      {
+        String::new()
+      }
       Format::Compact => {
+        let visible = rule.visible(event, owner, fields);
         let mut parts = vec![];
         let label = if rule.name.trim().is_empty() { &rule.kind } else { &rule.name };
         parts.push(safe(&json!(label)));
@@ -159,8 +147,21 @@ impl Presentation {
         parts.join(" ")
       }
     };
-    let body = if body.trim().is_empty() { "[no matching fields]" } else { &body };
-    (format!("{inline}[{tag}] {body}"), temporary)
+    // Only an explicitly configured instruction can add text to the projection.
+    if rule.instruction.trim().is_empty() {
+      return (body, String::new());
+    }
+    let mut instruction = rule.instruction.clone();
+    if !body.is_empty() && !instruction.ends_with('\n') {
+      instruction.push('\n');
+    }
+    match self.scope {
+      Scope::Run => (body, instruction),
+      Scope::Each => {
+        instruction.push_str(&body);
+        (instruction, String::new())
+      }
+    }
   }
   pub fn group(&self, event: &Value) -> Option<String> {
     if self.group_by.is_empty() {
