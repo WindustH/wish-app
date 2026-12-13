@@ -1552,6 +1552,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hashlink"
+version = "0.12.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8fe4badf6aa94b0c8888a01da97c6c5b5757556ca683880f3bc77ff3ca3d2aae"
+dependencies = [
+ "hashbrown 0.17.2",
+]
+
+[[package]]
 name = "heck"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3012,6 +3021,7 @@ dependencies = [
  "bitflags 2.13.2",
  "fallible-iterator",
  "fallible-streaming-iterator",
+ "hashlink",
  "libsqlite3-sys",
  "smallvec",
 ]
@@ -4670,7 +4680,7 @@ dependencies = [
 [[package]]
 name = "wish-core"
 version = "0.3.0"
-source = "git+https://github.com/WindustH/wish-core.git?rev=f785235225f4445683b0af2cf6424da0fc61ddeb#f785235225f4445683b0af2cf6424da0fc61ddeb"
+source = "git+https://github.com/WindustH/wish-core.git?rev=53eace698a56b2f09ebac7c900d4c1f8ee82c161#53eace698a56b2f09ebac7c900d4c1f8ee82c161"
 dependencies = [
  "base64 0.23.1",
  "futures-util",
@@ -4689,7 +4699,7 @@ dependencies = [
 [[package]]
 name = "wish-protocol"
 version = "0.3.0"
-source = "git+https://github.com/WindustH/wish-core.git?rev=f785235225f4445683b0af2cf6424da0fc61ddeb#f785235225f4445683b0af2cf6424da0fc61ddeb"
+source = "git+https://github.com/WindustH/wish-core.git?rev=53eace698a56b2f09ebac7c900d4c1f8ee82c161#53eace698a56b2f09ebac7c900d4c1f8ee82c161"
 dependencies = [
  "base64 0.23.1",
  "bytes",

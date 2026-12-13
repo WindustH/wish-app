@@ -220,6 +220,7 @@ pub struct SessionSlot {
   affinity: super::account_pool::Affinity,
   incremental: super::session_model::TurnHistory,
   instruction_state: Arc<Mutex<super::model_observation::InstructionState>>,
+  failed_spans: crate::compaction::FailedSpans,
   status: Mutex<SessionStatus>,
   observation: Mutex<status::ObservationState>,
   /// The running operation's, while one runs.
@@ -312,6 +313,7 @@ impl SessionSlot {
       live: Arc::new(Mutex::new(live::LivePreview::default())),
       incremental: Default::default(),
       affinity: Default::default(),
+      failed_spans: Default::default(),
       instruction_state: Default::default(),
       status,
       observation: Default::default(),

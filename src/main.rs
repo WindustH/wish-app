@@ -2,6 +2,7 @@
 
 mod application;
 mod client;
+mod compaction;
 use wish_core::{executor, session};
 mod extension_host;
 mod extensions;

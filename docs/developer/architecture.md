@@ -10,7 +10,8 @@ and model wire codecs. It takes model and tool adapters as arguments. Run
 
 `wish-app` owns the daemon, CLI, HTTP and streaming adapters, providers, tools,
 MCP, PTYs, migration, management database, previews and application policy.
-It chooses naming and side-chat prompts, maps references and bookmarks, and
+It owns context management (`src/compaction`), chooses naming and side-chat
+prompts, maps references and bookmarks, and
 supplies the completion receipt payload. Core commits an opaque versioned projection
 with the run; the app publishes and acknowledges it. No distributed transaction or
 second process is required. The diagram below is a logical call graph, not crate paths.
@@ -37,10 +38,12 @@ HTTP / SSE / CLI
     server/          request decoding, HTTP status mapping, SSE framing, OAuth listeners, static web
        │
     application/     config validation, service wiring, session lifecycle, previews, cleanup
+       │
+    compaction/      Wish trigger, summary, trimming, handoff and recovery policy
        ├──────────────────────────┬──────────────────────┐
     executor/                  session/               storage/
     run loop, boundaries,      state machine,         SQLite engine, LRU,
-    continuation, compaction   queue, history, stats  blobs, snapshots, management index
+    continuation, side calls   queue, history, stats  blobs, snapshots, management index
        │
     client/          upstream binding, renewal handles, retry loops
        │

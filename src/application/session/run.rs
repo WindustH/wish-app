@@ -412,13 +412,14 @@ impl SessionSlot {
         let observe = |event: &_| self.observe(event);
         // A peer tool can schedule another run from within this run's poll stack.
         // Keep the large executor future off that nested scheduling stack.
-        Box::pin(executor::run_with_boundary(
+        Box::pin(crate::compaction::run_with_boundary(
           &model,
           &mut session,
           &self.tools,
           &control,
           observe,
           boundary,
+          &self.failed_spans,
         ))
         .await
       }
@@ -481,9 +482,7 @@ impl SessionSlot {
         executor::deliver_new_events(session, &mut delivered, observe)?;
         Ok(RunOutcome::Interrupted)
       }
-      _ => {
-        executor::compaction::compact(model, session, control, |event| self.observe(event)).await
-      }
+      _ => crate::compaction::compact(model, session, control, |event| self.observe(event)).await,
     }
   }
   fn announce_failure(&self, ending: &serde_json::Value) {

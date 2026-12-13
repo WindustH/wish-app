@@ -12,11 +12,10 @@ use crate::application::{
   sampling,
   session_model::SessionModel,
 };
+use crate::compaction::handoff::{self, HandoffContext, PreviousProvider};
 use crate::{
   executor::{
-    BoundaryResult, ExecutionControl, RunBoundary,
-    compaction::handoff::{self, HandoffContext, PreviousProvider},
-    deliver_new_events,
+    BoundaryResult, ExecutionControl, RunBoundary, deliver_new_events,
     model::{CallResponse, ModelCaller},
   },
   protocol::error::Error,
