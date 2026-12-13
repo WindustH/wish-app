@@ -35,11 +35,26 @@ pub async fn create(
 ) -> Result<Json<Value>, ApiError> {
   Ok(Json(json!(websites::create(&app, &owner, input).await?)))
 }
-pub async fn open(
+#[derive(Default, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(super) struct OpenPreview {
+  client_script: String,
+}
+
+pub(super) async fn open(
   State(app): State<Arc<App>>,
   Path((owner, id)): Path<(String, String)>,
+  options: Option<Json<OpenPreview>>,
 ) -> Result<Response, ApiError> {
-  let (label, secret, kind) = websites::Previews::issue(&app, owner, id).await?;
+  // Only the operator opening the grant can supply its client asset. Never take
+  // executable text from the preview URL, parent messages or upstream page.
+  let OpenPreview { client_script } = options.map(|Json(input)| input).unwrap_or_default();
+  if client_script.len() > 32768 || client_script.to_ascii_lowercase().contains("</script") {
+    return Err(
+      crate::application::error::ApplicationError::invalid("invalid preview client script").into(),
+    );
+  }
+  let (label, secret, kind) = websites::Previews::issue(&app, owner, id, client_script).await?;
   Ok(
     (
       [("cache-control", "no-store"), ("x-wish-site", label.as_str())],
@@ -138,7 +153,11 @@ pub async fn dispatch(State(proxy): State<Proxy>, mut req: Request, next: Next) 
     let path = serde_json::to_string(grant.source.site_path())
       .map(|s| s.replace('<', "\\u003c"))
       .unwrap_or_default();
-    let html = include_str!("../../../assets/website/frame.html").replace("SITE_PATH", &path);
+    // Substitute only in the template. A path or client asset may itself contain a marker.
+    let (head, tail) = include_str!("../../../assets/website/frame.html")
+      .split_once("CLIENT_SCRIPT")
+      .expect("preview client slot");
+    let html = [head, &grant.client_script, &tail.replace("SITE_PATH", &path)].concat();
     let mut response = (
       [
         ("content-type", "text/html;charset=utf-8"),

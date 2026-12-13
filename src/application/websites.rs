@@ -382,6 +382,8 @@ pub async fn read(
 
 pub(crate) struct Preview {
   pub source: PreviewTarget,
+  /// Optional client asset, scoped to this temporary preview origin. Never persisted.
+  pub client_script: String,
   pub secret: String,
   owner: String,
   blob: String,
@@ -409,6 +411,7 @@ impl Previews {
     app: &Arc<App>,
     owner: String,
     blob: String,
+    client_script: String,
   ) -> Result<(String, String, &'static str), ApplicationError> {
     app.lifecycle.require_open()?;
     let slot = app.get_session(&owner).await?;
@@ -432,6 +435,7 @@ impl Previews {
           label.clone(),
           Arc::new(Preview {
             source,
+            client_script,
             secret: secret.clone(),
             owner,
             blob,

@@ -7,7 +7,10 @@ pub(super) fn operator() -> Router<Arc<App>> {
     .route("/session-drafts/{id}/blobs", post(content::upload_draft))
     .route("/sessions/{id}/environment", get(sessions::environment))
     .route("/sessions/{id}/websites", post(website::create))
-    .route("/sessions/{id}/blobs/{blob}/website", post(website::open))
+    .route(
+      "/sessions/{id}/blobs/{blob}/website",
+      post(website::open).layer(axum::extract::DefaultBodyLimit::max(64 * 1024)),
+    )
     .route("/sessions/{id}/blobs/{blob}/website/{label}", delete(website::close))
     .route("/sessions/{id}/blobs/link", post(content::link))
     .route("/sessions/{id}/blobs", get(content::list).post(content::upload))

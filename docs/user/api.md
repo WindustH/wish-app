@@ -168,6 +168,7 @@ A folder archive uses `kind: "folder"`. Its `folders.json` contains the root ID,
 | `GET`, `POST` | `/api/sessions/{id}/history`, `/history/query`, `/history/replies`, `/history/search`, `/history/{sequence}` | Timeline, filtered queries, reply backlinks, FTS5/substring search |
 | `GET` | `/api/sessions/{id}/entries`, `/queue`, `/generations`, `/generations/{g}/entries`, `/generations/{g}/structure`, `/calls` | Raw engine records and generation structure |
 | `POST`, `GET`, `DELETE`, `PATCH` | `/api/session-drafts/{id}/blobs`, `/api/sessions/{id}/blobs{,/link,/{b},/{b}/meta,/{b}/library}` | Stream upload, link local paths, download (range-capable), pin/hide, delete |
+| `POST` | `/api/sessions/{id}/blobs/{b}/website` | Issue an isolated preview grant. `{}` opens a plain frame. An operator may supply `client_script` (inline JS, up to 32 KiB, no closing script tag) to customize that grant's frame. It runs only in the preview origin, after the secret URL is cleared and before the inner iframe navigates. Treat the frame as untrusted; never include credentials. |
 | `GET`, `POST` | `/api/sessions/{id}/blobs/{b}/image`, `/pdf`, `/pdf/page`, `/playback` | WebP previews (`width=384|768|1536`), PDF info/native page extraction, signed playback URL |
 | `POST`, `PATCH`, `DELETE` | `/api/sessions/{id}/library/{folders,folders/{f},move,cleanup}` | Library folders, atomic moves, and safe cleanup |
 | `GET` | `/api/usage`, `/usage/series`, `/usage/daily` (and `/sessions/{id}/usage*`) | Usage totals, speed samples, and daily heatmap buckets |
