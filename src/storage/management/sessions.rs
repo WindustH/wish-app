@@ -315,7 +315,10 @@ impl ManagementStore {
   /// even in a damaged cycle. A valid upward chain has exactly one terminal row:
   /// a root, or (in a damaged index) the last reachable session before a missing parent.
   pub fn relationship_info(&self, id: &str) -> Result<RelationshipInfo, RepositoryError> {
-    let db = self.lock()?;
+    let db = self
+      .relationships
+      .lock()
+      .map_err(|_| RepositoryError::internal("relationship reader lock poisoned"))?;
     let (parent_id, parent_name, children, depth, missing_ancestor) = db.prepare(&format!(
       "WITH RECURSIVE tree(id) AS (SELECT ?1 UNION SELECT s.id
          FROM sessions s JOIN tree ON s.parent_id=tree.id),

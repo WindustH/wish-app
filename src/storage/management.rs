@@ -17,13 +17,16 @@ pub use usage::{IndexedModelCall, StreamAggregate, StreamSample, Usage, UsageBuc
 
 use crate::storage::repository_error::RepositoryError;
 use crate::storage::{DatabaseShape, database_shape};
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 use std::{
   path::Path,
   sync::{Mutex, atomic::AtomicU64},
 };
 
 pub struct ManagementStore {
+  // A session detail read uses one WAL snapshot. Do not queue unrelated
+  // open sessions behind the writer when a commit is waiting on disk.
+  relationships: Mutex<Connection>,
   db: Mutex<Connection>,
   /// The most stream samples kept, as the configuration last said; 0 keeps every one.
   sample_limit: AtomicU64,
@@ -65,7 +68,12 @@ impl ManagementStore {
     db.execute_batch(archives::SCHEMA)?;
     db.execute_batch(restore::SCHEMA)?;
     db.execute_batch(blobs::SCHEMA)?;
-    Ok(Self { db: Mutex::new(db), sample_limit: AtomicU64::new(0) })
+    let relationships = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    Ok(Self {
+      relationships: Mutex::new(relationships),
+      db: Mutex::new(db),
+      sample_limit: AtomicU64::new(0),
+    })
   }
   /// How the index's file is used: its pages by table and index, and what is free.
   pub fn shape(&self) -> Result<DatabaseShape, RepositoryError> {
