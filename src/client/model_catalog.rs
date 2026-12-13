@@ -21,7 +21,9 @@
 
 use super::Client;
 use crate::protocol::attempt::Transport;
+use crate::protocol::error::Error;
 use crate::protocol::model_list::{ModelListPage, ModelListQuery};
+use crate::utils::keyed_lock::KeyedLocks;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -65,6 +67,7 @@ struct Entry {
 pub struct ModelCatalogCache {
   pages: Mutex<HashMap<Key, Entry>>,
   fetching: tokio::sync::Mutex<()>,
+  in_flight: KeyedLocks<Key, tokio::sync::OnceCell<Result<ModelListPage, Error>>>,
 }
 
 impl ModelCatalogCache {
@@ -78,11 +81,24 @@ impl ModelCatalogCache {
     &self,
     client: &Client<T>,
     query: &ModelListQuery,
-  ) -> Result<ModelListPage, crate::protocol::error::Error> {
+  ) -> Result<ModelListPage, Error> {
     let key = Key::of(query);
     if let Some(page) = self.cached(&key, Instant::now()) {
       return Ok(page);
     }
+    // A cold failure has no page to cache. Share that result with concurrent
+    // readers too, without poisoning the next independent manual refresh. If
+    // the leader is cancelled a waiting reader can take over initialization.
+    let flight = self.in_flight.get(key.clone());
+    flight.get_or_init(|| self.refresh(client, query, key)).await.clone()
+  }
+
+  async fn refresh<T: Transport + Send + Sync>(
+    &self,
+    client: &Client<T>,
+    query: &ModelListQuery,
+    key: Key,
+  ) -> Result<ModelListPage, Error> {
     let _one_fetch_at_a_time = self.fetching.lock().await;
     if let Some(page) = self.cached(&key, Instant::now()) {
       return Ok(page);
@@ -103,7 +119,8 @@ impl ModelCatalogCache {
       Err(error) => {
         let mut pages = self.pages.lock().unwrap();
         let Some(entry) = pages.get_mut(&key) else { return Err(error) };
-        entry.retry_at = Some(Instant::now() + RETRY_AFTER);
+        let minimum = Duration::from_millis(error.get_retry_after_ms().unwrap_or_default());
+        entry.retry_at = Some(Instant::now() + RETRY_AFTER.max(minimum));
         Ok(entry.stale())
       }
     }
