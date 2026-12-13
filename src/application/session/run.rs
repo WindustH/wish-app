@@ -358,7 +358,10 @@ impl SessionSlot {
       && !session.get_state().is_stable()
     {
       let settled = self.settle_abandoned(&mut session)?;
-      let _ = self.persist_index();
+      if let Err(error) = self.persist_index() {
+        // The interruption is durable; keep its receipt and expose the secondary failure.
+        eprintln!("session {} index after interrupt: {error}", self.get_descriptor().id);
+      }
       return Ok(settled);
     }
     Ok(false)
@@ -524,8 +527,13 @@ impl SessionSlot {
     proactive: bool,
   ) -> bool {
     *self.control.lock().unwrap() = None;
-    if result.is_err() && !session.get_state().is_stable() {
-      let _ = session.settle_interrupted();
+    if result.is_err()
+      && !session.get_state().is_stable()
+      && let Err(error) = session.settle_interrupted()
+    {
+      // Preserve the original operation error. A later start can still settle
+      // the abandoned state, but a failed recovery must not be silent.
+      eprintln!("session {} recovery after operation failure: {error}", self.get_descriptor().id);
     }
     self.tools.clear_publications();
     let failed = !matches!(&result, Ok(RunOutcome::Completed | RunOutcome::Interrupted));
