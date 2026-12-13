@@ -1,7 +1,9 @@
 //! Demand-driven subscriptions and transactional delivery. The same SQLite writer owns
 //! the interest index and the facts that produce events. No independent event log.
+pub(crate) mod render;
 use super::{StorageError as Error, Transaction};
 use crate::utils::time::unix_seconds as now;
+use render::Presentation;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -20,6 +22,7 @@ CREATE TABLE IF NOT EXISTS auto_turn_policy(owner TEXT PRIMARY KEY REFERENCES au
  max_turns INTEGER NOT NULL CHECK(max_turns>0), unlimited_turns INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS auto_sub(id TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES auto_policy(owner) ON DELETE CASCADE,
  source TEXT REFERENCES wish_objects(name) ON DELETE CASCADE, rule TEXT NOT NULL,enabled INTEGER NOT NULL,agent INTEGER NOT NULL, due INTEGER, secret TEXT, dropped INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS auto_render(sub TEXT PRIMARY KEY REFERENCES auto_sub(id) ON DELETE CASCADE, options TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS auto_projection(sub TEXT PRIMARY KEY REFERENCES auto_sub(id) ON DELETE CASCADE, fields TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS auto_agent_token(sub TEXT PRIMARY KEY REFERENCES auto_sub(id) ON DELETE CASCADE);
 CREATE INDEX IF NOT EXISTS auto_by_owner ON auto_sub(owner);
@@ -27,6 +30,7 @@ CREATE INDEX IF NOT EXISTS auto_by_source ON auto_sub(source);
 CREATE INDEX IF NOT EXISTS auto_due ON auto_sub(due) WHERE enabled=1 AND due IS NOT NULL;
 CREATE TABLE IF NOT EXISTS auto_event(id INTEGER PRIMARY KEY,body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS auto_delivery(id INTEGER PRIMARY KEY AUTOINCREMENT, sub TEXT NOT NULL REFERENCES auto_sub(id) ON DELETE CASCADE,event INTEGER NOT NULL REFERENCES auto_event(id),status TEXT NOT NULL, error TEXT,UNIQUE(sub,event));
+CREATE TABLE IF NOT EXISTS auto_wait(delivery INTEGER PRIMARY KEY REFERENCES auto_delivery(id) ON DELETE CASCADE, due INTEGER NOT NULL, retries INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS auto_by_event ON auto_delivery(event);
 CREATE INDEX IF NOT EXISTS auto_by_status ON auto_delivery(status,id);
 CREATE TRIGGER IF NOT EXISTS auto_release AFTER DELETE ON auto_delivery BEGIN DELETE FROM auto_event WHERE id=OLD.event AND NOT EXISTS(SELECT 1 FROM auto_delivery WHERE event=OLD.event);END;
@@ -70,11 +74,31 @@ pub(crate) struct Rule {
 }
 pub(crate) struct Delivery {
   pub id: i64,
+  pub sub: String,
   pub instruction: String,
+  pub text: String,
   pub event: Value,
-  pub visible: Value,
+  pub keep: Option<u16>,
+  pub agent: bool,
 }
-
+fn presentation(db: &Connection, id: &str) -> Result<Presentation> {
+  let raw: Option<String> =
+    db.query_row("SELECT options FROM auto_render WHERE sub=?", [id], |r| r.get(0)).optional()?;
+  Ok(match raw {
+    Some(s) => serde_json::from_str(&s)?,
+    None => Presentation::default(),
+  })
+}
+fn delay(db: &Connection, id: i64, sub: &str) -> Result<()> {
+  let wait = presentation(db, sub)?.merge_ms;
+  if wait > 0 {
+    db.execute(
+      "INSERT OR IGNORE INTO auto_wait(delivery,due) VALUES(?,?)",
+      params![id, crate::utils::time::Timestamp::now().0 as i64 + i64::from(wait)],
+    )?;
+  }
+  Ok(())
+}
 impl Rule {
   fn visible(&self, event: &Value, owner: &str, fields: &[String]) -> Value {
     if fields.is_empty() {
@@ -213,6 +237,9 @@ fn put(
     "INSERT INTO auto_delivery(sub,event,status) VALUES(?,?,?)",
     params![sub, event_id, status],
   )?;
+  if status == "wake" {
+    delay(db, db.last_insert_rowid(), sub)?;
+  }
   Ok(true)
 }
 impl Transaction<'_> {
@@ -407,6 +434,29 @@ impl Transaction<'_> {
     }
     Ok(())
   }
+  pub(crate) fn edit_instruction(&mut self, id: &str, text: &str) -> Result<()> {
+    self.sql.execute(
+      "UPDATE auto_sub SET rule=json_set(rule,'$.instruction',?) WHERE id=?",
+      params![text, id],
+    )?;
+    self.changed();
+    Ok(())
+  }
+  pub(crate) fn set_presentation(&self, id: &str, options: &Presentation) -> Result<()> {
+    self.sql.execute("INSERT INTO auto_render(sub,options) VALUES(?,?) ON CONFLICT(sub) DO UPDATE SET options=excluded.options",params![id,serde_json::to_string(options)?])?;
+    Ok(())
+  }
+  pub(crate) fn render_rule(&self, key: &str, id: &str, agent: bool) -> Result<Option<Rule>> {
+    let raw: Option<String> = self
+      .sql
+      .query_row(
+        "SELECT rule FROM auto_sub WHERE owner=? AND id=? AND (NOT ? OR agent=1)",
+        params![key, id, agent],
+        |row| row.get(0),
+      )
+      .optional()?;
+    Ok(raw.as_deref().map(serde_json::from_str).transpose()?)
+  }
   pub(crate) fn project(
     &self,
     key: &str,
@@ -444,7 +494,7 @@ impl Transaction<'_> {
   pub(crate) fn ack(&mut self, key: &str, id: i64, agent: bool) -> Result<bool> {
     Ok(self.sql.execute("DELETE FROM auto_delivery WHERE id=? AND status IN ('inbox','notified','error') AND sub IN (SELECT id FROM auto_sub WHERE owner=? AND (NOT ? OR agent=1))",params![id,key,agent])?>0)
   }
-  pub(crate) fn overview(&self, key: &str, agent: bool) -> Result<Value> {
+  pub(crate) fn overview(&self, key: &str, agent: bool, full: bool) -> Result<Value> {
     let mut subs = vec![];
     let mut inbox = vec![];
     let mut q = self.sql.prepare(
@@ -463,13 +513,28 @@ impl Transaction<'_> {
       if rule["kind"] == "external.received" {
         rule["has_token"] = json!(row.get::<_, bool>(6)?);
       }
+      if !full {
+        if let Some(o) = rule.as_object_mut() {
+          o.retain(|key, _| {
+            matches!(key.as_str(), "id" | "name" | "kind" | "enabled" | "mode" | "agent" | "due")
+          });
+        }
+        subs.push(rule);
+        continue;
+      }
       if matches!(rule["mode"].as_str(), Some("wake" | "context")) {
+        rule["presentation"] =
+          json!(presentation(&self.sql, rule["id"].as_str().unwrap_or_default())?);
         rule["model_fields"] = match row.get::<_, Option<String>>(7)? {
           Some(raw) => serde_json::from_str(&raw)?,
           None => json!([]),
         };
       }
       subs.push(rule);
+    }
+    if !full {
+      let count:i64=self.sql.query_row("SELECT count(*) FROM auto_delivery d JOIN auto_sub s ON s.id=d.sub WHERE s.owner=? AND s.agent=1 AND d.status NOT IN ('filter','starting')",[key],|r|r.get(0))?;
+      return Ok(json!({"policy":self.policy(key)?,"subscriptions":subs,"inbox_count":count}));
     }
     let mut q=self.sql.prepare("SELECT d.id,d.sub,d.status,d.error,e.body FROM auto_sub s JOIN auto_delivery d ON d.sub=s.id JOIN auto_event e ON e.id=d.event WHERE s.owner=? AND d.status NOT IN ('filter','starting') AND (NOT ? OR s.agent=1) ORDER BY d.id LIMIT 100")?;
     let mut rows = q.query(params![key, agent])?;
@@ -572,9 +637,19 @@ impl Transaction<'_> {
       }
       return Ok(Work::More);
     }
-    let row:Option<(i64,String,String,String)>=self.sql.query_row("SELECT d.id,d.status,s.owner,s.rule FROM auto_delivery d JOIN auto_sub s ON s.id=d.sub WHERE d.status IN ('filter','notify','wake') ORDER BY d.id LIMIT 1",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
+    let millis = crate::utils::time::Timestamp::now().0 as i64;
+    // Never dispatch a second wake for a subscription while its head is being
+    // claimed. A delayed/retrying head also owns its place in FIFO order.
+    let row:Option<(i64,String,String,String)>=self.sql.query_row(
+      "SELECT d.id,d.status,s.owner,s.rule FROM auto_delivery d JOIN auto_sub s ON s.id=d.sub
+       LEFT JOIN auto_wait w ON w.delivery=d.id WHERE d.status IN ('filter','notify','wake')
+       AND (w.due IS NULL OR w.due<=?1) AND (d.status!='wake' OR NOT EXISTS(
+         SELECT 1 FROM auto_delivery p WHERE p.sub=d.sub AND p.id<d.id AND p.status IN ('starting','wake')))
+       ORDER BY d.id LIMIT 1",[millis],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
     let Some((id, status, key, raw)) = row else {
-      return Ok(Work::Wait(due.map(|(_, d)| (d - time).max(0) as u64)));
+      let waiting:Option<i64>=self.sql.query_row("SELECT min(w.due) FROM auto_wait w JOIN auto_delivery d ON d.id=w.delivery WHERE d.status='wake' AND w.due>?",[millis],|r|r.get(0))?;
+      let next = waiting.into_iter().chain(due.map(|(_, d)| d * 1000)).min();
+      return Ok(Work::Wait(next.map(|d| (d - millis).max(0) as u64)));
     };
     match status.as_str() {
       "filter" => {
@@ -619,6 +694,9 @@ impl Transaction<'_> {
       }
       Ok(true) => {
         self.sql.execute("UPDATE auto_delivery SET status=? WHERE id=?", params![rule.mode, id])?;
+        if rule.mode == "wake" {
+          delay(&self.sql, id, &sub)?;
+        }
         if rule.once {
           self.sql.execute("UPDATE auto_sub SET enabled=0,due=NULL WHERE id=?", [&sub])?;
           self.sql.execute("DELETE FROM auto_delivery WHERE sub=? AND status='filter'", [&sub])?;
@@ -632,7 +710,28 @@ impl Transaction<'_> {
     self.sql.execute("UPDATE auto_delivery SET status='wake' WHERE status='starting'", [])?;
     Ok(())
   }
-  pub(crate) fn defer_wake(&self, id: i64, reason: &str) -> Result<()> {
+  pub(crate) fn retry_busy(&mut self, id: i64, reason: &str) -> Result<()> {
+    let sub: Option<String> = self
+      .sql
+      .query_row("SELECT sub FROM auto_delivery WHERE id=? AND status='starting'", [id], |r| {
+        r.get(0)
+      })
+      .optional()?;
+    if let Some(sub) = sub
+      && presentation(&self.sql, &sub)?.queue_busy
+    {
+      let due = crate::utils::time::Timestamp::now().0 as i64 + 1000;
+      let changed=self.sql.execute("INSERT INTO auto_wait(delivery,due,retries) VALUES(?,?,1) ON CONFLICT(delivery) DO UPDATE SET due=excluded.due,retries=retries+1 WHERE retries<60",params![id,due])?;
+      if changed > 0 {
+        self.sql.execute("UPDATE auto_delivery SET status='wake' WHERE id=?", [id])?;
+        self.signal_events = true;
+        return Ok(());
+      }
+    }
+    self.defer_wake(id, reason)
+  }
+  pub(crate) fn defer_wake(&mut self, id: i64, reason: &str) -> Result<()> {
+    self.signal_events = true;
     self.sql.execute("UPDATE auto_delivery SET status='inbox',error=? WHERE id=? AND status IN ('wake','starting')",params![reason,id])?;
     Ok(())
   }
@@ -666,17 +765,20 @@ impl Transaction<'_> {
     }
     let mut out = vec![];
     let mut q = self.sql.prepare(
-      "SELECT d.id,s.rule,e.body,f.fields FROM auto_sub s
+      "SELECT d.id,s.rule,e.body,f.fields,s.id,s.agent FROM auto_sub s
        LEFT JOIN auto_projection f ON f.sub=s.id
        JOIN auto_policy p ON p.owner=s.owner JOIN auto_delivery d ON d.sub=s.id
        JOIN auto_event e ON e.id=d.event
        WHERE s.owner=?1 AND NOT p.paused AND
-       ((?2 IS NOT NULL AND d.status='starting' AND d.id=?2) OR (?2 IS NULL AND d.status='context'))
+       ((?2 IS NOT NULL AND ((d.status='starting' AND d.id=?2) OR
+          (d.status='wake' AND d.id>?2 AND d.sub=(SELECT sub FROM auto_delivery WHERE id=?2)))) OR
+          (?2 IS NULL AND d.status='context'))
        ORDER BY d.id LIMIT 8",
     )?;
     let mut rows = q.query(params![key, wake])?;
     let mut total = 0;
     let mut ids = vec![];
+    let mut group = None;
     while let Some(row) = rows.next()? {
       let id: i64 = row.get(0)?;
       let rule: Rule = serde_json::from_str(&row.get::<_, String>(1)?)?;
@@ -692,12 +794,35 @@ impl Transaction<'_> {
         .map(serde_json::from_str)
         .transpose()?
         .unwrap_or_default();
-      let visible = rule.visible(&event, key, &fields);
-      out.push(Delivery { id, instruction: rule.instruction, event, visible });
+      let sub: String = row.get(4)?;
+      let options = presentation(&self.sql, &sub)?;
+      if wake.is_some() {
+        if ids.is_empty() {
+          group = options.group(&event);
+        } else if options.merge_ms == 0 || group.is_none() || group != options.group(&event) {
+          break;
+        }
+      }
+      let (text, instruction) = options.render(&rule, key, &fields, &event);
+      out.push(Delivery {
+        id,
+        sub,
+        instruction,
+        event,
+        text,
+        keep: options.keep,
+        agent: row.get(5)?,
+      });
       ids.push(id);
+      if wake.is_some() && options.merge_ms == 0 {
+        break;
+      }
     }
     drop(rows);
     drop(q);
+    if wake.is_some() {
+      self.signal_events = true;
+    }
     for id in ids {
       self.sql.execute("DELETE FROM auto_delivery WHERE id=?", [id])?;
     }

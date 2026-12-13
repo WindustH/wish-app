@@ -365,7 +365,7 @@ impl SessionTools {
     match Capability::from_tool(&call.name) {
       Some(Capability::Event) => {
         let Some(slot) = self.slot.upgrade() else { return ToolOutcome::Cancelled };
-        crate::application::automation::tool(slot, call).await
+        crate::application::automation::tool(slot, call, control.activation).await
       }
       Some(Capability::Perceive) => self.perceive(call, control, publication).await,
       Some(Capability::Blob) => {

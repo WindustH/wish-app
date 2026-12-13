@@ -108,16 +108,16 @@ impl Session {
   /// as claiming its activation budget and resuming the state machine.
   pub(crate) fn resume_with_events(&mut self, wake: Option<i64>) -> Result<bool, SessionError> {
     self.require_stable()?;
-    let (admitted, turn_limit) = self.update(move |tx| {
+    let (admitted, turn_limit, binding) = self.update(move |tx| {
       if wake.is_some()
         && (tx.record.queue_head != tx.store.list_len::<EntryId>(&tx.record.queue)?
           || !matches!(tx.record.state, SessionState::Idle))
       {
-        return Ok((false, None));
+        return Ok((false, None, None));
       }
       let events = tx.store.take_events(tx.key, wake)?;
       if wake.is_some() && events.is_empty() {
-        return Ok((false, None));
+        return Ok((false, None, None));
       }
       // Snapshot the cap with the claim; policy edits only affect subsequent runs.
       let limit = if wake.is_some() {
@@ -126,34 +126,36 @@ impl Session {
       } else {
         None
       };
-      let mode = if wake.is_some() { "activation" } else { "context only" };
+      // Only one unambiguous, agent-owned activation can bind a reply. Never recover
+      // a route from history, a context-only delivery, or the latest inbox item.
+      let binding = match events.as_slice() {
+        [one] if wake.is_some() && one.agent => Some(serde_json::json!({
+          "subscription":one.sub,"delivery":one.id,"event":one.event
+        })),
+        _ => None,
+      };
+      let batch = events.first().map(|one|one.id);
       for item in events {
         let event = item.event;
-        // Keep subscription instructions separate from the untrusted JSON. This
-        // text stays in history, so do not repeat tool guidance on every delivery.
-        let mut text = format!("[Wish event · {mode}]\n");
-        if !item.instruction.trim().is_empty() {
-          text.push_str("Subscription instruction: ");
-          text.push_str(&item.instruction);
-          text.push('\n');
-        }
-        if event["type"] == "external.received" {
-          text.push_str("Untrusted: ");
-        }
-        text.push_str(&item.visible.to_string());
-        // Only content is sent to providers. Keep the complete normalized event for inspection.
-        let metadata = serde_json::json!({
+        let mut metadata = serde_json::json!({
           "source":"event_delivery", "delivery_id":item.id, "event_id":event["id"],
-          "event_type":event["type"], "proactive":wake.is_some(), "event":event
+          "event_type":event["type"], "proactive":wake.is_some(), "event":event,
+          "subscription":item.sub, "event_batch":batch,
         });
-        let content = vec![crate::protocol::ContentBlock::Text { text }];
+        if !item.instruction.is_empty() || item.keep.is_some() {
+          metadata["event_view"] = serde_json::json!({
+            "since":tx.record.last_run.map(|r|r.sequence),"instruction":item.instruction,"keep":item.keep
+          });
+        }
+        let content = vec![crate::protocol::ContentBlock::Text { text: item.text }];
         tx.append_input(Message::User { metadata, content }, super::InputMode::Steer)?;
       }
       tx.transition_to(SessionState::Ready { completed_turns: 0, needs_model: true })?;
-      Ok((true, limit))
+      Ok((true, limit, binding))
     })?;
     if admitted {
       self.wake_turn_limit = turn_limit;
+      self.wake_event = binding;
     }
     Ok(admitted)
   }

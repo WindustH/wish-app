@@ -144,6 +144,7 @@ impl Session {
       arrivals: Default::default(),
       deferred_input: None,
       wake_turn_limit: None,
+      wake_event: None,
       failed_standby_spans: Default::default(),
     };
     session.legacy_instructions_ambiguous = session.classify_legacy_instructions()?;

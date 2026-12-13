@@ -737,6 +737,10 @@ impl TaskManager {
       .kill_on_drop(true);
     builder
       .envs(self.inner.config.live_env.read().unwrap_or_else(|error| error.into_inner()).iter());
+    builder.env_remove("WISH_ACTIVATION");
+    if let Some(nonce) = control.activation {
+      builder.env("WISH_ACTIVATION", nonce.to_string());
+    }
     builder.env("WISH_TASK_ID", &id);
     platform::configure_command(&mut builder, &shell.program, &command);
     // Serialize spawn/registration with shutdown so a successfully spawned process is never missed.

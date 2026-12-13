@@ -36,6 +36,7 @@ pub enum Operation {
 /// paused: old permissions cannot be recovered from queue membership or replayed receipts.
 pub(super) struct DeferredDelivery {
   proactive: bool,
+  current: Option<serde_json::Value>,
   paused: bool,
   active: Option<Operation>,
   claimed: Option<EntryId>,
@@ -47,6 +48,7 @@ impl DeferredDelivery {
   pub(super) fn reopened(session: &Session) -> Result<Self, SessionError> {
     Ok(Self {
       proactive: false,
+      current: None,
       paused: session.first_deferred_input()?.is_some(),
       active: None,
       claimed: None,
@@ -302,6 +304,27 @@ impl SessionSlot {
     });
   }
 
+  pub(in crate::application) fn current_event(
+    &self,
+    nonce: Option<Uuid>,
+    claim: Option<&str>,
+  ) -> Option<serde_json::Value> {
+    let mut delivery = self.delivery.lock().unwrap();
+    let guard = self.control.lock().unwrap();
+    let control = guard.as_ref()?;
+    if !delivery.proactive || control.is_cancelled() || control.activation? != nonce? {
+      return None;
+    }
+    if let Some(id) = claim {
+      let current = delivery.current.as_ref()?;
+      if current["subscription"] != id || current["event"]["type"] != "external.received" {
+        return None;
+      }
+      delivery.current.take()
+    } else {
+      delivery.current.clone()
+    }
+  }
   pub(in crate::application) fn automatic_run(&self) -> bool {
     self.delivery.lock().unwrap().proactive
   }
@@ -315,7 +338,7 @@ impl SessionSlot {
       .session
       .clone()
       .try_lock_owned()
-      .map_err(|_| ApplicationError::conflict("session busy"))?;
+      .map_err(|_| ApplicationError::conflict("session busy").with_code("automation.busy"))?;
     let (control, provider) = app
       .lifecycle
       .while_open(|| -> Result<_, ApplicationError> {
@@ -328,6 +351,7 @@ impl SessionSlot {
         let control = self.begin_operation(&mut session, Operation::Run, Some(id))?;
         delivery.active = Some(Operation::Run);
         delivery.proactive = true;
+        delivery.current = session.wake_event.take();
         Ok((control, provider))
       })
       .ok_or_else(ApplicationError::shutting_down)??;
@@ -379,6 +403,7 @@ impl SessionSlot {
   ) -> Result<ExecutionControl, ApplicationError> {
     let control = self.begin_operation(session, operation, None)?;
     delivery.proactive = false;
+    delivery.current = None;
     delivery.active = Some(operation);
     if operation == Operation::Run {
       delivery.ticket = None;
@@ -411,7 +436,10 @@ impl SessionSlot {
       }
     }
     self.refresh_status(session);
-    let control = ExecutionControl::new();
+    let mut control = ExecutionControl::new();
+    if wake.is_some() && session.wake_event.is_some() {
+      control.activation = Some(Uuid::new_v4());
+    }
     *self.control.lock().unwrap() = Some(control.clone());
     self.status.lock().unwrap().begin_operation();
     if let Err(error) = self.persist_index() {
@@ -452,6 +480,7 @@ impl SessionSlot {
     let normal = matches!(&result, Ok(RunOutcome::Completed)) && !control.is_cancelled();
     let settled = self.finish_operation(&mut session, operation, result, delivery.proactive);
     delivery.proactive = false;
+    delivery.current = None;
     session.claim_deferred_input(None);
     delivery.claimed = None;
     delivery.active = None;

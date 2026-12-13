@@ -17,7 +17,6 @@ mod tool;
 
 pub use crate::storage::chat_run_projection::{ChatRunOutcome, LastRun, UnseenCompletion};
 pub(crate) use config::SettingsCommit;
-pub(crate) use lifecycle::InitialContent;
 #[allow(unused_imports)] // wish-test
 pub use config::{RunBudget, RunOptions};
 pub use config::{SessionConfig, ToolMode};
@@ -33,6 +32,7 @@ pub use error::SessionError;
 pub use history::{
   Entry, EntryId, EntryOrigin, EventId, HistoryItem, HistoryRecord, InputMode, SessionEvent,
 };
+pub(crate) use lifecycle::InitialContent;
 pub(crate) use machine::SessionAction;
 pub use machine::{RunOutcome, SessionPhase, SessionState};
 pub use queue::SessionSender;
@@ -58,6 +58,7 @@ pub struct Session {
   deferred_input: Option<EntryId>,
   // Fixed when an event is claimed. Manual runs and uncapped activations have no limit.
   wake_turn_limit: Option<usize>,
+  pub(crate) wake_event: Option<serde_json::Value>,
   // A scheduling hint for this live owner, not a durable ban on manual compaction.
   pub(crate) failed_standby_spans: std::collections::HashSet<(GenerationId, u64, u64)>,
 }

@@ -23,7 +23,10 @@ async fn execute(command: &str, name: &str, mut args: Vec<String>) -> Result<(),
     println!(
       "{}",
       if name == "event" {
-        r#"wish event list     Show your rules, inbox, policy and agent_permissions.
+        r#"wish event list [--json]    Summary, or full policy, subscriptions and inbox.
+wish event inspect ID | inbox [--limit N] | read DELIVERY_ID
+wish event current [--field data.key | --claim SUBSCRIPTION_ID]    Single live agent wake only.
+subscribe/project can set presentation: {format:compact|json|template|raw,template:"{{data.text}}",scope:run|each,keep:0,merge_ms:0,queue_busy:false}.
 wish event --schema | --json '<arguments>' | --stdin
 Example: wish event --json '{"action":"subscribe","rule":{"kind":"timer.fired","mode":"wake","after":600}}'
 Only with the matching session grant in Built-in tools → Event:
@@ -49,7 +52,7 @@ POST /api/event-sources/{id}/events with the subscription bearer token, not a se
   let output = if args == ["--schema"] {
     bridge.send(bridge.client.get(url)).await?
   } else {
-    let arguments: Value = match args.first().map(String::as_str) {
+    let mut arguments: Value = match args.first().map(String::as_str) {
       Some("--stdin") if args.len() == 1 => {
         let mut text = String::new();
         std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
@@ -60,7 +63,18 @@ POST /api/event-sources/{id}/events with the subscription bearer token, not a se
         serde_json::from_str(&args[1]).map_err(|e| (2, e.to_string()))?
       }
       Some(value) if !value.starts_with("--") => match name {
-        "event" if args == ["list"] => json!({"action":"list"}),
+        "event" => match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+          ["current"] => json!({"action":"current"}),
+          ["current", "--field", key] => json!({"action":"current","field":key}),
+          ["current", "--claim", id] => json!({"action":"current","claim":id}),
+          ["list"] => json!({"action":"list","full":structured}),
+          ["list", "--json"]
+          | ["inspect", _]
+          | ["inbox"]
+          | ["inbox", "--limit", _]
+          | ["read", _] => json!({"action":"list","full":true}),
+          _ => return Err((2, "use wish event --help".into())),
+        },
         "history_read" if args.len() == 1 => {
           json!({"sequence":value.parse::<u64>().map_err(|_| (2, "sequence must be a non-negative integer; use wish history --help".into()))?})
         }
@@ -71,6 +85,12 @@ POST /api/event-sources/{id}/events with the subscription bearer token, not a se
       },
       _ => return Err((2, "invalid arguments; use --help".into())),
     };
+    if name == "event" && arguments["action"] == "current" {
+      arguments["_activation"] = json!(
+        std::env::var("WISH_ACTIVATION")
+          .map_err(|_| (1, "not in a single event activation".to_string()))?
+      );
+    }
     bridge
       .send(
         bridge
@@ -81,7 +101,30 @@ POST /api/event-sources/{id}/events with the subscription bearer token, not a se
       )
       .await?
   };
-  if name == "web_fetch" && !structured && output.get("content").is_some() {
+  if name == "event"
+    && !structured
+    && args.first().is_some_and(|s| matches!(s.as_str(), "inbox" | "read" | "inspect"))
+  {
+    let inbox = output["inbox"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let subs = output["subscriptions"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let value = match args[0].as_str() {
+      "inspect" => subs.iter().find(|s|s["id"]==args[1]).cloned(),
+      "read" => {
+        let id=args[1].parse::<i64>().map_err(|_|(2,"invalid delivery id".into()))?;
+        inbox.iter().find(|i|i["id"]==id).cloned()
+      }
+      "inbox" => {
+        let n=match args.get(2){
+          Some(n)=>n.parse::<usize>().ok().filter(|k|(1..=100).contains(k)).ok_or_else(||(2,"limit must be 1–100".to_string()))?,
+          None=>10,
+        };
+        let items=inbox.iter().take(n).map(|d|json!({"id":d["id"],"type":d["event"]["type"],"status":d["status"],"subscription":d["subscription"]})).collect::<Vec<_>>();
+        Some(json!({"items":items}))
+      }
+      _=>unreachable!(),
+    }.ok_or_else(||(1,"item not in current listing".to_string()))?;
+    println!("{}", format_json(&value));
+  } else if name == "web_fetch" && !structured && output.get("content").is_some() {
     println!(
       "{}\n{}\n{}",
       output["title"].as_str().unwrap_or_default(),

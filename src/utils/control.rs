@@ -7,6 +7,7 @@ use tokio::sync::watch;
 #[derive(Clone)]
 pub struct ExecutionControl {
   cancelled: watch::Sender<bool>,
+  pub(crate) activation: Option<uuid::Uuid>,
   /// The control this one is a child of: cancelling it cancels this one too.
   parent: Option<Arc<ExecutionControl>>,
 }
@@ -17,7 +18,7 @@ impl std::fmt::Debug for ExecutionControl {
 }
 impl Default for ExecutionControl {
   fn default() -> Self {
-    Self { cancelled: watch::channel(false).0, parent: None }
+    Self { cancelled: watch::channel(false).0, parent: None, activation: None }
   }
 }
 impl ExecutionControl {
@@ -26,7 +27,7 @@ impl ExecutionControl {
   }
   /// A control cancelled with this one, which can also be cancelled on its own.
   pub(crate) fn child(&self) -> Self {
-    Self { parent: Some(Arc::new(self.clone())), ..Self::default() }
+    Self { parent: Some(Arc::new(self.clone())), activation: self.activation, ..Self::default() }
   }
   /// A guard that cancels this control when dropped, so work scoped to it ends even when the future
   /// driving that work is dropped first.

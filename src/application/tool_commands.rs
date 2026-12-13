@@ -59,10 +59,18 @@ pub async fn execute(
   if !enabled {
     return Err(ApplicationError::conflict(format!("{name} is disabled for this session")));
   }
-  let Some(arguments) = arguments else {
+  let Some(mut arguments) = arguments else {
     return Ok(
       serde_json::json!({"description":specification.description,"input_schema":specification.input_schema}),
     );
+  };
+  let activation = if name == "event" && arguments["action"] == "current" {
+    arguments
+      .as_object_mut()
+      .and_then(|o| o.remove("_activation"))
+      .and_then(|v| v.as_str()?.parse().ok())
+  } else {
+    None
   };
   let mut call =
     ToolCall { call_id: uuid::Uuid::new_v4().to_string(), name: specification.name, arguments };
@@ -74,7 +82,8 @@ pub async fn execute(
     .transpose()?;
   slot.tools.resolve_command(&mut call).map_err(ApplicationError::invalid)?;
   super::command_trace::record_use(&slot, &call.name, call.arguments.clone()).await?;
-  let control = ExecutionControl::new();
+  let mut control = ExecutionControl::new();
+  control.activation = activation;
   let _cancel = control.cancel_on_drop();
   let outcome = app.lifecycle.until_shutdown(slot.tools.execute(&call, &control)).await?;
   match outcome {
@@ -89,7 +98,9 @@ pub async fn execute(
     ToolOutcome::SuccessWithProjection { model_output, .. } => Ok(model_output),
     ToolOutcome::Report { text, .. } => Err(ApplicationError::invalid(text)),
     ToolOutcome::Success(mut output) | ToolOutcome::SuccessWithMetadata { mut output, .. } => {
-      slot.aliases.shorten_value(&mut output);
+      if activation.is_none() {
+        slot.aliases.shorten_value(&mut output);
+      }
       Ok(output)
     }
     ToolOutcome::Failed(message) => Err(ApplicationError::invalid(message)),
