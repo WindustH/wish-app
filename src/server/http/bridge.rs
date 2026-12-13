@@ -1,5 +1,6 @@
 //! Extracts the session bridge credential from an HTTP request.
 use super::api_contract;
+pub(super) use super::api_contract::bearer_token;
 use crate::{
   application::{app::App, session::Descriptor},
   server::error::ApiError,
@@ -9,12 +10,6 @@ use axum::{
   http::{HeaderMap, header::AUTHORIZATION, request::Parts},
 };
 use std::sync::Arc;
-pub fn bearer_token(headers: &HeaderMap) -> Option<&str> {
-  headers
-    .get(AUTHORIZATION)
-    .and_then(|value| value.to_str().ok())
-    .and_then(|value| value.strip_prefix("Bearer "))
-}
 
 /// Shared endpoints check the authenticated caller before extracting the body. Only a verified
 /// scoped session actor skips the operator's contract header requirement.

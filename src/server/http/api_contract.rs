@@ -10,8 +10,11 @@ pub(super) const VERSION: u32 = 5;
 const HEADER: &str = "x-wish-api-contract";
 
 pub(super) fn require(headers: &HeaderMap) -> Result<(), ApiError> {
+  static EXPECTED: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| VERSION.to_string());
   let mut values = headers.get_all(HEADER).iter();
-  if values.next().and_then(|v| v.to_str().ok()) == Some("5") && values.next().is_none() {
+  if values.next().and_then(|v| v.to_str().ok()) == Some(EXPECTED.as_str())
+    && values.next().is_none()
+  {
     Ok(())
   } else {
     Err(
@@ -22,9 +25,16 @@ pub(super) fn require(headers: &HeaderMap) -> Result<(), ApiError> {
   }
 }
 
+pub(super) fn bearer_token(headers: &HeaderMap) -> Option<&str> {
+  headers
+    .get(axum::http::header::AUTHORIZATION)
+    .and_then(|value| value.to_str().ok())
+    .and_then(|value| value.strip_prefix("Bearer "))
+}
+
 fn authenticate(app: &App, headers: &HeaderMap) -> Result<(), ApiError> {
   if let Some(token) = &app.bearer_token
-    && !super::bridge::bearer_token(headers).is_some_and(|s| crate::utils::token::matches(token, s))
+    && !bearer_token(headers).is_some_and(|s| crate::utils::token::matches(token, s))
   {
     return Err(ApiError::unauthorized());
   }
