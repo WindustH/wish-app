@@ -57,12 +57,14 @@ pub(super) fn references(
   move |message: &Message, found: &mut HashSet<String>| {
     if let Ok(value) = serde_json::to_value(message) {
       crate::session::resources::collect(&value, found);
-      // Alias syntax examples in managed environment instructions are not file references.
+      // Both managed prompts use the first blob alias as a syntax example. Only
+      // ignore their aliases, never concrete resource IDs or user-authored text.
       let metadata = message.get_metadata();
-      let environment_notice = matches!(message, Message::System { .. })
-        && (metadata["source"] == "wish_environment"
-          || metadata["next_generation_instruction"]["source"] == "wish_environment");
-      if !environment_notice {
+      let managed = matches!(message, Message::System { .. })
+        && [&metadata["source"], &metadata["next_generation_instruction"]["source"]].iter().any(
+          |source| matches!(source.as_str(), Some("wish_environment" | "wish_agent_instructions")),
+        );
+      if !managed {
         collect_aliases(&value, &environment, found);
       }
     }
