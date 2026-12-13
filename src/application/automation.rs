@@ -62,6 +62,8 @@ struct PolicyChange {
   allow_wake: Option<bool>,
   paused: Option<bool>,
   unlimited: Option<bool>,
+  max_turns: Option<u32>,
+  unlimited_turns: Option<bool>,
   hourly: Option<u32>,
   daily: Option<u32>,
   cooldown: Option<u32>,
@@ -72,10 +74,17 @@ impl PolicyChange {
       allow_wake: self.allow_wake.unwrap_or(current.allow_wake),
       paused: self.paused.unwrap_or(current.paused),
       unlimited: self.unlimited.unwrap_or(current.unlimited),
+      max_turns: self.max_turns.unwrap_or(current.max_turns),
+      unlimited_turns: self.unlimited_turns.unwrap_or(current.unlimited_turns),
       hourly: self.hourly.unwrap_or(current.hourly),
       daily: self.daily.unwrap_or(current.daily),
       cooldown: self.cooldown.unwrap_or(current.cooldown),
     };
+    if policy.max_turns == 0 {
+      return Err(Error::invalid(
+        "max_turns must be positive; use unlimited_turns for no turn limit",
+      ));
+    }
     if !(1..=60).contains(&policy.hourly)
       || !(1..=500).contains(&policy.daily)
       || !(5..=86400).contains(&policy.cooldown)
@@ -334,6 +343,8 @@ pub(crate) fn specification() -> Tool {
    "policy":{"type":"object","additionalProperties":false,"properties":{
       "allow_wake":{"type":"boolean"},"paused":{"type":"boolean"},
       "unlimited":{"type":"boolean","description":"Skip hourly, daily and cooldown limits only. May incur unbounded charges."},
+      "max_turns":{"type":"integer","minimum":1,"maximum":u32::MAX,"description":"Model turns per activation (default 8)."},
+      "unlimited_turns":{"type":"boolean","description":"Ignore max_turns. May incur unbounded charges."},
       "hourly":{"type":"integer","minimum":1,"maximum":60},"daily":{"type":"integer","minimum":1,"maximum":500},
       "cooldown":{"type":"integer","minimum":5,"maximum":86400}
    }},

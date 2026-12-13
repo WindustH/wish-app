@@ -16,6 +16,8 @@ pub(super) const SCHEMA:&str="
 CREATE TABLE IF NOT EXISTS auto_policy(owner TEXT PRIMARY KEY REFERENCES wish_objects(name) ON DELETE CASCADE,
  paused INTEGER NOT NULL DEFAULT 0, allow_wake INTEGER NOT NULL DEFAULT 0, hourly INTEGER NOT NULL DEFAULT 10, daily INTEGER NOT NULL DEFAULT 50, cooldown INTEGER NOT NULL DEFAULT 30, last INTEGER NOT NULL DEFAULT 0, hour INTEGER NOT NULL DEFAULT 0, day INTEGER NOT NULL DEFAULT 0, hcount INTEGER NOT NULL DEFAULT 0,dcount INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS auto_unlimited(owner TEXT PRIMARY KEY REFERENCES auto_policy(owner) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS auto_turn_policy(owner TEXT PRIMARY KEY REFERENCES auto_policy(owner) ON DELETE CASCADE,
+ max_turns INTEGER NOT NULL CHECK(max_turns>0), unlimited_turns INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS auto_sub(id TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES auto_policy(owner) ON DELETE CASCADE,
  source TEXT REFERENCES wish_objects(name) ON DELETE CASCADE, rule TEXT NOT NULL,enabled INTEGER NOT NULL,agent INTEGER NOT NULL, due INTEGER, secret TEXT, dropped INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS auto_projection(sub TEXT PRIMARY KEY REFERENCES auto_sub(id) ON DELETE CASCADE, fields TEXT NOT NULL);
@@ -108,13 +110,24 @@ pub(crate) struct Policy {
   pub paused: bool,
   pub allow_wake: bool,
   pub unlimited: bool,
+  pub max_turns: u32,
+  pub unlimited_turns: bool,
   pub hourly: u32,
   pub daily: u32,
   pub cooldown: u32,
 }
 impl Default for Policy {
   fn default() -> Self {
-    Self { paused: false, allow_wake: false, unlimited: false, hourly: 10, daily: 50, cooldown: 30 }
+    Self {
+      paused: false,
+      allow_wake: false,
+      unlimited: false,
+      max_turns: 8,
+      unlimited_turns: false,
+      hourly: 10,
+      daily: 50,
+      cooldown: 30,
+    }
   }
 }
 #[derive(Default)]
@@ -307,8 +320,8 @@ impl Transaction<'_> {
         .sql
         .query_row(
           "SELECT paused,allow_wake,hourly,daily,cooldown,
-                  EXISTS(SELECT 1 FROM auto_unlimited WHERE owner=?1)
-           FROM auto_policy WHERE owner=?1",
+                  EXISTS(SELECT 1 FROM auto_unlimited WHERE owner=?1), t.max_turns, t.unlimited_turns
+           FROM auto_policy p LEFT JOIN auto_turn_policy t ON t.owner=p.owner WHERE p.owner=?1",
           [key],
           |r| {
             Ok(Policy {
@@ -318,6 +331,8 @@ impl Transaction<'_> {
               daily: r.get(3)?,
               cooldown: r.get(4)?,
               unlimited: r.get(5)?,
+              max_turns: r.get::<_, Option<u32>>(6)?.unwrap_or(Policy::default().max_turns),
+              unlimited_turns: r.get::<_, Option<bool>>(7)?.unwrap_or(false),
             })
           },
         )
@@ -333,6 +348,11 @@ impl Transaction<'_> {
     } else {
       self.sql.execute("DELETE FROM auto_unlimited WHERE owner=?", [key])?;
     }
+    self.sql.execute(
+      "INSERT INTO auto_turn_policy(owner,max_turns,unlimited_turns) VALUES(?,?,?)
+       ON CONFLICT(owner) DO UPDATE SET max_turns=excluded.max_turns,unlimited_turns=excluded.unlimited_turns",
+      params![key,p.max_turns,p.unlimited_turns],
+    )?;
     if p.paused || !p.allow_wake {
       self.hold(key)?;
     }

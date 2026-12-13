@@ -56,7 +56,8 @@ pub struct Session {
   legacy_instructions_ambiguous: bool,
   // An operation receives one exact pending entry, never permission to consume later Q arrivals.
   deferred_input: Option<EntryId>,
-  proactive: bool,
+  // Fixed when an event is claimed. Manual runs and uncapped activations have no limit.
+  wake_turn_limit: Option<usize>,
   // A scheduling hint for this live owner, not a durable ban on manual compaction.
   pub(crate) failed_standby_spans: std::collections::HashSet<(GenerationId, u64, u64)>,
 }

@@ -29,8 +29,8 @@ impl Session {
   }
   pub(crate) fn advance(&mut self) -> Result<SessionAction, SessionError> {
     let claimed = self.deferred_input;
-    let proactive = self.proactive;
-    self.update(move |transaction| transaction.advance(claimed, proactive))
+    let turn_limit = self.wake_turn_limit;
+    self.update(move |transaction| transaction.advance(claimed, turn_limit))
   }
   pub(crate) fn accept_response(
     &mut self,
@@ -108,18 +108,24 @@ impl Session {
   /// as claiming its activation budget and resuming the state machine.
   pub(crate) fn resume_with_events(&mut self, wake: Option<i64>) -> Result<bool, SessionError> {
     self.require_stable()?;
-    self.proactive = wake.is_some();
-    self.update(move |tx| {
+    let (admitted, turn_limit) = self.update(move |tx| {
       if wake.is_some()
         && (tx.record.queue_head != tx.store.list_len::<EntryId>(&tx.record.queue)?
           || !matches!(tx.record.state, SessionState::Idle))
       {
-        return Ok(false);
+        return Ok((false, None));
       }
       let events = tx.store.take_events(tx.key, wake)?;
       if wake.is_some() && events.is_empty() {
-        return Ok(false);
+        return Ok((false, None));
       }
+      // Snapshot the cap with the claim; policy edits only affect subsequent runs.
+      let limit = if wake.is_some() {
+        let policy = tx.store.policy(tx.key)?;
+        (!policy.unlimited_turns).then_some(policy.max_turns as usize)
+      } else {
+        None
+      };
       let mode = if wake.is_some() { "activation" } else { "context only" };
       for item in events {
         let event = item.event;
@@ -144,8 +150,12 @@ impl Session {
         tx.append_input(Message::User { metadata, content }, super::InputMode::Steer)?;
       }
       tx.transition_to(SessionState::Ready { completed_turns: 0, needs_model: true })?;
-      Ok(true)
-    })
+      Ok((true, limit))
+    })?;
+    if admitted {
+      self.wake_turn_limit = turn_limit;
+    }
+    Ok(admitted)
   }
   pub(crate) fn require_stable(&self) -> Result<(), SessionError> {
     if self.record.state.is_stable() { Ok(()) } else { Err(SessionError::Busy) }
@@ -171,7 +181,7 @@ impl SessionTransaction<'_, '_> {
   fn advance(
     &mut self,
     claimed: Option<EntryId>,
-    proactive: bool,
+    turn_limit: Option<usize>,
   ) -> Result<SessionAction, SessionError> {
     match self.record.state.clone() {
       SessionState::Idle => Ok(SessionAction::Finished(RunOutcome::Completed)),
@@ -180,7 +190,7 @@ impl SessionTransaction<'_, '_> {
         _ => Err(StorageError::Corrupt("invalid run outcome reference".into()).into()),
       },
       SessionState::Ready { completed_turns, needs_model } => {
-        self.start_turn(completed_turns, needs_model, claimed, proactive)
+        self.start_turn(completed_turns, needs_model, claimed, turn_limit)
       }
       SessionState::CallingModel { .. } | SessionState::Compacting { .. } => {
         Err(SessionError::UnexpectedPhase)
@@ -197,15 +207,15 @@ impl SessionTransaction<'_, '_> {
     completed_turns: usize,
     needs_model: bool,
     claimed: Option<EntryId>,
-    proactive: bool,
+    turn_limit: Option<usize>,
   ) -> Result<SessionAction, SessionError> {
     let consumed = self.consume_inputs(claimed)?;
     if !needs_model && !consumed {
       self.finish_run(RunOutcome::Completed)?;
       return Ok(SessionAction::Finished(RunOutcome::Completed));
     }
-    if proactive && completed_turns >= 8 {
-      let outcome = RunOutcome::ModelTurnLimit { limit: 8 };
+    if let Some(limit) = turn_limit.filter(|limit| completed_turns >= *limit) {
+      let outcome = RunOutcome::ModelTurnLimit { limit };
       self.finish_run(outcome.clone())?;
       return Ok(SessionAction::Finished(outcome));
     }
