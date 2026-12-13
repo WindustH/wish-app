@@ -122,19 +122,23 @@ impl Session {
       }
       let mode = if wake.is_some() { "activation" } else { "context only" };
       for item in events {
-        let event = &item["event"];
+        let event = item.event;
         // Keep subscription instructions separate from the untrusted JSON. This
         // text stays in history, so do not repeat tool guidance on every delivery.
         let mut text = format!("[Wish event · {mode}]\n");
-        if let Some(instruction) = item["instruction"].as_str().filter(|s| !s.trim().is_empty()) {
+        if !item.instruction.trim().is_empty() {
           text.push_str("Subscription instruction: ");
-          text.push_str(instruction);
+          text.push_str(&item.instruction);
           text.push('\n');
         }
-        text.push_str(&event.to_string());
+        if event["type"] == "external.received" {
+          text.push_str("Untrusted: ");
+        }
+        text.push_str(&item.visible.to_string());
+        // Only content is sent to providers. Keep the complete normalized event for inspection.
         let metadata = serde_json::json!({
-          "source":"event_delivery", "delivery_id":item["delivery_id"], "event_id":event["id"],
-          "event_type":event["type"], "proactive":wake.is_some()
+          "source":"event_delivery", "delivery_id":item.id, "event_id":event["id"],
+          "event_type":event["type"], "proactive":wake.is_some(), "event":event
         });
         let content = vec![crate::protocol::ContentBlock::Text { text }];
         tx.append_input(Message::User { metadata, content }, super::InputMode::Steer)?;

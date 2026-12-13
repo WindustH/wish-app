@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS auto_policy(owner TEXT PRIMARY KEY REFERENCES wish_ob
 CREATE TABLE IF NOT EXISTS auto_unlimited(owner TEXT PRIMARY KEY REFERENCES auto_policy(owner) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS auto_sub(id TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES auto_policy(owner) ON DELETE CASCADE,
  source TEXT REFERENCES wish_objects(name) ON DELETE CASCADE, rule TEXT NOT NULL,enabled INTEGER NOT NULL,agent INTEGER NOT NULL, due INTEGER, secret TEXT, dropped INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS auto_projection(sub TEXT PRIMARY KEY REFERENCES auto_sub(id) ON DELETE CASCADE, fields TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS auto_agent_token(sub TEXT PRIMARY KEY REFERENCES auto_sub(id) ON DELETE CASCADE);
 CREATE INDEX IF NOT EXISTS auto_by_owner ON auto_sub(owner);
 CREATE INDEX IF NOT EXISTS auto_by_source ON auto_sub(source);
@@ -64,6 +65,42 @@ pub(crate) struct Rule {
   pub interval: u64,
   #[serde(default)]
   pub equals: std::collections::BTreeMap<String, Value>,
+}
+pub(crate) struct Delivery {
+  pub id: i64,
+  pub instruction: String,
+  pub event: Value,
+  pub visible: Value,
+}
+
+impl Rule {
+  fn visible(&self, event: &Value, owner: &str, fields: &[String]) -> Value {
+    if fields.is_empty() {
+      // External IDs can be reply tickets. Cross-session sources identify which session to act on.
+      let mut out = json!({"type":self.kind, "data":event["data"]});
+      if self.kind == "external.received" {
+        out["id"] = event["id"].clone();
+      } else if self.kind != "timer.fired" && event["source"] != session_id(owner) {
+        out["source"] = event["source"].clone();
+      }
+      return out;
+    }
+    let mut out = if self.name.trim().is_empty() {
+      json!({"type":self.kind})
+    } else {
+      json!({"name":self.name})
+    };
+    for field in fields {
+      if let Some(key) = field.strip_prefix("data.") {
+        if let Some(value) = event["data"].get(key) {
+          out["data"][key] = value.clone();
+        }
+      } else if let Some(value) = event.get(field) {
+        out[field] = value.clone();
+      }
+    }
+    out
+  }
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -320,6 +357,7 @@ impl Transaction<'_> {
     rule: Rule,
     agent: bool,
     issue_token: bool,
+    model_fields: &[String],
   ) -> Result<Option<Value>> {
     if self.sql.query_row("SELECT (SELECT count(*) FROM auto_sub)>=2048 OR (SELECT count(*) FROM auto_sub WHERE owner=?1)>=64 OR (?2 IS NOT NULL AND NOT EXISTS(SELECT 1 FROM wish_objects WHERE name=?2))",params![key,source],|r|r.get::<_,bool>(0))? {return Ok(None)}
     let id = Uuid::new_v4().to_string();
@@ -329,11 +367,43 @@ impl Transaction<'_> {
       "INSERT INTO auto_sub(id,owner,source,rule,enabled,agent,due) VALUES(?,?,?,?,1,?,?)",
       params![id, key, source, serde_json::to_string(&rule)?, agent, due],
     )?;
+    if !model_fields.is_empty() {
+      self.set_fields(&id, model_fields)?;
+    }
     self.changed();
     if rule.kind == "external.received" && (!agent || issue_token) {
       return self.rotate_token(key, &id, agent);
     }
     Ok(Some(json!({"id":id,"token":null})))
+  }
+  fn set_fields(&self, id: &str, fields: &[String]) -> Result<()> {
+    if fields.is_empty() {
+      self.sql.execute("DELETE FROM auto_projection WHERE sub=?", [id])?;
+    } else {
+      self.sql.execute(
+        "INSERT INTO auto_projection(sub,fields) VALUES(?,?) ON CONFLICT(sub) DO UPDATE SET fields=excluded.fields",
+        params![id, serde_json::to_string(fields)?],
+      )?;
+    }
+    Ok(())
+  }
+  pub(crate) fn project(
+    &self,
+    key: &str,
+    id: &str,
+    agent: bool,
+    fields: &[String],
+  ) -> Result<bool> {
+    let allowed: bool = self.sql.query_row(
+      "SELECT EXISTS(SELECT 1 FROM auto_sub WHERE id=? AND owner=? AND (NOT ? OR agent=1)
+       AND json_extract(rule,'$.mode') IN ('context','wake'))",
+      params![id, key, agent],
+      |row| row.get(0),
+    )?;
+    if allowed {
+      self.set_fields(id, fields)?;
+    }
+    Ok(allowed)
   }
   pub(crate) fn revoke_agent_rules(&mut self, key: &str) -> Result<()> {
     if self.sql.execute("DELETE FROM auto_sub WHERE owner=? AND agent=1", [key])? > 0 {
@@ -357,7 +427,11 @@ impl Transaction<'_> {
   pub(crate) fn overview(&self, key: &str, agent: bool) -> Result<Value> {
     let mut subs = vec![];
     let mut inbox = vec![];
-    let mut q=self.sql.prepare("SELECT id,rule,enabled,agent,due,dropped,secret IS NOT NULL FROM auto_sub WHERE owner=? AND (NOT ? OR agent=1) ORDER BY rowid DESC")?;
+    let mut q = self.sql.prepare(
+      "SELECT id,rule,enabled,agent,due,dropped,secret IS NOT NULL,f.fields
+       FROM auto_sub s LEFT JOIN auto_projection f ON f.sub=s.id
+       WHERE s.owner=? AND (NOT ? OR s.agent=1) ORDER BY s.rowid DESC",
+    )?;
     let mut rows = q.query(params![key, agent])?;
     while let Some(row) = rows.next()? {
       let mut rule: Value = serde_json::from_str(&row.get::<_, String>(1)?)?;
@@ -368,6 +442,12 @@ impl Transaction<'_> {
       rule["dropped"] = json!(row.get::<_, i64>(5)?);
       if rule["kind"] == "external.received" {
         rule["has_token"] = json!(row.get::<_, bool>(6)?);
+      }
+      if matches!(rule["mode"].as_str(), Some("wake" | "context")) {
+        rule["model_fields"] = match row.get::<_, Option<String>>(7)? {
+          Some(raw) => serde_json::from_str(&raw)?,
+          None => json!([]),
+        };
       }
       subs.push(rule);
     }
@@ -555,7 +635,7 @@ impl Transaction<'_> {
       .optional()?;
     Ok(reason.unwrap_or_else(|| Some("wake disabled".into())))
   }
-  pub(crate) fn take_events(&mut self, key: &str, wake: Option<i64>) -> Result<Vec<Value>> {
+  pub(crate) fn take_events(&mut self, key: &str, wake: Option<i64>) -> Result<Vec<Delivery>> {
     if wake.is_none() && !self.automation.index.context.contains(key) {
       return Ok(vec![]);
     }
@@ -565,7 +645,15 @@ impl Transaction<'_> {
       self.sql.execute("UPDATE auto_policy SET last=?2, hcount=CASE WHEN hour=?2/3600 THEN hcount+1 ELSE 1 END,hour=?2/3600,dcount=CASE WHEN day=?2/86400 THEN dcount+1 ELSE 1 END,day=?2/86400 WHERE owner=?1",params![key,t])?;
     }
     let mut out = vec![];
-    let mut q=self.sql.prepare("SELECT d.id,s.rule,e.body FROM auto_sub s JOIN auto_policy p ON p.owner=s.owner JOIN auto_delivery d ON d.sub=s.id JOIN auto_event e ON e.id=d.event WHERE s.owner=?1 AND NOT p.paused AND ((?2 IS NOT NULL AND d.status='starting' AND d.id=?2) OR (?2 IS NULL AND d.status='context')) ORDER BY d.id LIMIT 8")?;
+    let mut q = self.sql.prepare(
+      "SELECT d.id,s.rule,e.body,f.fields FROM auto_sub s
+       LEFT JOIN auto_projection f ON f.sub=s.id
+       JOIN auto_policy p ON p.owner=s.owner JOIN auto_delivery d ON d.sub=s.id
+       JOIN auto_event e ON e.id=d.event
+       WHERE s.owner=?1 AND NOT p.paused AND
+       ((?2 IS NOT NULL AND d.status='starting' AND d.id=?2) OR (?2 IS NULL AND d.status='context'))
+       ORDER BY d.id LIMIT 8",
+    )?;
     let mut rows = q.query(params![key, wake])?;
     let mut total = 0;
     let mut ids = vec![];
@@ -577,7 +665,15 @@ impl Transaction<'_> {
       if total > 32768 && !out.is_empty() {
         break;
       }
-      out.push(json!({"delivery_id":id,"instruction":rule.instruction,"event":serde_json::from_str::<Value>(&raw)?}));
+      let event = serde_json::from_str(&raw)?;
+      let fields: Vec<String> = row
+        .get::<_, Option<String>>(3)?
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()?
+        .unwrap_or_default();
+      let visible = rule.visible(&event, key, &fields);
+      out.push(Delivery { id, instruction: rule.instruction, event, visible });
       ids.push(id);
     }
     drop(rows);
