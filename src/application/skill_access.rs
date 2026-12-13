@@ -93,11 +93,20 @@ pub(crate) async fn session_show(
   .await
 }
 
-/// For settings: every skill in Wish's own and the configured directories - those another of the
-/// same name keeps out and those switched off included - and what could not be read.
-pub async fn list(app: Arc<App>) -> Result<Value, ApplicationError> {
+/// Operator discovery: settings list global roots; a composer may also include the
+/// project's root to resolve names with exactly the same precedence as the agent.
+#[derive(Deserialize)]
+pub struct ListQuery {
+  cwd: Option<std::path::PathBuf>,
+}
+
+pub async fn list(app: Arc<App>, query: ListQuery) -> Result<Value, ApplicationError> {
+  if query.cwd.as_ref().is_some_and(|path| !path.is_absolute()) {
+    return Err(ApplicationError::invalid("skill project directory must be absolute"));
+  }
   let config = app.config_file.lock().await.config.skills.clone();
-  let roots = skills::roots(None, &app.skills_dir, &config).map_err(ApplicationError::invalid)?;
+  let roots = skills::roots(query.cwd.as_deref(), &app.skills_dir, &config)
+    .map_err(ApplicationError::invalid)?;
   let own = app.skills_dir.clone();
   blocking(move || {
     let found = skills::discover(&roots).map_err(ApplicationError::invalid)?;

@@ -2,7 +2,7 @@
 use crate::application::app::App;
 use crate::application::bridge_access::CommandSource;
 use crate::application::skill_access;
-use crate::application::skill_access::{ShowQuery, SkillsQuery};
+use crate::application::skill_access::{ListQuery, ShowQuery, SkillsQuery};
 use crate::server::error::ApiError;
 use axum::{
   Json,
@@ -41,8 +41,11 @@ pub async fn session_show(
     .await?,
   ))
 }
-pub async fn list(State(app): State<Arc<App>>) -> Result<Json<Value>, ApiError> {
-  Ok(Json(skill_access::list(app).await?))
+pub async fn list(
+  State(app): State<Arc<App>>,
+  Query(query): Query<ListQuery>,
+) -> Result<Json<Value>, ApiError> {
+  Ok(Json(skill_access::list(app, query).await?))
 }
 pub async fn show(
   State(app): State<Arc<App>>,

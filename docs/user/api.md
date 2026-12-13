@@ -128,7 +128,7 @@ A folder archive uses `kind: "folder"`. Its `folders.json` contains the root ID,
 | `GET`, `POST` | `/api/search/providers`, `/api/search/providers/{id}/check` | Search readiness and live check |
 | `GET`, `POST` | `/api/fetch/providers`, `/api/fetch/providers/{id}/check` | Fetch readiness and live check |
 | `GET`, `POST` | `/api/mcp/servers`, `/api/mcp/servers/{id}/check` | MCP tool cache and live check |
-| `GET` | `/api/skills`, `/api/skills/{name}` | Discovered skills and instructions |
+| `GET` | `/api/skills`, `/api/skills/{name}` | Discovered skills and instructions. On the list only, optional `cwd` (absolute) includes project `.agents/skills` before global roots. Use non-disabled `standing: "used"` entries for mentions. This does not grant the session access. |
 
 ### Providers & Logins
 | Method | Path | Purpose |
