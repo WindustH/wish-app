@@ -10,7 +10,9 @@ impl<T: Transport + Send + Sync> Client<T> {
     session: &str,
     config: &Resource<FileProtocol>,
   ) -> Result<(), Error> {
-    for (token, encoded, mime) in media.image_bindings().filter(|(_, encoded, _)| !encoded.is_empty()) {
+    for (token, encoded, mime) in
+      media.image_bindings().filter(|(_, encoded, _)| !encoded.is_empty())
+    {
       let key = (session.to_owned(), Sha256::digest(encoded.as_bytes()).into());
       let cell = {
         let mut cache = self.resource_cache.files.lock().unwrap();

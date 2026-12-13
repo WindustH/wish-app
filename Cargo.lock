@@ -4620,8 +4620,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "wish-core"
-version = "0.2.13"
+name = "wish-app"
+version = "0.3.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -4663,7 +4663,45 @@ dependencies = [
  "url",
  "uuid",
  "windows-sys 0.101.0",
+ "wish-core",
  "zip",
+]
+
+[[package]]
+name = "wish-core"
+version = "0.3.0"
+dependencies = [
+ "base64 0.23.1",
+ "futures-util",
+ "hex",
+ "lru",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
+ "wish-protocol",
+]
+
+[[package]]
+name = "wish-protocol"
+version = "0.3.0"
+dependencies = [
+ "base64 0.23.1",
+ "bytes",
+ "chrono",
+ "hex",
+ "hmac",
+ "httpdate",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
+ "uuid",
 ]
 
 [[package]]

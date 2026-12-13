@@ -72,9 +72,7 @@ fn is_pure_wish_command(command: &str) -> bool {
   segments.push(current);
   let non_empty: Vec<_> = segments.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
   !non_empty.is_empty()
-    && non_empty
-      .iter()
-      .all(|seg| seg.starts_with("wish ") || seg.starts_with("wish\t"))
+    && non_empty.iter().all(|seg| seg.starts_with("wish ") || seg.starts_with("wish\t"))
 }
 
 /// Truncate individual overly long lines (e.g., minified JS/JSON/base64 matches) while

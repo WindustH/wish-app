@@ -8,7 +8,7 @@ pub mod web_search;
 
 pub(crate) mod arguments;
 
-pub mod contract;
+pub use wish_core::contract;
 pub mod task_output;
 
 pub mod image_generate;

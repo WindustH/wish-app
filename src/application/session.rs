@@ -261,9 +261,11 @@ impl SessionSlot {
       .map_err(ApplicationError::internal)?;
     let alias_directory = blob_dir.clone();
     let aliases = blocking(move || super::env_aliases::Aliases::open(&alias_directory)).await?;
-    aliases.environment.write().unwrap().extend([
-      ("WISH_TMPDIR".into(), temp_dir.to_string_lossy().into_owned()),
-    ]);
+    aliases
+      .environment
+      .write()
+      .unwrap()
+      .extend([("WISH_TMPDIR".into(), temp_dir.to_string_lossy().into_owned())]);
     if descriptor.has_workspace {
       aliases.set_workspace(&app.data_dir.workspace(&descriptor.id));
     }
@@ -274,10 +276,14 @@ impl SessionSlot {
     if let Some(run) = session.last_run() {
       let storage = app.storage.clone();
       let key = Session::build_key(&descriptor.id);
-      status.unseen_completion = blocking(move || Ok(storage.chat_run_projection(key, false)?))
-        .await?
-        .filter(|projection| projection.run == run)
-        .and_then(|projection| projection.unseen);
+      status.unseen_completion = blocking(move || {
+        Ok(storage.chat_run_projection::<crate::storage::chat_run_projection::ChatRunProjection>(
+          key, false,
+        )?)
+      })
+      .await?
+      .filter(|projection| projection.run == run)
+      .and_then(|projection| projection.unseen);
     }
     let status = Mutex::new(status);
     let delivery = run::DeferredDelivery::reopened(&session)?;

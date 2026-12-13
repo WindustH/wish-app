@@ -1,11 +1,12 @@
 //! What a session's status reports, kept current from the engine's events, and the events a web
 //! client is sent: display deltas and short outcomes, never replay data.
 use super::{Descriptor, SessionSlot};
+use crate::storage::chat_run_projection::{ChatRunProjection, UnseenCompletion};
 use crate::{
   protocol::StreamEvent,
   session::{
     GenerationId, LastRun, RunOutcome, Session, SessionConfig, SessionEvent, SessionPhase,
-    SessionState, UnseenCompletion,
+    SessionState,
     statistics::{ModelCallPurpose, ModelCallStatus},
   },
 };
@@ -144,15 +145,12 @@ impl SessionSlot {
     storage: &crate::storage::Storage,
     key: &str,
     mark: UnseenCompletion,
-  ) -> Result<
-    Option<crate::storage::chat_run_projection::ChatRunProjection>,
-    crate::storage::StorageError,
-  > {
+  ) -> Result<Option<ChatRunProjection>, crate::storage::StorageError> {
     let mut status = self.status.lock().unwrap();
     if status.unseen_completion != Some(mark) {
       return Ok(None);
     }
-    let cleared = storage.see_completion(key.to_owned(), mark)?;
+    let cleared = ChatRunProjection::see(storage, key.to_owned(), mark)?;
     if cleared.is_some() {
       status.unseen_completion = None;
     }
@@ -318,7 +316,9 @@ pub fn web_event(event: &SessionEvent) -> Option<Value> {
     SessionEvent::Finished(outcome) => Some(json!({"Finished":web_outcome(outcome)})),
     SessionEvent::ResponseInterrupted(_) => Some(json!({"ResponseInterrupted":{}})),
     SessionEvent::ResponseRejected(_) => Some(json!({"ResponseRejected":{}})),
-    SessionEvent::UpstreamCompactionCompleted { .. } => Some(json!({"UpstreamCompactionCompleted":{}})),
+    SessionEvent::UpstreamCompactionCompleted { .. } => {
+      Some(json!({"UpstreamCompactionCompleted":{}}))
+    }
     SessionEvent::CompactionSummary { source_start, source_end, .. } => {
       Some(json!({"CompactionSummary":{"source_start":source_start,"source_end":source_end}}))
     }

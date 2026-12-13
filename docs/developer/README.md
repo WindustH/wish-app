@@ -1,6 +1,11 @@
 # Developer Notes
 
-`wish-core` is a single Rust 2024 binary crate (`wish`). These notes cover how the engine is layered, how sessions and tools execute, and which invariants must hold when changing serialized types or schemas.
+`wish-app` builds the single Rust 2024 executable (`wish`). It depends on a
+separate [Wish Core](https://github.com/WindustH/wish-core) checkout at
+`../wish-core`. Check out the exact revision in `core.rev` to reproduce a build.
+The runtime can be built, tested, and embedded without this application.
+When changing both, commit Core first, then update the pin and Cargo.lock here.
+ These notes cover how the engine is layered, how sessions and tools execute, and which invariants must hold when changing serialized types or schemas.
 
 For installation, `config.json`, or HTTP API usage, see the [User Guides](../user/README.md).
 
@@ -14,13 +19,13 @@ cargo clippy --all-targets
 cargo build --release
 ```
 
-`wish-core` keeps no inline unit tests inside `src/`; integration tests, protocol conformance checks, and import-boundary validation live in the sibling `wish-test` repository:
+`wish-app` keeps no inline unit tests inside `src/`; integration tests, protocol conformance checks, and import-boundary validation live in the sibling `wish-test` repository:
 
 ```sh
 python3 ../wish-test/tools/check_architecture.py
 ```
 
-Serialized types under `src/session/` and `src/protocol/` are part of the on-disk database format. Any breaking change to stored fields, enum variants, or SQLite schemas requires a matching step under `src/migration/`.
+Serialized types under Core’s `src/session/` and `protocol/src/protocol/` are part of the on-disk database format. Any breaking change to stored fields, enum variants, or SQLite schemas requires a matching step under `src/migration/`.
 
 ## Architecture index
 

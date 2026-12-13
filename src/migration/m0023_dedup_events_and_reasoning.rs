@@ -6,7 +6,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value};
 use std::collections::HashSet;
 
-pub const SUMMARY: &str = "deduplicate tool/compaction events, reasoning display copies, and command trace outputs";
+pub const SUMMARY: &str =
+  "deduplicate tool/compaction events, reasoning display copies, and command trace outputs";
 
 const EVENT_KIND: &str = "wish_core::session::history::event::SessionEvent";
 const ENTRY_KIND: &str = "wish_core::session::history::entry::Entry";
@@ -221,7 +222,11 @@ pub fn apply(data: &mut Data) -> Result<(), String> {
       let mut rows = query.query([event_list_id]).map_err(|error| error.to_string())?;
       while let Some(row) = rows.next().map_err(|error| error.to_string())? {
         let position = row.get::<_, i64>(0).map_err(|error| error.to_string())?;
-        let bytes = row.get_ref(1).map_err(|error| error.to_string())?.as_bytes().map_err(|error| error.to_string())?;
+        let bytes = row
+          .get_ref(1)
+          .map_err(|error| error.to_string())?
+          .as_bytes()
+          .map_err(|error| error.to_string())?;
         match transform_event(bytes)? {
           EventAction::Keep => {}
           EventAction::Replace(encoded) => updates.push((position, encoded)),

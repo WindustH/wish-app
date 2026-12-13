@@ -86,11 +86,9 @@ async fn execute(mut args: Vec<String>) -> Result<i32, Failure> {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
       }
     }
-    let result = send(
-      &bridge,
-      json!({"action":if command=="bg"{"background"}else{command},"task_id":id}),
-    )
-    .await?;
+    let result =
+      send(&bridge, json!({"action":if command=="bg"{"background"}else{command},"task_id":id}))
+        .await?;
     if command == "show" {
       print(&result);
     } else {

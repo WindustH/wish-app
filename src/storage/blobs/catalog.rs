@@ -119,12 +119,8 @@ pub fn list_in(
     })
     .collect();
   let total = filtered.len();
-  let items = filtered
-    .into_iter()
-    .skip(start)
-    .take(limit)
-    .map(|row| item_from_row(directory, row))
-    .collect();
+  let items =
+    filtered.into_iter().skip(start).take(limit).map(|row| item_from_row(directory, row)).collect();
   let end = start.saturating_add(limit);
   Ok(Page { next: (end < total).then_some(end), items, total, folders })
 }

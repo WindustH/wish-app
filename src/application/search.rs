@@ -16,7 +16,10 @@ use crate::application::{
 };
 use crate::client::RetryObserver;
 use crate::extension_host::search::{SearchProtocol, SearchQuery, SearchResults};
-use crate::extensions::{catalog::{self, FixedRead}, shared::read::ReadClient};
+use crate::extensions::{
+  catalog::{self, FixedRead},
+  shared::read::ReadClient,
+};
 use crate::protocol::endpoint::Credentials;
 use crate::transport::ReqwestTransport;
 use serde::{Deserialize, Serialize};

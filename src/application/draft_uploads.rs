@@ -182,8 +182,7 @@ where
   drop(inventory);
   let directory = app.data_dir.blobs(&id);
   let blob =
-    blobs::save_upload_stream(&app.management, &id, &directory, stream, allowance as usize)
-      .await?;
+    blobs::save_upload_stream(&app.management, &id, &directory, stream, allowance as usize).await?;
   let size = blocking(move || {
     let mut size = 0u64;
     for file in std::fs::read_dir(directory).map_err(ApplicationError::internal)? {

@@ -10,9 +10,11 @@ Requires Rust and Node.js 22.19+:
 git clone https://github.com/WindustH/wish-web.git
 (cd wish-web && ./pnpmw install --frozen-lockfile && ./pnpmw build)
 
+git clone https://github.com/WindustH/wish-app.git
 git clone https://github.com/WindustH/wish-core.git
-cd wish-core
-cargo build --release
+git -C wish-core checkout --detach "$(cat wish-app/core.rev)"
+cd wish-app
+cargo build --release --locked
 
 mkdir -p ~/.local/lib/wish-agent ~/.local/bin
 cp target/release/wish ~/.local/lib/wish-agent/wish

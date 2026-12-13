@@ -184,7 +184,8 @@ fn sniff_mime(bytes: &[u8]) -> &'static str {
   if bytes.starts_with(b"fLaC") {
     return "audio/flac";
   }
-  if bytes.starts_with(b"ID3") || (bytes.len() >= 2 && bytes[0] == 0xff && (bytes[1] & 0xe0) == 0xe0)
+  if bytes.starts_with(b"ID3")
+    || (bytes.len() >= 2 && bytes[0] == 0xff && (bytes[1] & 0xe0) == 0xe0)
   {
     return "audio/mpeg";
   }
@@ -195,8 +196,7 @@ fn sniff_mime(bytes: &[u8]) -> &'static str {
       Err(error)
     }
   });
-  if text
-    .is_ok_and(|text| text.chars().all(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t')))
+  if text.is_ok_and(|text| text.chars().all(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t')))
   {
     "text/plain"
   } else {
@@ -270,7 +270,11 @@ fn migrate_owner(db: &Connection, owner_id: &str, dir: &Path) -> Result<(), Stri
       let lib: RawLibrary = serde_json::from_slice(&bytes)
         .map_err(|e| format!("parse {}: {e}", library_path.display()))?;
       if lib.version != 1 {
-        return Err(format!("unsupported library version {} in {}", lib.version, library_path.display()));
+        return Err(format!(
+          "unsupported library version {} in {}",
+          lib.version,
+          library_path.display()
+        ));
       }
       db.execute(
         "INSERT OR IGNORE INTO retired_blob_metadata_files(owner_id,filename) VALUES(?1,'.library.json')",
@@ -364,25 +368,9 @@ fn migrate_owner(db: &Connection, owner_id: &str, dir: &Path) -> Result<(), Stri
             && prefix.starts_with(WEBSITE_PREFIX.as_bytes()) =>
         {
           if let Some(site_url) = parse_website_url(&dir.join(&id))? {
-            (
-              "website",
-              WEBSITE_MIME.to_owned(),
-              0u64,
-              None,
-              Some(site_url),
-              *mtime,
-              true,
-            )
+            ("website", WEBSITE_MIME.to_owned(), 0u64, None, Some(site_url), *mtime, true)
           } else {
-            (
-              "file",
-              sniff_mime(prefix).to_owned(),
-              *len,
-              None,
-              None,
-              *mtime,
-              false,
-            )
+            ("file", sniff_mime(prefix).to_owned(), *len, None, None, *mtime, false)
           }
         }
         (Some((prefix, len, mtime)), Some((sidecar, _))) => {
@@ -413,13 +401,9 @@ fn migrate_owner(db: &Connection, owner_id: &str, dir: &Path) -> Result<(), Stri
       };
 
     let (visible, pinned, name, display_name, library_recorded) = match lib_entry {
-      Some(entry) => (
-        entry.visible,
-        entry.pinned,
-        entry.name.clone(),
-        entry.display_name.clone(),
-        true,
-      ),
+      Some(entry) => {
+        (entry.visible, entry.pinned, entry.name.clone(), entry.display_name.clone(), true)
+      }
       None if raw_library.is_none() && kind == "link" => (true, false, None, None, true),
       None => (false, false, None, None, false),
     };

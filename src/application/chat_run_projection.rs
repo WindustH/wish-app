@@ -4,6 +4,7 @@ use super::{
   app::App,
   error::{ApplicationError, blocking},
 };
+use crate::storage::chat_run_projection::{ChatRunProjection, UnseenCompletion};
 use std::sync::Arc;
 
 pub(super) async fn repair(app: &Arc<App>) -> Result<(), ApplicationError> {
@@ -31,7 +32,7 @@ pub(super) async fn repair(app: &Arc<App>) -> Result<(), ApplicationError> {
         let _guard = guard;
         let Some(run) = storage.chat_run_projection(key.clone(), true)? else { return Ok(false) };
         let updated = management.project_chat_run(&id, run)?;
-        storage.ack_chat_run(key, run)?;
+        storage.ack_chat_run(key, &run)?;
         Ok(updated)
       })
       .await?;
@@ -53,7 +54,7 @@ pub(crate) struct Seen {
 
 pub(crate) async fn see(app: Arc<App>, id: String, request: Seen) -> Result<(), ApplicationError> {
   app.lifecycle.require_open()?;
-  use crate::session::{Session, UnseenCompletion};
+  use crate::session::Session;
   let token = uuid::Uuid::parse_str(&request.token)
     .ok()
     .filter(|token| {
@@ -77,12 +78,12 @@ pub(crate) async fn see(app: Arc<App>, id: String, request: Seen) -> Result<(), 
       if !app.management.exists(&id)? {
         return Err(ApplicationError::not_found());
       }
-      app.storage.see_completion(key.clone(), mark)?
+      ChatRunProjection::see(&app.storage, key.clone(), mark)?
     };
     let Some(projection) = projection else { return Ok(()) };
     match app.management.project_chat_run(&id, projection) {
       Ok(_) => {
-        if let Err(error) = app.storage.ack_chat_run(key, projection) {
+        if let Err(error) = app.storage.ack_chat_run(key, &projection) {
           eprintln!("acknowledging completion read projection: {error}");
         }
       }

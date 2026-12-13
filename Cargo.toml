@@ -1,10 +1,10 @@
 [package]
-name = "wish-core"
-version = "0.2.13"
+name = "wish-app"
+version = "0.3.0"
 edition = "2024"
 description = "Self-hosted agent server: durable sessions, shell tools and many model providers in one binary"
 license = "MIT"
-repository = "https://github.com/WindustH/wish-core"
+repository = "https://github.com/WindustH/wish-app"
 readme = "README.md"
 publish = false
 
@@ -13,6 +13,7 @@ name = "wish"
 path = "src/main.rs"
 
 [dependencies]
+wish-core = { path = "../wish-core" }
 boa_engine = { version = "0.22", default-features = false }
 grep-regex = "0.1"
 grep-searcher = "0.1"
@@ -76,7 +77,7 @@ rustix = { version = "1.1", features = ["fs"] }
 windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_SystemServices", "Win32_System_Threading"] }
 
 [features]
-settings-edit-test-faults = []
+settings-edit-test-faults = ["wish-core/settings-edit-test-faults"]
 queued-delivery-test-faults = []
 restore-test-faults = []
 mcp-read-test-fixtures = []

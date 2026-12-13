@@ -50,9 +50,9 @@ pub(super) async fn open(
   // executable text from the preview URL, parent messages or upstream page.
   let OpenPreview { client_script } = options.map(|Json(input)| input).unwrap_or_default();
   if client_script.len() > 32768 || client_script.to_ascii_lowercase().contains("</script") {
-    return Err(
-      crate::application::error::ApplicationError::invalid("invalid preview client script").into(),
-    );
+    return Err(crate::application::error::ApplicationError::invalid(
+      "invalid preview client script",
+    ));
   }
   let (label, secret, kind) = websites::Previews::issue(&app, owner, id, client_script).await?;
   Ok(

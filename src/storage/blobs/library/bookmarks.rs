@@ -36,10 +36,6 @@ pub fn rename(
   management.rename_bookmark(owner, id, name)
 }
 
-pub fn delete(
-  management: &ManagementStore,
-  owner: &str,
-  id: &str,
-) -> Result<(), RepositoryError> {
+pub fn delete(management: &ManagementStore, owner: &str, id: &str) -> Result<(), RepositoryError> {
   management.delete_bookmark(owner, id)
 }

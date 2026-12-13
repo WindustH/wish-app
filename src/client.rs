@@ -717,7 +717,8 @@ impl<T: Transport + Send + Sync> Client<T> {
         ));
       }
     };
-    let (conversation, media) = media_payload::MediaPayload::bind_conversation(&request.conversation)?;
+    let (conversation, media) =
+      media_payload::MediaPayload::bind_conversation(&request.conversation)?;
     let projected = match conversation {
       std::borrow::Cow::Borrowed(_) => None,
       std::borrow::Cow::Owned(conversation) => Some(UpstreamCompactionRequest {

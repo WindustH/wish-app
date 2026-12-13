@@ -2,14 +2,13 @@
 
 mod application;
 mod client;
-mod executor;
+use wish_core::{executor, session};
 mod extension_host;
 mod extensions;
 mod mcp;
 mod migration;
 mod protocol;
 mod server;
-mod session;
 mod storage;
 mod task;
 mod tool;

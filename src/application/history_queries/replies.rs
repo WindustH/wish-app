@@ -15,7 +15,7 @@ pub async fn read(app: Arc<App>, id: String, query: Query) -> Result<Value, Appl
   }
   let reader = app.get_session(&id).await?.reader.clone();
   blocking(move || {
-    let (links, next) = reader.reply_links(query.source, query.cursor)?;
+    let (links, next) = super::reply_links::read(&reader, query.source, query.cursor)?;
     Ok(json!({"items": links, "next": next}))
   })
   .await

@@ -3,11 +3,11 @@ use super::{
   app::App,
   error::{ApplicationError, blocking},
 };
+pub use crate::storage::blobs::Blob;
 use crate::storage::{
   blobs,
   management::{ManagementStore, blobs::BlobKind},
 };
-pub use crate::storage::blobs::Blob;
 use serde::Serialize;
 use std::{path::Path, sync::Arc};
 /// An existence probe must not initialize files. A cold SessionSlot initializes its Library
@@ -236,7 +236,15 @@ pub async fn list_in(
   }
   with_library(app, owner, move |management, owner, directory| {
     let page = if let Some(folder) = folder {
-      blobs::catalog::list_in(management, owner, directory, start, limit, include_hidden, Some(&folder))?
+      blobs::catalog::list_in(
+        management,
+        owner,
+        directory,
+        start,
+        limit,
+        include_hidden,
+        Some(&folder),
+      )?
     } else {
       blobs::catalog::list(management, owner, directory, start, limit, include_hidden)?
     };
@@ -473,8 +481,8 @@ pub async fn open(app: &Arc<App>, owner: &str, blob: &str) -> Result<BlobReader,
     .ok_or_else(ApplicationError::not_found)?;
   if record.kind == BlobKind::Website {
     let url = record.url.unwrap_or_default();
-    let payload = format!("{}00000000-0000-0000-0000-000000000000\n{url}", blobs::WEBSITE_PREFIX)
-      .into_bytes();
+    let payload =
+      format!("{}00000000-0000-0000-0000-000000000000\n{url}", blobs::WEBSITE_PREFIX).into_bytes();
     let length = payload.len() as u64;
     let version = format!("\"{blob}-{length}-{}\"", record.modified_at);
     return Ok(BlobReader {
@@ -485,7 +493,8 @@ pub async fn open(app: &Arc<App>, owner: &str, blob: &str) -> Result<BlobReader,
       version,
     });
   }
-  let path = blobs::linked::resolve(&app.management, owner, &app.data_dir.blobs(owner), blob).await?;
+  let path =
+    blobs::linked::resolve(&app.management, owner, &app.data_dir.blobs(owner), blob).await?;
   let mut file = tokio::fs::File::open(&path).await.map_err(|error| {
     if error.kind() == std::io::ErrorKind::NotFound {
       ApplicationError::not_found()

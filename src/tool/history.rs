@@ -316,9 +316,10 @@ impl HistoryTools {
     let session_id = session_id.to_owned();
     // SQLite dispatch is synchronous; keep it off the executor's async thread. Await completion
     // even after cancellation, so a started read is not left running behind its result.
-    let result =
-      crate::utils::blocking::io(move || Self::run_on(&reader, &session_id, cross_session, operation))
-        .await;
+    let result = crate::utils::blocking::io(move || {
+      Self::run_on(&reader, &session_id, cross_session, operation)
+    })
+    .await;
     if control.is_cancelled() {
       return ToolOutcome::Cancelled;
     }

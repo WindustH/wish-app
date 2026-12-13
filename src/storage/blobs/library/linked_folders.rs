@@ -162,8 +162,7 @@ pub fn list(
     children.pop_last();
   }
   let next = more.then(|| children.last_key_value().map(|(name, _)| name.clone())).flatten();
-  let file_ids: Vec<String> =
-    children.values().filter_map(|(_, id)| id.clone()).collect();
+  let file_ids: Vec<String> = children.values().filter_map(|(_, id)| id.clone()).collect();
   let blob_names = management.blob_display_names(owner, &file_ids)?;
   let items = children
     .into_values()

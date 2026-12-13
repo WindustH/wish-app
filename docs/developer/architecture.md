@@ -2,6 +2,19 @@
 
 Wish runs as a single daemon that serves HTTP and SSE, drives active sessions, supervises session shell processes, and calls upstream AI services.
 
+## Repository boundary
+
+`wish-core` owns session state, executor, execution contracts, SQLite session storage
+and model wire codecs. It takes model and tool adapters as arguments. Run
+`cargo run --example offline` there for a self-contained tool turn and durable reopen.
+
+`wish-app` owns the daemon, CLI, HTTP and streaming adapters, providers, tools,
+MCP, PTYs, migration, management database, previews and application policy.
+It chooses naming and side-chat prompts, maps references and bookmarks, and
+supplies the completion receipt payload. Core commits an opaque versioned projection
+with the run; the app publishes and acknowledges it. No distributed transaction or
+second process is required. The diagram below is a logical call graph, not crate paths.
+
 ## Startup sequence
 
 `src/main.rs` hands off to `server::run` (unless invoked internally with `--blob-worker`, which runs a bounded image/PDF extraction subprocess in `application::blob_preview::worker` and exits).

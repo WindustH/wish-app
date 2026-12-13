@@ -73,8 +73,7 @@ pub async fn create(
   blocking(move || {
     let _guard = guard;
     slot.require_live()?;
-    let blob =
-      blobs::save_website(&slot.management, &owner_id, url.as_str(), name, input.parent)?;
+    let blob = blobs::save_website(&slot.management, &owner_id, url.as_str(), name, input.parent)?;
     if let Err(error) = slot.aliases.blob(&blob.id) {
       let _ = blobs::library::delete(&slot.management, &owner_id, &slot.blob_dir, &blob.id);
       return Err(error);
@@ -326,10 +325,8 @@ pub async fn read(
     .await?
     .ok_or_else(ApplicationError::not_found)?;
   if record.kind == BlobKind::Website {
-    let raw = record
-      .url
-      .as_deref()
-      .ok_or_else(|| ApplicationError::invalid("Invalid website resource"))?;
+    let raw =
+      record.url.as_deref().ok_or_else(|| ApplicationError::invalid("Invalid website resource"))?;
     return Ok(PreviewTarget::Upstream {
       url: address(raw)?,
       management: app.management.clone(),

@@ -22,21 +22,30 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          path: wish-app
+      - name: Resolve runtime revision
+        id: runtime
+        shell: bash
+        run: echo "sha=$(tr -d '\r\n' < wish-app/core.rev)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ vars.WISH_RUNTIME_REPOSITORY || 'WindustH/wish-core' }}
+          ref: ${{ steps.runtime.outputs.sha }}
           path: wish-core
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: wish-core
+          workspaces: wish-app
       - name: Format
-        working-directory: wish-core
+        working-directory: wish-app
         run: cargo fmt --check
       - name: Lints
-        working-directory: wish-core
+        working-directory: wish-app
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Build
-        working-directory: wish-core
+        working-directory: wish-app
         run: cargo build --locked
       - uses: actions/checkout@v7
         if: ${{ inputs.test_repository != '' || vars.WISH_TEST_REPOSITORY != '' }}
@@ -57,11 +66,13 @@ jobs:
         if: ${{ inputs.test_repository != '' || vars.WISH_TEST_REPOSITORY != '' }}
         working-directory: wish-test
         env:
+          WISH_APP_REPO: ${{ github.workspace }}/wish-app
           WISH_CORE_REPO: ${{ github.workspace }}/wish-core
         run: python3 tools/check_architecture.py
       - name: External integration and black-box checks
         if: ${{ inputs.test_repository != '' || vars.WISH_TEST_REPOSITORY != '' }}
         working-directory: wish-test
         env:
+          WISH_APP_REPO: ${{ github.workspace }}/wish-app
           WISH_CORE_REPO: ${{ github.workspace }}/wish-core
         run: python3 run_tests.py core_engine server_api extensions library_media -q

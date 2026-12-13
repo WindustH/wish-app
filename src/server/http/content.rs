@@ -186,9 +186,8 @@ pub(super) async fn serve_file(
         .seek(std::io::SeekFrom::Start(start))
         .await
         .map_err(crate::application::error::ApplicationError::internal)?;
-      let stream = futures_util::stream::try_unfold(
-        (file, end - start),
-        |(mut file, remaining)| async move {
+      let stream =
+        futures_util::stream::try_unfold((file, end - start), |(mut file, remaining)| async move {
           if remaining == 0 {
             return Ok::<_, std::io::Error>(None);
           }
@@ -199,8 +198,7 @@ pub(super) async fn serve_file(
           }
           chunk.truncate(read);
           Ok(Some((chunk, (file, remaining - read as u64))))
-        },
-      );
+        });
       Ok((status, headers, Body::from_stream(stream)).into_response())
     }
   }
@@ -236,12 +234,9 @@ pub(super) async fn input(
       || !input.attachments.is_empty()
       || !input.references.is_empty()
     {
-      return Err(
-        crate::application::error::ApplicationError::invalid(
-          "application inputs require queued text and a request_id",
-        )
-        .into(),
-      );
+      return Err(crate::application::error::ApplicationError::invalid(
+        "application inputs require queued text and a request_id",
+      ));
     }
     input.metadata =
       serde_json::json!({"origin":{"type":"application","name":caller.0},"data":input.metadata});

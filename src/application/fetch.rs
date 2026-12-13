@@ -9,7 +9,10 @@ use super::{
 use crate::extension_host::fetch::{FetchProtocol, FetchRequest};
 use crate::{
   client::RetryObserver,
-  extensions::{catalog::{self, FixedRead}, shared::read::ReadClient},
+  extensions::{
+    catalog::{self, FixedRead},
+    shared::read::ReadClient,
+  },
   protocol::{
     attempt::Limits,
     endpoint::{AuthScheme, Endpoint},

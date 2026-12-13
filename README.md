@@ -26,7 +26,7 @@ yay -S wish-agent-bin                   # Arch Linux
 brew install windusth/tap/wish-agent    # macOS and Linux
 ```
 
-You can also grab prebuilt archives from [GitHub Releases](https://github.com/WindustH/wish-core/releases). Once installed, run `wish` and open `http://127.0.0.1:8790` in your browser:
+You can also grab prebuilt archives from [GitHub Releases](https://github.com/WindustH/wish-app/releases). Once installed, run `wish` and open `http://127.0.0.1:8790` in your browser:
 
 ```sh
 wish

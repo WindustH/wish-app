@@ -135,7 +135,13 @@ fn read_blob_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<BlobRecord> {
     "file" => BlobKind::File,
     "link" => BlobKind::Link,
     "website" => BlobKind::Website,
-    _ => return Err(rusqlite::Error::InvalidColumnType(1, "kind".into(), rusqlite::types::Type::Text)),
+    _ => {
+      return Err(rusqlite::Error::InvalidColumnType(
+        1,
+        "kind".into(),
+        rusqlite::types::Type::Text,
+      ));
+    }
   };
   Ok(BlobRecord {
     blob_id: row.get(0)?,
@@ -689,8 +695,11 @@ impl ManagementStore {
     if patch.visible.is_none() && patch.pinned.is_none() && patch.display_name.is_none() {
       return Err(RepositoryError::invalid("supply visible, pinned or display_name"));
     }
-    let display_name =
-      patch.display_name.as_deref().map(crate::storage::blobs::library::display_name).transpose()?;
+    let display_name = patch
+      .display_name
+      .as_deref()
+      .map(crate::storage::blobs::library::display_name)
+      .transpose()?;
     if patch.visible == Some(false) && patch.pinned == Some(true) {
       return Err(RepositoryError::invalid("a hidden Library item cannot be pinned"));
     }
@@ -745,8 +754,11 @@ impl ManagementStore {
     if patch.visible.is_none() && patch.pinned.is_none() && patch.display_name.is_none() {
       return Err(RepositoryError::invalid("supply visible, pinned or display_name"));
     }
-    let display_name =
-      patch.display_name.as_deref().map(crate::storage::blobs::library::display_name).transpose()?;
+    let display_name = patch
+      .display_name
+      .as_deref()
+      .map(crate::storage::blobs::library::display_name)
+      .transpose()?;
     if patch.visible == Some(false) && patch.pinned == Some(true) {
       return Err(RepositoryError::invalid("a hidden Library item cannot be pinned"));
     }
@@ -829,11 +841,7 @@ impl ManagementStore {
     Ok(row)
   }
 
-  pub fn delete_blob_rows(
-    &self,
-    owner: &str,
-    ids: &[String],
-  ) -> Result<(), RepositoryError> {
+  pub fn delete_blob_rows(&self, owner: &str, ids: &[String]) -> Result<(), RepositoryError> {
     if ids.is_empty() {
       return Ok(());
     }
@@ -893,9 +901,9 @@ impl ManagementStore {
     check_folder_parent(&folders, parent.as_deref())?;
     if dedupe_link_without_name
       && let Some(ref lp) = linked_path
-      && let Some(existing) = folders
-        .values()
-        .find(|folder| folder.parent == parent && folder.linked_path.as_deref() == Some(lp.as_str()))
+      && let Some(existing) = folders.values().find(|folder| {
+        folder.parent == parent && folder.linked_path.as_deref() == Some(lp.as_str())
+      })
     {
       return Ok(existing.clone());
     }
@@ -1072,7 +1080,8 @@ impl ManagementStore {
     )?;
     let mut out = BTreeMap::new();
     for id in ids {
-      if let Some(name) = stmt.query_row(params![owner, id], |r| r.get::<_, String>(0)).optional()?
+      if let Some(name) =
+        stmt.query_row(params![owner, id], |r| r.get::<_, String>(0)).optional()?
       {
         out.insert(id.clone(), name);
       }
@@ -1092,11 +1101,7 @@ impl ManagementStore {
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
   }
 
-  pub fn add_bookmark(
-    &self,
-    owner: &str,
-    bookmark: Bookmark,
-  ) -> Result<Bookmark, RepositoryError> {
+  pub fn add_bookmark(&self, owner: &str, bookmark: Bookmark) -> Result<Bookmark, RepositoryError> {
     let mut db = self.lock()?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let existing = tx
@@ -1117,11 +1122,10 @@ impl ManagementStore {
     if let Some(existing) = existing {
       return Ok(existing);
     }
-    let count: i64 = tx.query_row(
-      "SELECT COUNT(*) FROM library_bookmarks WHERE owner_id=?1",
-      [owner],
-      |r| r.get(0),
-    )?;
+    let count: i64 =
+      tx.query_row("SELECT COUNT(*) FROM library_bookmarks WHERE owner_id=?1", [owner], |r| {
+        r.get(0)
+      })?;
     if count >= 1000 {
       return Err(RepositoryError::invalid("Library bookmark limit reached"));
     }
@@ -1171,10 +1175,8 @@ impl ManagementStore {
 
   pub fn delete_bookmark(&self, owner: &str, id: &str) -> Result<(), RepositoryError> {
     let db = self.lock()?;
-    let deleted = db.execute(
-      "DELETE FROM library_bookmarks WHERE owner_id=?1 AND id=?2",
-      params![owner, id],
-    )?;
+    let deleted =
+      db.execute("DELETE FROM library_bookmarks WHERE owner_id=?1 AND id=?2", params![owner, id])?;
     if deleted == 0 {
       return Err(RepositoryError::not_found());
     }

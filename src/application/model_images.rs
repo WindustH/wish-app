@@ -237,12 +237,7 @@ pub(super) async fn project_inputs(
         }
       };
       let reason = omitted.or_else(|| image.is_none().then_some("image budget exceeded"));
-      deliveries.push(ImageDelivery {
-        path,
-        reason,
-        from_tool,
-        source_path: source_path.clone(),
-      });
+      deliveries.push(ImageDelivery { path, reason, from_tool, source_path: source_path.clone() });
       // Blocks are assembled backwards, then restored to their original order below.
       if let Some(image) = image {
         images = true;

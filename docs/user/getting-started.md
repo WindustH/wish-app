@@ -12,7 +12,7 @@ yay -S wish-agent-bin                   # Arch Linux (or wish-agent from source)
 brew install windusth/tap/wish-agent    # macOS and Linux
 ```
 
-On Arch Linux and Homebrew, `wish-agent` conflicts with Tk because both install a global `wish` command. If you'd rather avoid package managers, grab a standalone archive from [GitHub Releases](https://github.com/WindustH/wish-core/releases) and keep the `web/` folder next to the `wish` binary.
+On Arch Linux and Homebrew, `wish-agent` conflicts with Tk because both install a global `wish` command. If you'd rather avoid package managers, grab a standalone archive from [GitHub Releases](https://github.com/WindustH/wish-app/releases) and keep the `web/` folder next to the `wish` binary.
 
 ## First launch
 

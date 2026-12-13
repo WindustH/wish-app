@@ -151,8 +151,14 @@ fn validate_references(owner: &str, references: &[InputReference]) -> Result<(),
       return Err(ApplicationError::invalid("invalid reference timestamp"));
     }
     if let Some(region) = &r.region {
-      let coords =
-        [region.x, region.y, region.width, region.height, region.source_width, region.source_height];
+      let coords = [
+        region.x,
+        region.y,
+        region.width,
+        region.height,
+        region.source_width,
+        region.source_height,
+      ];
       if !matches!(region.unit.as_str(), "px" | "pt")
         || coords.iter().any(|v| !v.is_finite() || *v < 0.0)
       {
@@ -277,8 +283,7 @@ async fn render_reference(
     }];
     if let Some(image_id) = &reference.image_id {
       let blob = blobs::read_description(management, owner, blob_dir, image_id).await?;
-      *expanded_bytes =
-        expanded_bytes.saturating_add(blob.byte_count.saturating_mul(uses.max(1)));
+      *expanded_bytes = expanded_bytes.saturating_add(blob.byte_count.saturating_mul(uses.max(1)));
       if *expanded_bytes > 128 * 1024 * 1024 {
         return Err(ApplicationError::invalid("expanded input images exceed 128 MiB"));
       }
@@ -460,7 +465,11 @@ pub(super) async fn message(
           })
           .await?;
           ContentBlock::Text {
-            text: format!("[File {alias}] Attached file {}: {}", json!(attachment.name), json!(path)),
+            text: format!(
+              "[File {alias}] Attached file {}: {}",
+              json!(attachment.name),
+              json!(path)
+            ),
           }
         }
       }

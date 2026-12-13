@@ -11,7 +11,30 @@ use std::{path::Path, sync::Arc};
 pub async fn session_preview(app: Arc<App>, id: String) -> Result<Value, ApplicationError> {
   blocking(move || {
     app.management.read(&id)?;
-    let messages = crate::session::SessionReader::preview(&app.storage, &id)?;
+    use crate::protocol::{ContentBlock, Message};
+    let messages = crate::session::SessionReader::recent_messages(&app.storage, &id, 6)?
+      .into_iter()
+      .map(|row| {
+        let mut text = String::new();
+        if let Some(Message::User { content, .. } | Message::Assistant { content, .. }) =
+          row.entry.as_deref().map(|entry| &entry.message)
+        {
+          let mut chars = content
+            .iter()
+            .filter_map(|block| match block {
+              ContentBlock::Text { text } => Some(text.as_str()),
+              _ => None,
+            })
+            .enumerate()
+            .flat_map(|(i, part)| (i > 0).then_some('\n').into_iter().chain(part.chars()));
+          text.extend(chars.by_ref().take(640));
+          if chars.next().is_some() {
+            text.push('…');
+          }
+        }
+        json!({"seq":row.sequence, "role":row.role, "at":row.recorded_at, "text":text})
+      })
+      .collect::<Vec<_>>();
     Ok(json!({"messages":messages}))
   })
   .await

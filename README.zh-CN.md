@@ -26,7 +26,7 @@ yay -S wish-agent-bin                   # Arch Linux
 brew install windusth/tap/wish-agent    # macOS 和 Linux
 ```
 
-也可以前往 [GitHub Releases](https://github.com/WindustH/wish-core/releases) 下载对应平台的压缩包。装好后启动服务，浏览器打开 `http://127.0.0.1:8790` 即可：
+也可以前往 [GitHub Releases](https://github.com/WindustH/wish-app/releases) 下载对应平台的压缩包。装好后启动服务，浏览器打开 `http://127.0.0.1:8790` 即可：
 
 ```sh
 wish

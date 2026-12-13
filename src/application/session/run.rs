@@ -517,7 +517,10 @@ impl SessionSlot {
       // cannot clear it and then be followed by the same token from this live signal.
       let mut status = self.status.lock().unwrap();
       let settlement = if operation == Operation::Run {
-        match session.settle_chat_run(ChatRunOutcome::from(&result)) {
+        match session.settle_chat_run(
+          ChatRunOutcome::from(&result),
+          crate::storage::chat_run_projection::ChatRunProjection::new,
+        ) {
           Ok(projection) => Some(projection),
           Err(error) => {
             eprintln!("chat run settlement: {error}");
@@ -569,7 +572,7 @@ impl SessionSlot {
       Ok(()) => {
         if let Some(run) = settlement
           && let Some(app) = self.app.upgrade()
-          && let Err(error) = app.storage.ack_chat_run(Session::build_key(&descriptor.id), run)
+          && let Err(error) = app.storage.ack_chat_run(Session::build_key(&descriptor.id), &run)
         {
           eprintln!("acknowledging chat run projection: {error}");
         }
