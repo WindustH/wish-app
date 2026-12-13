@@ -35,8 +35,6 @@ pub enum Operation {
 /// A grant lives only in this process. A cold owner with durable deferred backlog always starts
 /// paused: old permissions cannot be recovered from queue membership or replayed receipts.
 pub(super) struct DeferredDelivery {
-  proactive: bool,
-  current: Option<serde_json::Value>,
   paused: bool,
   active: Option<Operation>,
   claimed: Option<EntryId>,
@@ -47,8 +45,6 @@ pub(super) struct DeferredDelivery {
 impl DeferredDelivery {
   pub(super) fn reopened(session: &Session) -> Result<Self, SessionError> {
     Ok(Self {
-      proactive: false,
-      current: None,
       paused: session.first_deferred_input()?.is_some(),
       active: None,
       claimed: None,
@@ -162,7 +158,7 @@ impl SessionSlot {
     request: Option<(Uuid, String)>,
   ) -> Result<(EntryId, bool), ApplicationError> {
     let mut delivery = self.delivery.lock().unwrap();
-    let (entry, appended) = self.sender.enqueue_input(message, mode, request, true)?;
+    let (entry, appended) = self.sender.enqueue_input(message, mode, request)?;
     if mode.is_steer() {
       if appended && delivery.paused {
         delivery.fresh_steers.insert(entry);
@@ -304,60 +300,6 @@ impl SessionSlot {
     });
   }
 
-  pub(in crate::application) fn current_event(
-    &self,
-    nonce: Option<Uuid>,
-    claim: Option<&str>,
-  ) -> Option<serde_json::Value> {
-    let mut delivery = self.delivery.lock().unwrap();
-    let guard = self.control.lock().unwrap();
-    let control = guard.as_ref()?;
-    if !delivery.proactive || control.is_cancelled() || control.activation? != nonce? {
-      return None;
-    }
-    if let Some(id) = claim {
-      let current = delivery.current.as_ref()?;
-      if current["subscription"] != id || current["event"]["type"] != "external.received" {
-        return None;
-      }
-      delivery.current.take()
-    } else {
-      delivery.current.clone()
-    }
-  }
-  pub(in crate::application) fn automatic_run(&self) -> bool {
-    self.delivery.lock().unwrap().proactive
-  }
-  pub(in crate::application) async fn activate_event(
-    self: &Arc<Self>,
-    app: &Arc<App>,
-    id: i64,
-  ) -> Result<(), ApplicationError> {
-    let epoch = self.get_schedule_epoch();
-    let mut session = self
-      .session
-      .clone()
-      .try_lock_owned()
-      .map_err(|_| ApplicationError::conflict("session busy").with_code("automation.busy"))?;
-    let (control, provider) = app
-      .lifecycle
-      .while_open(|| -> Result<_, ApplicationError> {
-        let mut delivery = self.delivery.lock().unwrap();
-        if epoch != self.get_schedule_epoch() || delivery.paused || delivery.ticket.is_some() {
-          return Err(ApplicationError::conflict("session paused or queued"));
-        }
-        let _admit = self.admit()?;
-        let provider = self.execution_provider(app)?;
-        let control = self.begin_operation(&mut session, Operation::Run, Some(id))?;
-        delivery.active = Some(Operation::Run);
-        delivery.proactive = true;
-        delivery.current = session.wake_event.take();
-        Ok((control, provider))
-      })
-      .ok_or_else(ApplicationError::shutting_down)??;
-    self.clone().execute(provider, session, control, Operation::Run, false).await;
-    Ok(())
-  }
   /// Cancels the running operation, if one runs, and any run scheduled so far. Returns whether one
   /// ran.
   pub fn interrupt(&self) -> bool {
@@ -401,9 +343,14 @@ impl SessionSlot {
     delivery: &mut DeferredDelivery,
     claimed: Option<EntryId>,
   ) -> Result<ExecutionControl, ApplicationError> {
-    let control = self.begin_operation(session, operation, None)?;
-    delivery.proactive = false;
-    delivery.current = None;
+    let input_request_id = match claimed {
+      Some(entry) => session
+        .reader()
+        .get_entry(entry)?
+        .and_then(|e| e.message.get_metadata()["input_request_id"].as_str()?.parse().ok()),
+      None => None,
+    };
+    let control = self.begin_operation(session, operation, input_request_id)?;
     delivery.active = Some(operation);
     if operation == Operation::Run {
       delivery.ticket = None;
@@ -412,13 +359,16 @@ impl SessionSlot {
     session.claim_deferred_input(claimed);
     Ok(control)
   }
+  pub(crate) fn current_run(&self) -> Option<crate::utils::control::RunIdentity> {
+    self.control.lock().unwrap().as_ref().filter(|c| !c.is_cancelled()).and_then(|c| c.run)
+  }
   /// Registers an operation on the session the caller holds: resumed for a run, reported as
   /// running, and saved so.
   fn begin_operation(
     &self,
     session: &mut Session,
     operation: Operation,
-    wake: Option<i64>,
+    input_request_id: Option<Uuid>,
   ) -> Result<ExecutionControl, ApplicationError> {
     let config = session.get_config().clone();
     crate::application::instructions::persist_agent_instructions(
@@ -427,18 +377,13 @@ impl SessionSlot {
       self.get_descriptor().tools,
     )?;
     if operation == Operation::Run {
-      if let Some(id) = wake {
-        if !session.resume_with_events(Some(id))? {
-          return Err(ApplicationError::conflict("event activation not admitted"));
-        }
-      } else {
-        session.resume()?;
-      }
+      session.resume()?;
     }
     self.refresh_status(session);
     let mut control = ExecutionControl::new();
-    if wake.is_some() && session.wake_event.is_some() {
-      control.activation = Some(Uuid::new_v4());
+    if operation == Operation::Run {
+      control.run =
+        Some(crate::utils::control::RunIdentity { run_id: Uuid::new_v4(), input_request_id });
     }
     *self.control.lock().unwrap() = Some(control.clone());
     self.status.lock().unwrap().begin_operation();
@@ -446,6 +391,9 @@ impl SessionSlot {
       *self.control.lock().unwrap() = None;
       self.refresh_status(session);
       return Err(error);
+    }
+    if let Some(run) = control.run {
+      let _ = self.events.send(json!({"type":"run_started", "run":run}));
     }
     Ok(control)
   }
@@ -478,9 +426,7 @@ impl SessionSlot {
     };
     let mut delivery = self.delivery.lock().unwrap();
     let normal = matches!(&result, Ok(RunOutcome::Completed)) && !control.is_cancelled();
-    let settled = self.finish_operation(&mut session, operation, result, delivery.proactive);
-    delivery.proactive = false;
-    delivery.current = None;
+    let settled = self.finish_operation(&mut session, operation, result);
     session.claim_deferred_input(None);
     delivery.claimed = None;
     delivery.active = None;
@@ -553,9 +499,8 @@ impl SessionSlot {
     session: &mut Session,
     operation: Operation,
     result: Result<RunOutcome, SessionError>,
-    proactive: bool,
   ) -> bool {
-    *self.control.lock().unwrap() = None;
+    let run = self.control.lock().unwrap().take().and_then(|c| c.run);
     if result.is_err()
       && !session.get_state().is_stable()
       && let Err(error) = session.settle_interrupted()
@@ -572,7 +517,7 @@ impl SessionSlot {
       // cannot clear it and then be followed by the same token from this live signal.
       let mut status = self.status.lock().unwrap();
       let settlement = if operation == Operation::Run {
-        match session.settle_chat_run(ChatRunOutcome::from(&result), proactive) {
+        match session.settle_chat_run(ChatRunOutcome::from(&result)) {
           Ok(projection) => Some(projection),
           Err(error) => {
             eprintln!("chat run settlement: {error}");
@@ -587,6 +532,7 @@ impl SessionSlot {
         Err(error) => failed_operation(error.into()),
       };
       if let Some(projection) = settlement {
+        ending["run"] = json!(run);
         ending["last_run"] = json!(projection.run);
       }
       let unseen = settlement.map_or(status.unseen_completion, |value| value.unseen);
@@ -598,9 +544,11 @@ impl SessionSlot {
         if let Err(error) = self.management.project_chat_run(&descriptor.id, projection) {
           eprintln!("chat run index: {error}");
         }
-        let _ = self.global_events.send(json!({"type":"session_run_settled","id":descriptor.id,
+        let _ = self.global_events.send(
+          json!({"type":"session_run_settled","run":run,"id":descriptor.id,
           "name":descriptor.name,"parent_id":descriptor.parent_id,"last_run":projection.run,
-          "unseen_completion":projection.unseen}));
+          "unseen_completion":projection.unseen}),
+        );
       }
       (ending, settlement)
     };

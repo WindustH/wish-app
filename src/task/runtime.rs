@@ -737,9 +737,12 @@ impl TaskManager {
       .kill_on_drop(true);
     builder
       .envs(self.inner.config.live_env.read().unwrap_or_else(|error| error.into_inner()).iter());
-    builder.env_remove("WISH_ACTIVATION");
-    if let Some(nonce) = control.activation {
-      builder.env("WISH_ACTIVATION", nonce.to_string());
+    builder.env_remove("WISH_RUN_ID").env_remove("WISH_INPUT_REQUEST_ID");
+    if let Some(run) = control.run {
+      builder.env("WISH_RUN_ID", run.run_id.to_string());
+      if let Some(input) = run.input_request_id {
+        builder.env("WISH_INPUT_REQUEST_ID", input.to_string());
+      }
     }
     builder.env("WISH_TASK_ID", &id);
     platform::configure_command(&mut builder, &shell.program, &command);

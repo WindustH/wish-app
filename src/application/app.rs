@@ -53,6 +53,7 @@ pub struct App {
   pub(super) sessions: sessions::SessionCache,
   pub(super) data_dir: DataDir,
   pub bearer_token: Option<String>,
+  pub(crate) application_grants: PathBuf,
   local_download_key: String,
   pub lifecycle: Lifecycle,
   pub(crate) previews: super::websites::Previews,
@@ -148,6 +149,7 @@ impl App {
       previews: Default::default(),
       lifecycle,
       bridge,
+      application_grants: skills_dir.with_file_name("applications.json"),
       skills_dir,
       mcp,
       search,
@@ -164,7 +166,6 @@ impl App {
     });
     super::archives::recover(&app).await?;
     super::chat_run_projection::repair(&app).await?;
-    super::automation::start(&app).await?;
     crate::application::credentials::start_refresh_worker(&app);
     super::draft_uploads::start_reaper(&app);
     super::session_reclaim::start(&app);

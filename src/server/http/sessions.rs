@@ -47,6 +47,12 @@ pub async fn get(
 ) -> Result<Json<Value>, ApiError> {
   Ok(Json(session_queries::get(app, id).await?))
 }
+pub async fn current_run(
+  State(app): State<Arc<App>>,
+  Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+  Ok(Json(session_queries::current_run(app, id).await?))
+}
 pub async fn enqueue(
   State(app): State<Arc<App>>,
   Path(id): Path<String>,

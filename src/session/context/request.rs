@@ -27,7 +27,14 @@ impl EntryRequest {
   }
 
   pub fn into_request(self) -> Request {
-    Request { conversation: conversation(self.instruction, self.messages), ..self.settings }
+    Request {
+      conversation: self
+        .instruction
+        .into_iter()
+        .chain(self.messages.into_iter().filter(|m| m.get_metadata()["event_retired"] != true))
+        .collect(),
+      ..self.settings
+    }
   }
 }
 
@@ -86,9 +93,7 @@ impl SessionTransaction<'_, '_> {
       }
       messages.push(message);
     }
-    // Keep entry positions stable for compaction. Retired event bodies are redacted
-    // here, and omitted entirely from conversation requests below.
-    project_events(&mut messages, self.record.last_run.map(|r| r.sequence));
+    redact_legacy_entries(&mut messages, self.record.last_run.map(|r| r.sequence));
     let settings = self.record.config.build_request(Vec::new());
     Ok(EntryRequest { entries, messages, settings, instruction })
   }
@@ -133,42 +138,8 @@ impl SessionSender {
     })
   }
 }
-
-// Collapse adjacent entries only within one admitted batch and subscription. The
-// durable history, per-event UI and compaction positions remain one-to-one.
-fn conversation(instruction: Option<Message>, messages: Vec<Message>) -> Vec<Message> {
-  use crate::protocol::ContentBlock;
-  let mut result = Vec::with_capacity(messages.len() + 1);
-  result.extend(instruction);
-  for message in messages {
-    if let Message::User { metadata, content } = &message
-      && metadata["source"] == "event_delivery"
-    {
-      if metadata["event_retired"] == true {
-        continue;
-      }
-      if metadata["event_batch"].is_number()
-        && (metadata["proactive"] == true || metadata["event_type"] != "external.received")
-        && let Some(Message::User { metadata: prev, content: blocks }) = result.last_mut()
-        && prev["source"] == "event_delivery"
-        && prev["event_batch"] == metadata["event_batch"]
-        && prev["subscription"] == metadata["subscription"]
-        && let [ContentBlock::Text { text: line }] = content.as_slice()
-        && let [ContentBlock::Text { text }] = blocks.as_mut_slice()
-      {
-        // A template can itself start with brackets. Never parse the rendered text.
-        if !text.is_empty() && !line.is_empty() {
-          text.push('\n');
-        }
-        text.push_str(line);
-        continue;
-      }
-    }
-    result.push(message);
-  }
-  result
-}
-fn project_events(messages: &mut [Message], last: Option<u64>) {
+// Preserve historical retention limits and compaction positions without replaying transient instructions.
+fn redact_legacy_entries(messages: &mut [Message], last: Option<u64>) {
   use crate::protocol::ContentBlock;
   let mut counts = std::collections::HashMap::new();
   for message in messages.iter_mut().rev() {
@@ -184,21 +155,6 @@ fn project_events(messages: &mut [Message], last: Option<u64>) {
     if view["since"].as_u64() != last && view["keep"].as_u64().is_some_and(|keep| *count > keep) {
       metadata["event_retired"] = serde_json::Value::Bool(true);
       *content = vec![ContentBlock::Text { text: String::new() }];
-    }
-  }
-  let mut instructions = std::collections::HashSet::new();
-  for message in messages {
-    let Message::User { metadata, content } = message else { continue };
-    if metadata["source"] != "event_delivery" {
-      continue;
-    }
-    let view = &metadata["event_view"];
-    if view["since"].as_u64() == last
-      && let Some(instruction) = view["instruction"].as_str().filter(|s| !s.is_empty())
-      && instructions.insert(metadata["subscription"].as_str().unwrap_or_default().to_owned())
-      && let Some(ContentBlock::Text { text }) = content.first_mut()
-    {
-      text.insert_str(0, instruction);
     }
   }
 }

@@ -2,12 +2,19 @@
 use std::{future::Future, sync::Arc};
 use tokio::sync::watch;
 
+/// One admitted chat loop. A queued input has exactly one owner; steer inputs do not.
+#[derive(Clone, Copy, serde::Serialize)]
+pub(crate) struct RunIdentity {
+  pub run_id: uuid::Uuid,
+  pub input_request_id: Option<uuid::Uuid>,
+}
+
 /// Sticky cancellation for executor work. A session run works on a child control of its own, which
 /// the caller's cancellation reaches and dropping the run cancels.
 #[derive(Clone)]
 pub struct ExecutionControl {
+  pub(crate) run: Option<RunIdentity>,
   cancelled: watch::Sender<bool>,
-  pub(crate) activation: Option<uuid::Uuid>,
   /// The control this one is a child of: cancelling it cancels this one too.
   parent: Option<Arc<ExecutionControl>>,
 }
@@ -18,7 +25,7 @@ impl std::fmt::Debug for ExecutionControl {
 }
 impl Default for ExecutionControl {
   fn default() -> Self {
-    Self { cancelled: watch::channel(false).0, parent: None, activation: None }
+    Self { run: None, cancelled: watch::channel(false).0, parent: None }
   }
 }
 impl ExecutionControl {
@@ -27,7 +34,7 @@ impl ExecutionControl {
   }
   /// A control cancelled with this one, which can also be cancelled on its own.
   pub(crate) fn child(&self) -> Self {
-    Self { parent: Some(Arc::new(self.clone())), activation: self.activation, ..Self::default() }
+    Self { run: self.run, parent: Some(Arc::new(self.clone())), ..Self::default() }
   }
   /// A guard that cancels this control when dropped, so work scoped to it ends even when the future
   /// driving that work is dropped first.

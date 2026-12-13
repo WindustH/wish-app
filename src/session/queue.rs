@@ -66,7 +66,7 @@ impl SessionSender {
   }
   /// Appends `message` to the queue, where the next run collects it.
   pub fn enqueue_message(&self, message: Message) -> Result<EntryId, SessionError> {
-    self.enqueue_input(message, InputMode::Steer, None, false).map(|(entry, _)| entry)
+    self.enqueue_input(message, InputMode::Steer, None).map(|(entry, _)| entry)
   }
   pub(crate) fn input_receipt(
     &self,
@@ -81,27 +81,19 @@ impl SessionSender {
     message: Message,
     mode: InputMode,
     request: Option<(Uuid, String)>,
-    user: bool,
   ) -> Result<(EntryId, bool), SessionError> {
     if !is_input(&message) {
       return Err(SessionError::InvalidInput);
     }
     let (entry, appended) = self.transact(move |transaction| {
       let Some((id, digest)) = request else {
-        let entry = transaction.append_input(message, mode)?;
-        if user {
-          transaction.store.user_event(transaction.key, entry.0)?;
-        }
-        return Ok((entry, true));
+        return Ok((transaction.append_input(message, mode)?, true));
       };
       let name = format!("{}/input-receipts/{id}", transaction.key);
       if let Some(entry) = read_receipt(transaction.store, &name, &digest)? {
         return Ok((entry, false));
       }
       let entry = transaction.append_input(message, mode)?;
-      if user {
-        transaction.store.user_event(transaction.key, entry.0)?;
-      }
       transaction.store.create_object(&name, &InputReceipt { digest, entry })?;
       Ok((entry, true))
     })?;
@@ -125,7 +117,6 @@ impl SessionSender {
       return Err(SessionError::InvalidInput);
     }
     let entry = self.transact(move |tx| {
-      tx.store.background_event(tx.key, &event)?;
       tx.record_event(SessionEvent::Application(event))?;
       tx.append_input(message, InputMode::Steer)
     })?;

@@ -36,15 +36,9 @@ impl App {
     }
     let settings_digest =
       (input.first_input.is_some() && custom_instructions.is_some()).then(|| {
-        let mut settings = json!({"instructions":custom_instructions,"name":input.name,
+        let settings = json!({"instructions":custom_instructions,"name":input.name,
         "provider":input.provider,"config":input.config,"cwd":input.cwd,"folder":input.folder,
         "tools":input.tools,"metadata":input.metadata,"initial_messages":input.initial_messages});
-        // Omitted grants must not change the digest of a pending creation across an upgrade.
-        if input.tools.event_permissions.is_none()
-          && let Some(tools) = settings["tools"].as_object_mut()
-        {
-          tools.remove("event_permissions");
-        }
         crate::storage::blobs::blob_id(settings.to_string().as_bytes())
       });
     let id = match input.first_input.as_ref() {
@@ -132,9 +126,6 @@ impl App {
     } else {
       ToolSwitches {
         script_permissions: delivery_defaults.script_permissions.clone(),
-        event: delivery_defaults.event,
-        event_permissions: delivery_defaults.event_permissions,
-        event_delivery: delivery_defaults.event_delivery,
         blob: delivery_defaults.blob,
         blob_delivery: delivery_defaults.blob_delivery,
         history_search: delivery_defaults.history_search,
@@ -264,7 +255,6 @@ impl App {
     let shell_directory = self.data_dir.shell(&id);
     let aliases_directory = blob_directory.clone();
     let data = self.data_dir.clone();
-    let user_created = descriptor.created_by.is_none();
     let session = blocking(move || {
       let aliases = super::env_aliases::Aliases::open(&aliases_directory)?;
       if let Some(source) = source {
@@ -283,7 +273,6 @@ impl App {
           history: initial,
           first_input: first_message,
           custom: Some(custom),
-          user_created,
         },
       )
       .inspect_err(|_| {

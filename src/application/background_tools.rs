@@ -122,7 +122,7 @@ impl BackgroundTools {
     };
     let id = uuid::Uuid::new_v4().to_string();
     let mut worker_control = ExecutionControl::new();
-    worker_control.activation = control.activation;
+    worker_control.run = control.run;
     let mut ownership = ForegroundOwner { control: worker_control.clone(), transferred: false };
     let registration;
     let task_token;

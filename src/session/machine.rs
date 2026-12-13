@@ -29,8 +29,7 @@ impl Session {
   }
   pub(crate) fn advance(&mut self) -> Result<SessionAction, SessionError> {
     let claimed = self.deferred_input;
-    let turn_limit = self.wake_turn_limit;
-    self.update(move |transaction| transaction.advance(claimed, turn_limit))
+    self.update(move |transaction| transaction.advance(claimed))
   }
   pub(crate) fn accept_response(
     &mut self,
@@ -102,62 +101,10 @@ impl Session {
     &self.record.state
   }
   pub fn resume(&mut self) -> Result<(), SessionError> {
-    self.resume_with_events(None).map(drop)
-  }
-  /// Move a delivery into the session queue exactly once, in the same transaction
-  /// as claiming its activation budget and resuming the state machine.
-  pub(crate) fn resume_with_events(&mut self, wake: Option<i64>) -> Result<bool, SessionError> {
     self.require_stable()?;
-    let (admitted, turn_limit, binding) = self.update(move |tx| {
-      if wake.is_some()
-        && (tx.record.queue_head != tx.store.list_len::<EntryId>(&tx.record.queue)?
-          || !matches!(tx.record.state, SessionState::Idle))
-      {
-        return Ok((false, None, None));
-      }
-      let events = tx.store.take_events(tx.key, wake)?;
-      if wake.is_some() && events.is_empty() {
-        return Ok((false, None, None));
-      }
-      // Snapshot the cap with the claim; policy edits only affect subsequent runs.
-      let limit = if wake.is_some() {
-        let policy = tx.store.policy(tx.key)?;
-        (!policy.unlimited_turns).then_some(policy.max_turns as usize)
-      } else {
-        None
-      };
-      // Only one unambiguous, agent-owned activation can bind a reply. Never recover
-      // a route from history, a context-only delivery, or the latest inbox item.
-      let binding = match events.as_slice() {
-        [one] if wake.is_some() && one.agent => Some(serde_json::json!({
-          "subscription":one.sub,"delivery":one.id,"event":one.event
-        })),
-        _ => None,
-      };
-      let batch = events.first().map(|one|one.id);
-      for item in events {
-        let event = item.event;
-        let mut metadata = serde_json::json!({
-          "source":"event_delivery", "delivery_id":item.id, "event_id":event["id"],
-          "event_type":event["type"], "proactive":wake.is_some(), "event":event,
-          "subscription":item.sub, "event_batch":batch,
-        });
-        if !item.instruction.is_empty() || item.keep.is_some() {
-          metadata["event_view"] = serde_json::json!({
-            "since":tx.record.last_run.map(|r|r.sequence),"instruction":item.instruction,"keep":item.keep
-          });
-        }
-        let content = vec![crate::protocol::ContentBlock::Text { text: item.text }];
-        tx.append_input(Message::User { metadata, content }, super::InputMode::Steer)?;
-      }
-      tx.transition_to(SessionState::Ready { completed_turns: 0, needs_model: true })?;
-      Ok((true, limit, binding))
-    })?;
-    if admitted {
-      self.wake_turn_limit = turn_limit;
-      self.wake_event = binding;
-    }
-    Ok(admitted)
+    self.update(move |transaction| {
+      transaction.transition_to(SessionState::Ready { completed_turns: 0, needs_model: true })
+    })
   }
   pub(crate) fn require_stable(&self) -> Result<(), SessionError> {
     if self.record.state.is_stable() { Ok(()) } else { Err(SessionError::Busy) }
@@ -180,11 +127,7 @@ impl Session {
   }
 }
 impl SessionTransaction<'_, '_> {
-  fn advance(
-    &mut self,
-    claimed: Option<EntryId>,
-    turn_limit: Option<usize>,
-  ) -> Result<SessionAction, SessionError> {
+  fn advance(&mut self, claimed: Option<EntryId>) -> Result<SessionAction, SessionError> {
     match self.record.state.clone() {
       SessionState::Idle => Ok(SessionAction::Finished(RunOutcome::Completed)),
       SessionState::Suspended { outcome } => match self.load_event(outcome)?.as_ref() {
@@ -192,7 +135,7 @@ impl SessionTransaction<'_, '_> {
         _ => Err(StorageError::Corrupt("invalid run outcome reference".into()).into()),
       },
       SessionState::Ready { completed_turns, needs_model } => {
-        self.start_turn(completed_turns, needs_model, claimed, turn_limit)
+        self.start_turn(completed_turns, needs_model, claimed)
       }
       SessionState::CallingModel { .. } | SessionState::Compacting { .. } => {
         Err(SessionError::UnexpectedPhase)
@@ -209,17 +152,11 @@ impl SessionTransaction<'_, '_> {
     completed_turns: usize,
     needs_model: bool,
     claimed: Option<EntryId>,
-    turn_limit: Option<usize>,
   ) -> Result<SessionAction, SessionError> {
     let consumed = self.consume_inputs(claimed)?;
     if !needs_model && !consumed {
       self.finish_run(RunOutcome::Completed)?;
       return Ok(SessionAction::Finished(RunOutcome::Completed));
-    }
-    if let Some(limit) = turn_limit.filter(|limit| completed_turns >= *limit) {
-      let outcome = RunOutcome::ModelTurnLimit { limit };
-      self.finish_run(outcome.clone())?;
-      return Ok(SessionAction::Finished(outcome));
     }
     let turn = completed_turns + 1;
     let (_, context) = self.build_active_context()?;

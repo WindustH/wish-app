@@ -17,6 +17,38 @@ curl -H 'X-Wish-Api-Contract: 5' -H 'Authorization: Bearer <operator-token>' htt
 `GET /health`, bare `GET /version`, and CORS preflights keep their existing probe behavior; they do not establish pairing. CLI calls using a verified **session** bearer continue to use `/api/sessions/{id}/commands/{name}`, `/task`, `/mcp/*`, `/skills*`, and `/peers*`. Session-scope authorization still applies; in particular `/parent` and `/archive` are exempt only when the caller is a verified bridge actor rather than an operator. A verified short-lived download grant can independently authorize exact `GET`/`HEAD` for its blob, archive download or export; unsigned reads require the operator path and header. Tokenless instances issue these grants too, and restart invalidates them. Browser/terminal WebSocket upgrades use their scoped single-use tickets instead of custom headers on the upgrade request. Preview origins retain their existing preview authorization. None of these exceptions grants operator access.
 
 
+## API domains and trust boundaries
+
+The public URLs are stable. Five route modules in `src/server/http/routes` own the API:
+
+| Domain | Operations |
+| --- | --- |
+| Runtime | Sessions, messages and queued input, execution, context, history and SSE streams |
+| Model | Provider model discovery, call, count-tokens, compact |
+| Resource | Workspace and library files, tasks, terminal and browser access |
+| Agent Capability | Command bridge, MCP, skills, peer sessions, extension services |
+| Management | Configuration, accounts, provider administration, archives, storage, folders and usage |
+
+Domains are not credentials. The composition layer applies operator authentication independently of route ownership. Session commands still require the live session bearer; socket handshakes use tickets. The Web client uses these same APIs. Scheduling, batching, retries and routing to other applications belong to clients.
+
+### Scoped application access
+
+An operator may create `applications.json` next to the server configuration. It is an array, for example:
+
+```json
+[{"name":"inbound","session":"<canonical session UUID>","sha256":"<lowercase SHA-256 of the full bearer>","allow":["input","current_run"]}]
+```
+
+Generate a bearer with `wish_app_` followed by 32 cryptographically random bytes in lowercase hex. Keep it private; store only its digest in the file. Use `Authorization: Bearer <key>` with the same contract header. Grants are read per application request. Remove a grant to revoke future requests (already admitted input or an open stream is not revoked). Do not reuse the operator token. A tokenless local server still trusts processes able to reach it without credentials: enable operator authentication for an actual security boundary. An application able to submit text can influence the agent; restrict its tools accordingly.
+
+Only the listed actions on that exact `/api/sessions/{id}` are allowed:
+
+- `input`: `POST /input`, text only, `mode:"queue"` and UUID `request_id` required. Repeat exactly the same payload and ID after an uncertain response. The server stores application origin in `metadata.custom.origin` and client metadata in `metadata.custom.data` without adding text. Metadata alone is not authorization.
+- `current_run`: `GET /runs/current` returns `{"run":null}` or `{"run":{"run_id":"…","input_request_id":"…"}}`. Only a claimed queued input with a request ID has a non-null input ID. Shell commands receive `WISH_RUN_ID` and, when present, `WISH_INPUT_REQUEST_ID`. A background process can outlive a run: compare both with the live query before acting.
+- `run`: `POST /run`; `events`: `GET /events` (session SSE); `history`: `GET /history`. Grant reads separately: these may expose the entire conversation.
+
+Session SSE `run_started` and operation endings include the same `run` object. IDs correlate live operations, not a durable delivery log. Reconcile missed output with history and the current run rather than assuming an SSE replay. Compaction is not a chat run.
+
 ## Basics
 
 - **Authentication**: When `bearer_token_env` is configured, `/api/*` requires `Authorization: Bearer <token>` (`401` otherwise). Per-session shell bridge routes (`commands`, `task`, `mcp`, `skills`, `peers`) accept only the caller's ephemeral `$WISH_SESSION_TOKEN`. The two session mutations below, `POST .../parent` and `POST .../archive`, also accept a verified session bearer with narrower permissions. Because browser `EventSource` cannot send headers, read SSE using `fetch` (or inject the header in a proxy).
@@ -397,33 +429,3 @@ See the [session management commands](configuration.md#session-management-comman
 can report an occupied session before the upgrade. If two valid tickets race, one WebSocket
 attaches and the other receives `{error,error_code,error_details}` with
 `error_code: "browser.client_already_connected"` before closing.
-
-## Session events and wake-ups (`automation: true`)
-
-In session settings, open **Events and wake-ups**. Operator subscriptions are independent of the optional **Event** agent capability. The paired operator endpoint is `POST /api/sessions/{id}/automation`. The URL names the recipient. Examples (one JSON object per request):
-
-```jsonl
-{"action":"list"}
-{"action":"subscribe","rule":{"kind":"task.failed","mode":"notify","equals":{"tool":"shell"}}}
-{"action":"subscribe","rule":{"kind":"custom.emitted","mode":"context","filter":"return event.data.severity === 'high';","once":true}}
-{"action":"emit","data":{"severity":"high"}}
-{"action":"subscribe","rule":{"kind":"timer.fired","mode":"inbox","after":600}}
-{"action":"project","id":"subscription-uuid","model_fields":["data.previous","data.text","id"]}
-{"action":"ack","id":42}
-{"action":"unsubscribe","id":"subscription-uuid"}
-{"action":"policy","policy":{"allow_wake":false,"paused":false,"unlimited":false,"max_turns":8,"unlimited_turns":false,"hourly":10,"daily":50,"cooldown":30}}
-```
-
-* `list` returns policy, supported `types`, subscriptions and the oldest 100 pending deliveries. `inbox` is passive. `notify` also sends a best-effort `automation_notice` on the global SSE stream; offline clients can read the inbox. `ack` removes an inbox, notified or failed delivery; unsubscribing removes its pending work and invalidates its credentials. `context` is consumed on the next ordinary resume (up to 8 items / 32 KiB). `wake` attempts a run with the session's current provider and tools, **including Shell if enabled**, and may incur charges. These inputs are tagged `event_delivery`, not new user submissions; their contents are untrusted. Only connect sources you trust. Once delivered to the model they remain in ordinary session history.
-* For `wake` and `context`, `presentation` alongside `rule` on subscribe (or alongside `id` and `model_fields` on `project`) controls request rendering. Example: `{"action":"project","id":"subscription-uuid","model_fields":[],"presentation":{"format":"template","template":"QQ {{data.text}}","scope":"run","keep":20,"queue_busy":true}}`. `compact` (default) and `json` use `model_fields`: up to 16 of `data.key`, `data`, `id`, `source`, `time`, `type`; `[]` includes data, cross-session source, and external ID where applicable. `raw` uses the full normalized event. `template` reads only its explicit placeholders, JSON-quotes values, expands arrays by line, omits missing values and never runs code. No prompt labels or placeholders are added. Literal template text and line breaks are preserved. An empty template (`{"format":"template","template":""}`) or empty expansion still triggers an admitted wake with empty text. Only an explicitly configured `instruction` adds text. Projection is not access control. `preview` uses the same options plus a sample `data` object and does not deliver anything; token count is a rough UTF-8 bytes/4 estimate.
-* `scope:run` (default) adds the instruction to the current run once per subscription, `each` persists it with each event. `keep` omitted/null keeps event text in context; 0 is run-only, 1–1000 retains that many recent events after the run. History and tool results are not erased, and summaries can retain information. `project` may also replace `instruction`. Existing inputs are not rewritten. `queue_busy` retries contention for up to 60 attempts, not pauses, exhausted limits or failures. `merge_ms` (0–30000) batches adjacent events of the same wake subscription up to the normal limits. External merging requires a trusted conversation discriminator in `group_by` (e.g. `data.chat`); absent keys never merge. Do not merge when a single-event reply is needed.
-* Agent `list` returns a summary (`full:true` or `wish event list --json` for details). `wish event inspect ID`, `inbox [--limit N]`, `read DELIVERY_ID` inspect the current listing. `wish event current` returns the single live agent-owned wake binding; `--field data.key` reads a value. `--claim SUBSCRIPTION_ID` consumes that binding once for an external integration; verify the route and claim the local ticket before sending. There is no latest-event fallback. Context deliveries, operator-owned subscriptions and multiple-event activations cannot bind. The operator `list` is unchanged.
-* Wake-ups are **off by default**. The operator can replace the policy (defaults above; hourly 1–60, daily 1–500, fixed UTC windows, cooldown 5–86400 seconds). `unlimited: true` skips only the hourly, daily and cooldown checks for this session. It does not enable wake-ups or override pause. Keep the numeric values in the operator policy when toggling; usage continues to count while unlimited. Automatic runs can incur unbounded charges. `max_turns` sets the maximum conversation turns per activation (positive integer, default 8). `unlimited_turns: true` bypasses only this limit, preserving the configured number. Both limits can be disabled independently. The turn limit is fixed at activation, and never applies to manual runs. The service still admits at most two concurrent automatic runs. These are not monetary or token limits. A busy or interrupted session, missing permission or exhausted budget sends a wake-up to the inbox instead. Explicit interrupt pauses future wake-ups and context delivery for subscribing sessions; changing policy does not interrupt an active run. A wake-up does not publish another run-settled event. Own session facts cannot directly wake their source.
-* Internal facts include `session.created` (all user-created sessions), `message.user.created` (submitted input entry ID), `run.completed`, `run.failed`, `run.interrupted` (sequence) and `task.completed`, `task.failed`, `task.cancelled`, `task.timeout` (background continuation ID, tool and status). No message body, command or tool output is copied. The original task owner still receives its normal completion exactly once. For scoped facts and `custom.emitted` specify `source` as another session ID or omit for self. `timer.fired` requires `after` seconds (1–31536000), optional `interval` (60–31536000); no filters. An overdue periodic timer fires once, skipping missed ticks.
-* Events have `id`, `type`, `source`, `time` (Unix seconds), `data`. Optional `equals` matches exact top-level data fields before optional `filter` (synchronous JS function body returning boolean, 4096 bytes, fresh isolated Boa context, no host capabilities). Filter errors never wake the model. `once` stops after the first match. Optional `instruction` (2048 bytes) accompanies model inputs. There is no replay log. Capacity: 64 rules per session, 2048 total; 128 pending per rule, 8192 total. Overflow increments `dropped`, preserving older work. Deleting or archiving the source or recipient removes linked subscriptions, not restored on import.
-* `external.received` returns a one-time `token` with the subscription ID. Send `POST /api/event-sources/{id}/events` with **that subscription's** `Authorization: Bearer <token>` (not the operator token), `Content-Type: application/cloudevents+json` and e.g. `{"specversion":"1.0","id":"build-73","source":"urn:build","type":"build.done","data":{"ok":true}}`. The subscription, not the sender, determines routing and source; `data.external_type` is set by Core. `data` may be omitted, null or `{}` for a payload-free event; default compact delivery then sends empty text. Explicit templates and field selections still apply. Use unique IDs per subscription: last 256 accepted ID hashes deduplicated, 60 accepted/min, 8 KiB data object, 16 KiB request. No general HTTP access from filters.
-* With `tools.event` (default false) the agent can use `wish event list`, `wish event --schema`, `wish event --json '…'`, `wish.call('event', args)` in Script, or direct tool delivery. Agents manage only their own subscriptions for submitted-input/background events and one-shot timers or emit a `custom.emitted` object up to 8 KiB. During automatic runs agents can only list, access their current binding, acknowledge or unsubscribe. Disabling Event removes agent-created rules and clears its grants, not operator rules.
-* **Built-in tools → Event** has three optional grants. `defaults.tools.event_permissions` is copied into new sessions only; override the complete object via session `tools.event_permissions`, e.g. `{"external":true,"issue_token":false,"edit_policy":false}`. All three default to false. `list` reports `agent_permissions`; only the operator can change them.
-  * `external` permits `external.received` subscriptions. Without `issue_token` the rule starts without a token; the user can issue one in Events and wake-ups. Removing creation permission does not delete existing rules.
-  * `issue_token` lets the agent receive a token on creation and use `{"action":"rotate_token","id":"subscription-uuid"}` on its own active external subscriptions. The user can rotate any active external token in the session. Rotation invalidates the old token immediately. Only a digest is used for authentication, but **agent-issued tokens can enter history and model requests**. Removing this grant invalidates agent-issued tokens, not user-issued replacements.
-  * `edit_policy` lets an agent change this session's wake policy, including enabling wake-ups, resuming and changing limits (including `unlimited` and `unlimited_turns`). Agent edits preserve omitted fields. This can incur costs. Revoking editing permission does not revert the current policy.

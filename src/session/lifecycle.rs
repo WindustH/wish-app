@@ -18,7 +18,6 @@ pub(crate) struct InitialContent {
   pub history: Vec<(Message, EntryOrigin)>,
   pub first_input: Option<Message>,
   pub custom: Option<super::CustomInstructions>,
-  pub user_created: bool,
 }
 
 impl Session {
@@ -38,7 +37,7 @@ impl Session {
     config: SessionConfig,
     initial: InitialContent,
   ) -> Result<Self, SessionError> {
-    let InitialContent { metadata, history, first_input, custom, user_created } = initial;
+    let InitialContent { metadata, history, first_input, custom } = initial;
     validate_tool_pairs(history.iter().map(|(message, _)| message))?;
     if first_input.as_ref().is_some_and(|message| !super::context::is_input(message)) {
       return Err(SessionError::InvalidInput);
@@ -94,18 +93,8 @@ impl Session {
         Some(super::CustomInstructions::Text(text)) => transaction.put_custom_instructions(text)?,
         other => transaction.record.custom_instructions = other,
       }
-      if user_created {
-        transaction.store.emit_fact(
-          "session.created",
-          &key,
-          || serde_json::json!({"actor":"user"}),
-        )?;
-      }
       if let Some(message) = first_input {
-        let entry = transaction.append_input(message, super::InputMode::Steer)?;
-        if user_created {
-          transaction.store.user_event(&key, entry.0)?;
-        }
+        transaction.append_input(message, super::InputMode::Steer)?;
       }
       store.create_object(&key, &record)?;
       Ok(record)
@@ -143,8 +132,6 @@ impl Session {
       legacy_instructions_ambiguous: false,
       arrivals: Default::default(),
       deferred_input: None,
-      wake_turn_limit: None,
-      wake_event: None,
       failed_standby_spans: Default::default(),
     };
     session.legacy_instructions_ambiguous = session.classify_legacy_instructions()?;

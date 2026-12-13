@@ -2,15 +2,6 @@
 use crate::capability::Capability;
 use serde::{Deserialize, Serialize};
 
-/// User delegation is independent of the wake policy. Replacing a policy cannot grant access.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EventPermissions {
-  pub external: bool,
-  pub issue_token: bool,
-  pub edit_policy: bool,
-}
-
 /// How an enabled capability is presented to the model.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -37,6 +28,12 @@ macro_rules! deserialize_tool_settings {
         #[serde(deny_unknown_fields)]
         struct Wire {
           $( $(#[$attr])* $field: $kind, )*
+          #[serde(rename = "event")]
+          _event: Option<serde::de::IgnoredAny>,
+          #[serde(rename = "event_permissions")]
+          _event_permissions: Option<serde::de::IgnoredAny>,
+          #[serde(rename = "event_delivery")]
+          _event_delivery: Option<serde::de::IgnoredAny>,
           #[serde(rename = "video_generate")]
           _video_generate: Option<serde::de::IgnoredAny>,
           #[serde(rename = "video_generate_delivery")]
@@ -69,9 +66,7 @@ macro_rules! tool_settings {
     deserialize_tool_settings!(ToolChanges { $( $name: Option<$kind>, )* });
     impl ToolSwitches {
       pub fn apply_changes(&self, changes: &ToolChanges) -> Self {
-        let mut next = Self { $( $name: changes.$name.clone().unwrap_or_else(|| self.$name.clone()), )* };
-        if !next.event { next.event_permissions = EventPermissions::default(); }
-        next
+        Self { $( $name: changes.$name.clone().unwrap_or_else(|| self.$name.clone()), )* }
       }
     }
     impl From<ToolSwitches> for ToolChanges {
@@ -93,9 +88,6 @@ tool_settings! {
   pub history_search_delivery: ToolDelivery,
   /// The simple `shell` tool and session task commands.
   pub shell: bool,
-  #[serde(default)] pub event:bool,
-  #[serde(default)] pub event_permissions: EventPermissions,
-  #[serde(default="command_delivery")] pub event_delivery:ToolDelivery,
   #[serde(default)] pub script_permissions: super::script::permissions::Permissions,
   #[serde(default = "command_delivery")]
   pub task_delivery: ToolDelivery,
@@ -140,7 +132,6 @@ impl ToolSwitches {
         .iter()
         .any(|registration| self.enabled(Capability::from_permission(registration.permission))),
       Capability::Perceive => true,
-      Capability::Event => self.event,
       Capability::Script => !self.shell && super::script::AVAILABLE,
       Capability::Blob => self.blob,
       Capability::History => self.history_search,
@@ -165,7 +156,6 @@ impl ToolSwitches {
           ToolDelivery::Command
         }
       }
-      Capability::Event => self.event_delivery,
       Capability::History => self.history_search_delivery,
       Capability::Sessions => self.sessions_delivery,
       Capability::Task => self.task_delivery,

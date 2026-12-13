@@ -6,7 +6,7 @@ use crate::{
 pub enum RunOutcome {
   Completed,
   Interrupted,
-  /// Also used to bound an opt-in event activation. Manual runs have no turn cap.
+  /// Historical format-21 outcome. New runs never stop because of a turn count.
   ModelTurnLimit {
     limit: usize,
   },

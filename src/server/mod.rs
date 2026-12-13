@@ -18,16 +18,13 @@ pub(crate) async fn run() -> Result<(), Box<dyn std::error::Error>> {
   match std::env::args().nth(1).as_deref() {
     Some("--help" | "-h" | "help") => {
       println!(
-        "Wish: agent service and session commands\n\nServer: wish [--config PATH]\nCommands: docs, web_search, web_fetch, image_generate, history, event, task, blob, browser, ask_user, mcp, skill, session\nRun wish <command> --help for its manual. Session commands run inside a Wish session shell.\nOffline manual: wish docs (no server or configuration needed)."
+        "Wish: agent service and session commands\n\nServer: wish [--config PATH]\nCommands: docs, web_search, web_fetch, image_generate, history, task, blob, browser, ask_user, mcp, skill, session\nRun wish <command> --help for its manual. Session commands run inside a Wish session shell.\nOffline manual: wish docs (no server or configuration needed)."
       );
       return Ok(());
     }
     Some("docs") => std::process::exit(cli::docs::run(args.skip(1).collect())),
     Some("browser") => {
       std::process::exit(cli::tool_commands::run("browser", args.skip(1).collect()).await)
-    }
-    Some("event") => {
-      std::process::exit(cli::tool_commands::run("event", args.skip(1).collect()).await)
     }
     Some("ask_user") => {
       std::process::exit(cli::tool_commands::run("ask_user", args.skip(1).collect()).await)

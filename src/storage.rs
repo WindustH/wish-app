@@ -9,7 +9,6 @@ macro_rules! list_key {
 }
 
 pub mod archive;
-pub(crate) mod automation;
 pub mod blobs;
 mod cache;
 pub mod calendar;

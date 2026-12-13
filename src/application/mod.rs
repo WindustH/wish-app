@@ -4,7 +4,6 @@ pub(crate) mod accounts;
 pub(crate) mod app;
 pub(crate) mod archives;
 pub(crate) mod attachments;
-pub(crate) mod automation;
 pub(crate) mod background_tools;
 pub(crate) mod blob_access;
 pub(crate) mod bridge;

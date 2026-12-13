@@ -8,7 +8,6 @@ pub enum Capability {
   Sessions,
   Shell,
   Script,
-  Event,
   Task,
   Browser,
   AskUser,
@@ -19,14 +18,13 @@ pub enum Capability {
 }
 impl Capability {
   /// Stable advertisement order for a newly built generation.
-  pub const ALL: [Self; 14] = [
+  pub const ALL: [Self; 13] = [
     Self::History,
     Self::Perceive,
     Self::Blob,
     Self::Sessions,
     Self::Shell,
     Self::Script,
-    Self::Event,
     Self::Task,
     Self::AskUser,
     Self::WebFetch,
@@ -44,7 +42,6 @@ impl Capability {
       "shell" | "shell_start" | "shell_edit" | "shell_poll" | "shell_write" | "shell_kill" => {
         Self::Shell
       }
-      "event" => Self::Event,
       "script" => Self::Script,
       "task" => Self::Task,
       "browser" => Self::Browser,
@@ -76,7 +73,6 @@ impl Capability {
   }
   pub fn command_instruction(self) -> Option<&'static str> {
     Some(match self {
-      Self::Event => "`wish event` — subscriptions, timers, inbox",
       Self::Sessions => "`wish session` — manage sessions",
       Self::Task => "`wish task` — background jobs and stdin",
       Self::Blob => "`wish blob` — session files",

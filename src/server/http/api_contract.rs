@@ -33,6 +33,9 @@ pub(super) fn bearer_token(headers: &HeaderMap) -> Option<&str> {
 }
 
 fn authenticate(app: &App, headers: &HeaderMap) -> Result<(), ApiError> {
+  if super::app_access::token(headers).is_some() {
+    return Err(ApiError::unauthorized());
+  }
   if let Some(token) = &app.bearer_token
     && !bearer_token(headers).is_some_and(|s| crate::utils::token::matches(token, s))
   {
@@ -54,9 +57,26 @@ pub(super) async fn discovery(
 }
 
 pub(super) async fn gate(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
-  if !media_grant::authorized(&request, app.download_grant_key())
-    && let Err(error) =
-      authenticate(&app, request.headers()).and_then(|()| require(request.headers()))
+  let mut request = request;
+  let headers = request.headers();
+  if headers.get_all(axum::http::header::AUTHORIZATION).iter().count() > 1 {
+    return ApiError::unauthorized().into_response();
+  }
+  if let Some(key) = super::app_access::token(headers) {
+    let Some(uri) = request.extensions().get::<axum::extract::OriginalUri>() else {
+      return ApiError::unauthorized().into_response();
+    };
+    let caller = match super::app_access::authorize(&app, uri.0.path(), request.method(), key).await
+    {
+      Ok(caller) => caller,
+      Err(err) => return err.into_response(),
+    };
+    if let Err(err) = require(headers) {
+      return err.into_response();
+    }
+    request.extensions_mut().insert(caller);
+  } else if !media_grant::authorized(&request, app.download_grant_key())
+    && let Err(error) = authenticate(&app, headers).and_then(|()| require(headers))
   {
     return error.into_response();
   }

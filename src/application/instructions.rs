@@ -195,13 +195,6 @@ pub fn delivery_notice(previous: ToolSwitches, next: ToolSwitches) -> String {
       previous.sessions_delivery,
       next.sessions_delivery,
     ),
-    (
-      "event / wish event",
-      previous.event,
-      next.event,
-      previous.event_delivery,
-      next.event_delivery,
-    ),
     ("task", previous.shell, next.shell, previous.task_delivery, next.task_delivery),
     (
       "image_generate / wish image_generate",

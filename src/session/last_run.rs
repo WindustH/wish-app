@@ -24,20 +24,10 @@ impl Session {
   pub(crate) fn settle_chat_run(
     &mut self,
     outcome: ChatRunOutcome,
-    proactive: bool,
   ) -> Result<ChatRunProjection, SessionError> {
     self.update_with_durability(true, move |tx| {
       let (_, sequence) =
         tx.record_event_with_sequence(SessionEvent::ChatRunSettled { outcome })?;
-      // One-hop policy: an automatic run cannot trigger another completion chain.
-      if !proactive {
-        let kind = match outcome {
-          ChatRunOutcome::Completed => "run.completed",
-          ChatRunOutcome::Failed => "run.failed",
-          ChatRunOutcome::Interrupted => "run.interrupted",
-        };
-        tx.store.emit_fact(kind, tx.key, || serde_json::json!({"sequence":sequence}))?;
-      }
       let run = LastRun { sequence, outcome };
       tx.record.last_run = Some(run);
       let unseen = (outcome == ChatRunOutcome::Completed)
