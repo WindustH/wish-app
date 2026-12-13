@@ -39,6 +39,9 @@ impl Execution<'_> {
       } else {
         transport.execute(&call).await.map_err(|_| "Image request interrupted; upstream outcome may be unknown. Do not automatically submit it again.".to_string())?
       };
+      // A successful submission or status query can still be pending. Preserve
+      // its requested minimum; the enclosing operation owns cancellation.
+      let minimum = Duration::from_millis(reply.get_retry_after_ms().unwrap_or_default());
       let body = crate::protocol::http_error::read_provider_json(reply, "image_generation")
         .map_err(|e| e.to_string())?;
       match self
@@ -57,7 +60,7 @@ impl Execution<'_> {
             .protocol
             .task_status(self.model, task, self.parameters)
             .map_err(|e| e.to_string())?;
-          tokio::time::sleep(Duration::from_secs(poll_delay)).await;
+          tokio::time::sleep(Duration::from_secs(poll_delay).max(minimum)).await;
           poll_delay = (poll_delay * 2).min(15);
           call = self
             .protocol
@@ -68,7 +71,7 @@ impl Execution<'_> {
           querying = true;
           call = super::poll_call(self.protocol, &initial, &url).map_err(|e| e.to_string())?;
           result_url = next;
-          tokio::time::sleep(Duration::from_secs(poll_delay)).await;
+          tokio::time::sleep(Duration::from_secs(poll_delay).max(minimum)).await;
           poll_delay = (poll_delay * 2).min(15);
         }
       }

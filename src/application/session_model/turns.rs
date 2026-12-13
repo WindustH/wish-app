@@ -54,6 +54,13 @@ impl Pending {
     }))
   }
 }
+fn declined_upgrade(error: &Error) -> bool {
+  matches!(error, Error::Upstream {
+    status: None | Some(200..=400 | 403 | 404 | 405 | 426 | 429 | 500..=599),
+    code: Some(code), ..
+  } if code == "websocket_handshake")
+}
+
 impl SessionModel {
   pub(super) async fn continue_turn(
     &self,
@@ -165,11 +172,15 @@ impl SessionModel {
         }
         // A proxy can serve an ordinary HTTP page or forbid upgrades while
         // accepting POST. No model generation has started at the handshake.
-        Err(Error::Upstream {
-          status: None | Some(200..=400 | 403 | 404 | 405 | 426 | 429 | 500..=599),
-          ref code,
-          ..
-        }) if code.as_deref() == Some("websocket_handshake") => {
+        Err(error) if declined_upgrade(&error) => {
+          // HTTP fallback still reaches the same upstream. A declined upgrade
+          // with a wait instruction is not permission to send immediately.
+          if let Some(ms) = error.get_retry_after_ms() {
+            if !crate::utils::retry::WaitBudget::default().admit(ms) {
+              return Err(self.with_model_context(error, &request.model));
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+          }
           client.turn = None;
           return self.call_full(original, &client).await;
         }

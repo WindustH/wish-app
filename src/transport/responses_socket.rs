@@ -2,7 +2,7 @@
 //! the response reader means cancellation, a bad frame or an abandoned turn closes it.
 use super::{build_read_error, http::ReqwestTransport, record::Record};
 use crate::protocol::{
-  attempt::{Call, Limits},
+  attempt::{Call, Limits, parse_retry_after},
   error::Error,
 };
 use futures_util::{FutureExt, SinkExt, StreamExt};
@@ -80,7 +80,11 @@ impl ResponsesSocket {
         status: Some(response.status().as_u16()),
         code: Some("websocket_handshake".into()),
         message: "Responses WebSocket upgrade declined".into(),
-        retry_after_ms: None,
+        retry_after_ms: response
+          .headers()
+          .get(reqwest::header::RETRY_AFTER)
+          .and_then(|v| v.to_str().ok())
+          .and_then(parse_retry_after),
       });
     }
     if response.headers().get("sec-websocket-accept").and_then(|v| v.to_str().ok())

@@ -14,11 +14,11 @@ pub(crate) async fn execute(transport: &ReqwestTransport, call: &Call) -> Result
         if !matches!(reply.status, 408 | 429 | 500 | 502 | 503 | 504) || attempt == 2 {
           return Ok(reply);
         }
-        let delay = reply.get_header("retry-after")
-          .and_then(|v| v.parse::<u64>().ok())
-          .map(|seconds| seconds.clamp(2, 30))
-          .unwrap_or(2 << attempt);
-        tokio::time::sleep(Duration::from_secs(delay)).await;
+        let delay = reply.get_retry_after_ms()
+          .map(|ms| Duration::from_millis(ms.max(2000)))
+          .unwrap_or_else(|| Duration::from_secs(2 << attempt));
+        drop(reply);
+        tokio::time::sleep(delay).await;
       }
       Err(_) if attempt < 2 => {
         tokio::time::sleep(Duration::from_secs(2 << attempt)).await;
