@@ -1,6 +1,6 @@
 //! BFL tools keep generation/reference editing separate from masked Fill operations.
 use crate::{
-  extensions::catalog::{Invocation, Permission, Registration},
+  extensions::contract::{Invocation, Permission, Registration},
   protocol::Tool,
 };
 use serde::Deserialize;

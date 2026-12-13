@@ -65,14 +65,14 @@ pub fn specification() -> Tool {
   }}) }
 }
 
-pub const REGISTRATION: super::catalog::Registration = super::catalog::Registration {
+pub const REGISTRATION: super::contract::Registration = super::contract::Registration {
   extension: "novelai",
   name: TOOL_NAME,
   summary: "NovelAI illustrations, image-to-image edits and precise character/style references",
   tags: TAGS,
   service_presets: &["novelai_images"],
   model_override: true,
-  permission: super::catalog::Permission::ImageGeneration,
+  permission: super::contract::Permission::ImageGeneration,
   specification,
   examples: || {
     json!([
@@ -84,7 +84,7 @@ pub const REGISTRATION: super::catalog::Registration = super::catalog::Registrat
   },
   parse: |value| {
     serde_json::from_value::<Request>(value)
-      .map(super::catalog::Invocation::new)
+      .map(super::contract::Invocation::new)
       .map_err(|error| error.to_string())
   },
 };

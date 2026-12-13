@@ -1,5 +1,5 @@
 use crate::extensions::{
-  catalog::{Permission, Registration},
+  contract::{Permission, Registration},
   web_tool::fetch,
 };
 

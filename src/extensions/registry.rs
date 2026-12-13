@@ -1,20 +1,9 @@
-//! Bundled package composition. Provider behavior is implemented by each package.
-pub(crate) use super::zai::coding::Region as CodingRegion;
-use super::{
-  catalog::Registration,
-  image_runtime::ImageDriver,
-  shared::read_codecs::{FetchCodec, SearchCodec},
-};
+//! The only composition root which enumerates bundled suppliers.
+use super::contract::{FixedRead, Package};
 
-pub struct Package {
-  pub id: &'static str,
-  pub tools: &'static [&'static Registration],
-  pub images: &'static [&'static dyn ImageDriver],
-  pub search: &'static [&'static SearchCodec],
-  pub fetch: &'static [&'static FetchCodec],
-  pub presets: &'static str,
-}
-pub fn packages() -> &'static [Package] {
+pub(super) const FIXED_READS: &[FixedRead] = &super::zai::coding::SERVICES;
+
+pub(super) fn packages() -> &'static [Package] {
   &[
     super::alibaba::package::PACKAGE,
     super::bfl::package::PACKAGE,
@@ -46,14 +35,4 @@ pub fn packages() -> &'static [Package] {
     super::zai::package::CODING_CN,
     super::zai::package::CODING_GLOBAL,
   ]
-}
-pub fn presets(category: &str) -> Vec<serde_json::Value> {
-  packages()
-    .iter()
-    .flat_map(|package| {
-      let value: serde_json::Value =
-        serde_json::from_str(package.presets).expect("valid extension presets");
-      value[category].as_array().cloned().unwrap_or_default()
-    })
-    .collect()
 }

@@ -9,7 +9,7 @@ use super::{
 use crate::extension_host::fetch::{FetchProtocol, FetchRequest};
 use crate::{
   client::RetryObserver,
-  extensions::{package::CodingRegion as Region, shared::read::ReadClient},
+  extensions::{catalog::{self, FixedRead}, shared::read::ReadClient},
   protocol::{
     attempt::Limits,
     endpoint::{AuthScheme, Endpoint},
@@ -71,13 +71,13 @@ impl FetchConfig {
     for p in self.providers.values() {
       let spec = preset(&p.preset)?;
       let ids = p.validate_binding(accounts)?;
-      if let Some(region) = Region::for_fetch(&p.preset) {
+      if let Some(binding) = catalog::fixed_fetch(&p.preset) {
         if p.base_url.is_some() || !p.headers.is_empty() {
           return Err(ApplicationError::invalid(
             "Coding Plan fetch has a fixed endpoint and takes no custom headers",
           ));
         }
-        super::coding_plan::validate_binding(region, &ids, accounts)?;
+        super::coding_plan::validate_binding(binding, &ids, accounts)?;
         continue;
       }
       if spec["key"] == "required" && ids.is_empty() {
@@ -105,15 +105,15 @@ struct BuiltProvider {
 }
 enum Backend {
   Rest(FetchProtocol, ReqwestTransport),
-  CodingPlan(Region, crate::mcp::read::Client),
+  FixedRead(FixedRead, crate::mcp::read::Client),
 }
 impl BuiltProvider {
   fn coding_plan(&self) -> bool {
-    matches!(self.backend, Backend::CodingPlan(..))
+    matches!(self.backend, Backend::FixedRead(..))
   }
   fn ready(&self, a: &AccountRuntime) -> bool {
     match self.backend {
-      Backend::CodingPlan(region, _) => super::coding_plan::ready(region, a),
+      Backend::FixedRead(binding, _) => super::coding_plan::ready(binding, a),
       Backend::Rest(..) => !self.requires_key || !a.client.get_api_key().is_empty(),
     }
   }
@@ -159,9 +159,9 @@ impl FetchHub {
     let mut providers = BTreeMap::new();
     for (id, config) in &config.providers {
       let spec = preset(&config.preset)?;
-      let backend = if let Some(region) = Region::for_fetch(&config.preset) {
-        Backend::CodingPlan(
-          region,
+      let backend = if let Some(binding) = catalog::fixed_fetch(&config.preset) {
+        Backend::FixedRead(
+          binding,
           crate::mcp::read::Client::new(proxy.policy(config.proxy_enabled))?,
         )
       } else {
@@ -406,9 +406,9 @@ async fn read(
   pooled: bool,
 ) -> Result<(String, String), crate::protocol::error::Error> {
   let (protocol, transport) = match &service.backend {
-    Backend::CodingPlan(region, client) => {
-      let key = super::coding_plan::key(*region, account)?;
-      return region.fetch(client, key, url, refresh).await;
+    Backend::FixedRead(binding, client) => {
+      let key = super::coding_plan::key(*binding, account)?;
+      return (binding.fetch)(client, key, url, refresh).await;
     }
     Backend::Rest(protocol, transport) => (*protocol, transport),
   };

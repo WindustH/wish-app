@@ -3,18 +3,18 @@ use super::{
   accounts::{AccountConfig, AccountRuntime},
   error::ApplicationError,
 };
-use crate::{extensions::package::CodingRegion as Region, protocol::error::Error};
+use crate::{extensions::catalog::FixedRead, protocol::error::Error};
 use std::collections::BTreeMap;
 
 pub(super) fn validate_binding(
-  region: Region,
+  service: FixedRead,
   ids: &[&str],
   accounts: &BTreeMap<String, AccountConfig>,
 ) -> Result<(), ApplicationError> {
   if ids.is_empty()
     || ids.iter().any(|id| {
       accounts.get(*id).is_none_or(|a| {
-        a.preset.as_deref() != Some(region.account())
+        a.preset.as_deref() != Some(service.account)
           || !(a.api_key.as_deref().is_some_and(|k| !k.trim().is_empty())
             || a.api_key_env.as_deref().is_some_and(|name| !name.trim().is_empty()))
       })
@@ -26,14 +26,14 @@ pub(super) fn validate_binding(
   }
   Ok(())
 }
-pub(super) fn ready(region: Region, a: &AccountRuntime) -> bool {
+pub(super) fn ready(service: FixedRead, a: &AccountRuntime) -> bool {
   a.enabled
     && *a.current.read().unwrap()
-    && a.config.preset.as_deref() == Some(region.account())
+    && a.config.preset.as_deref() == Some(service.account)
     && !a.client.get_api_key().trim().is_empty()
 }
-pub(super) fn key(region: Region, a: Option<&AccountRuntime>) -> Result<&str, Error> {
-  a.filter(|a| ready(region, a)).map(|a| a.client.get_api_key()).ok_or_else(|| {
+pub(super) fn key(service: FixedRead, a: Option<&AccountRuntime>) -> Result<&str, Error> {
+  a.filter(|a| ready(service, a)).map(|a| a.client.get_api_key()).ok_or_else(|| {
     Error::Build("no available Coding Plan API key account for the selected region".into())
   })
 }

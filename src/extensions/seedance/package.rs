@@ -1,5 +1,5 @@
 //! Complete bundled extension registration: tools, optional runners and configuration defaults.
-use crate::extensions::package::Package;
+use crate::extensions::contract::Package;
 pub const PACKAGE: Package = Package {
   id: "seedance",
   tools: &[&super::seedream_image_tool::REGISTRATION],

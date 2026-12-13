@@ -52,8 +52,8 @@ impl Adapter<'_> {
               .find(|s| s["id"] == id)
               .and_then(|s| s["preset"].as_str())
               .is_some_and(|preset| {
-                use crate::extensions::package::CodingRegion as Region;
-                Region::for_search(preset).is_some() || Region::for_fetch(preset).is_some()
+                use crate::extensions::catalog;
+                catalog::fixed_search(preset).is_some() || catalog::fixed_fetch(preset).is_some()
               });
             if coding_plan {
               break;

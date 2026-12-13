@@ -76,7 +76,7 @@ pub fn presets() -> &'static Vec<ImagePreset> {
   static PRESETS: std::sync::OnceLock<Vec<ImagePreset>> = std::sync::OnceLock::new();
   PRESETS.get_or_init(|| {
     let mut presets: Vec<ImagePreset> =
-      serde_json::from_value(serde_json::json!(crate::extensions::package::presets("image")))
+      serde_json::from_value(serde_json::json!(crate::extensions::catalog::presets("image")))
         .expect("valid image presets");
     for preset in &mut presets {
       preset.reference_images = preset.protocol.reference_images(&preset.model);

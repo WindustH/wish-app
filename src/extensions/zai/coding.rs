@@ -9,46 +9,42 @@ use crate::{
 };
 use serde_json::{Value, json};
 
+use crate::extensions::contract::FixedRead;
+
+const CN_SEARCH: &str = "https://open.bigmodel.cn/api/mcp/web_search_prime/mcp";
+const GLOBAL_SEARCH: &str = "https://api.z.ai/api/mcp/web_search_prime/mcp";
+pub(crate) const SERVICES: [FixedRead; 2] = [
+  FixedRead {
+    search_preset: "zhipu_coding_search",
+    fetch_preset: "zhipu_coding_fetch",
+    account: "zhipu_coding_cn",
+    search_endpoint: CN_SEARCH,
+    search: |client, key, query| Box::pin(Region::China.search(client, key, query)),
+    fetch: |client, key, url, refresh| Box::pin(Region::China.fetch(client, key, url, refresh)),
+  },
+  FixedRead {
+    search_preset: "zai_coding_search",
+    fetch_preset: "zai_coding_fetch",
+    account: "zai_coding_global",
+    search_endpoint: GLOBAL_SEARCH,
+    search: |client, key, query| Box::pin(Region::Global.search(client, key, query)),
+    fetch: |client, key, url, refresh| Box::pin(Region::Global.fetch(client, key, url, refresh)),
+  },
+];
+
 #[derive(Clone, Copy)]
-pub(crate) enum Region {
+enum Region {
   China,
   Global,
 }
-
 impl Region {
-  pub(crate) fn for_search(preset: &str) -> Option<Self> {
-    match preset {
-      "zhipu_coding_search" => Some(Self::China),
-      "zai_coding_search" => Some(Self::Global),
-      _ => None,
-    }
-  }
-  pub(crate) fn for_fetch(preset: &str) -> Option<Self> {
-    match preset {
-      "zhipu_coding_fetch" => Some(Self::China),
-      "zai_coding_fetch" => Some(Self::Global),
-      _ => None,
-    }
-  }
-  pub(crate) fn account(self) -> &'static str {
-    match self {
-      Self::China => "zhipu_coding_cn",
-      Self::Global => "zai_coding_global",
-    }
-  }
-  pub(crate) fn search_endpoint(self) -> &'static str {
-    match self {
-      Self::China => "https://open.bigmodel.cn/api/mcp/web_search_prime/mcp",
-      Self::Global => "https://api.z.ai/api/mcp/web_search_prime/mcp",
-    }
-  }
   fn fetch_endpoint(self) -> &'static str {
     match self {
       Self::China => "https://open.bigmodel.cn/api/mcp/web_reader/mcp",
       Self::Global => "https://api.z.ai/api/mcp/web_reader/mcp",
     }
   }
-  pub(crate) async fn search(
+  async fn search(
     self,
     client: &Client,
     key: &str,
@@ -65,13 +61,19 @@ impl Region {
       Self::Global => Tool { names: &["webSearchPrime"], allow_2024_11_05: false },
     };
     let reply = client
-      .call(self.search_endpoint(), key, tool, |schema| {
-        arguments(schema, &["query", "search_query"], &query.query, false)
-      })
+      .call(
+        match self {
+          Self::China => CN_SEARCH,
+          Self::Global => GLOBAL_SEARCH,
+        },
+        key,
+        tool,
+        |schema| arguments(schema, &["query", "search_query"], &query.query, false),
+      )
       .await?;
     search_results(payload(reply, key)?)
   }
-  pub(crate) async fn fetch(
+  async fn fetch(
     self,
     client: &Client,
     key: &str,

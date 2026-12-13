@@ -1,6 +1,6 @@
 //! Native tools share arguments and DTOs, with separate service scopes for each region.
 use crate::extensions::{
-  catalog::{Invocation, Permission, Registration},
+  contract::{Invocation, Permission, Registration},
   invocation::{Executable, Future, Host, Read},
   shared::web_search::SearchQuery,
 };

@@ -43,6 +43,7 @@ pub(crate) mod image_runtime;
 
 pub(crate) mod invocation;
 
-pub(crate) mod package;
+mod contract;
+mod registry;
 
 mod web_tool;

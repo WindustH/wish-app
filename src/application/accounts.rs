@@ -386,8 +386,8 @@ impl Config {
     for provider in search.providers.values_mut() {
       provider.validate_coding_overrides()?;
       let ids = provider.validate_binding(&self.accounts)?;
-      if let Some(region) = crate::extensions::package::CodingRegion::for_search(&provider.preset) {
-        super::coding_plan::validate_binding(region, &ids, &self.accounts)?;
+      if let Some(binding) = crate::extensions::catalog::fixed_search(&provider.preset) {
+        super::coding_plan::validate_binding(binding, &ids, &self.accounts)?;
       }
       if let Some(id) = ids.first().map(|id| id.to_string()) {
         let account = self

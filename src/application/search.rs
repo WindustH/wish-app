@@ -16,7 +16,7 @@ use crate::application::{
 };
 use crate::client::RetryObserver;
 use crate::extension_host::search::{SearchProtocol, SearchQuery, SearchResults};
-use crate::extensions::{package::CodingRegion as Region, shared::read::ReadClient};
+use crate::extensions::{catalog::{self, FixedRead}, shared::read::ReadClient};
 use crate::protocol::endpoint::Credentials;
 use crate::transport::ReqwestTransport;
 use serde::{Deserialize, Serialize};
@@ -72,7 +72,7 @@ crate::application::accounts::binding!(SearchProviderConfig, "search provider");
 impl SearchProviderConfig {
   // Called before legacy search normalization can copy a model binding or mutate an account key.
   pub(super) fn validate_coding_overrides(&self) -> Result<(), ApplicationError> {
-    if Region::for_search(&self.preset).is_some()
+    if catalog::fixed_search(&self.preset).is_some()
       && (self.api_key.is_some()
         || self.api_key_env.is_some()
         || self.auth_provider.is_some()
@@ -210,18 +210,18 @@ struct Built {
 
 enum Backend {
   Rest(SearchProtocol, Account),
-  CodingPlan(Region, crate::mcp::read::Client),
+  FixedRead(FixedRead, crate::mcp::read::Client),
 }
 impl Built {
   fn coding_plan(&self) -> bool {
-    matches!(self.backend, Backend::CodingPlan(..))
+    matches!(self.backend, Backend::FixedRead(..))
   }
   fn base_url(&self) -> Option<&str> {
     match self.backend {
       Backend::Rest(protocol, _) => {
         self.config.base_url.as_deref().or(protocol.get_default_base_url())
       }
-      Backend::CodingPlan(region, _) => Some(region.search_endpoint()),
+      Backend::FixedRead(binding, _) => Some(binding.search_endpoint),
     }
   }
 }
@@ -451,11 +451,11 @@ fn build(config: &SearchConfig, proxy: &ProxyConfig) -> Result<State, Applicatio
   let mut providers = BTreeMap::new();
   for (id, provider) in &config.providers {
     let preset = find_preset(provider)?;
-    if let Some(region) = Region::for_search(&provider.preset) {
+    if let Some(binding) = catalog::fixed_search(&provider.preset) {
       let client = crate::mcp::read::Client::new(proxy.policy(provider.proxy_enabled))?;
       providers.insert(
         id.clone(),
-        Built { config: provider.clone(), preset, backend: Backend::CodingPlan(region, client) },
+        Built { config: provider.clone(), preset, backend: Backend::FixedRead(binding, client) },
       );
       continue;
     }
@@ -532,7 +532,7 @@ fn usable(built: &Built, accounts: &AccountRegistry) -> Result<(), ApplicationEr
     };
   }
   match &built.backend {
-    Backend::CodingPlan(_, _) => unreachable!("handled above"),
+    Backend::FixedRead(_, _) => unreachable!("handled above"),
     Backend::Rest(_, account) => match account {
       Account::Borrowed(lender, _) => match accounts.get(lender) {
         None => Err(
@@ -560,8 +560,8 @@ fn usable(built: &Built, accounts: &AccountRegistry) -> Result<(), ApplicationEr
 }
 
 fn ready(built: &Built, a: &super::accounts::AccountRuntime) -> bool {
-  if let Backend::CodingPlan(region, _) = built.backend {
-    return super::coding_plan::ready(region, a);
+  if let Backend::FixedRead(binding, _) = built.backend {
+    return super::coding_plan::ready(binding, a);
   }
   a.enabled
     && (built.preset["key"] != "required" && built.config.auth_provider.is_none()
@@ -601,9 +601,9 @@ impl SearchHub {
           let observer = observer.clone();
           async move {
             let (protocol, account) = match &built.backend {
-              Backend::CodingPlan(region, client) => {
-                let key = super::coding_plan::key(*region, slot.map(|s| s.1))?;
-                let found = region.search(client, key, query).await?;
+              Backend::FixedRead(binding, client) => {
+                let key = super::coding_plan::key(*binding, slot.map(|s| s.1))?;
+                let found = (binding.search)(client, key, query).await?;
                 return Ok(crate::extension_host::search::fetch::apply_local_filters(
                   false, query, found,
                 ));

@@ -41,7 +41,7 @@ pub(super) fn provider_metadata(id: &str) -> Option<&'static Value> {
 pub fn search_presets() -> &'static Value {
   static PRESETS: OnceLock<Value> = OnceLock::new();
   PRESETS
-    .get_or_init(|| serde_json::json!({"presets":crate::extensions::package::presets("search")}))
+    .get_or_init(|| serde_json::json!({"presets":crate::extensions::catalog::presets("search")}))
 }
 pub fn find_search(id: &str) -> Option<&'static Value> {
   search_presets()["presets"].as_array()?.iter().find(|p| p["id"] == id)
@@ -50,7 +50,7 @@ pub fn find_search(id: &str) -> Option<&'static Value> {
 pub fn fetch_presets() -> &'static Value {
   static PRESETS: OnceLock<Value> = OnceLock::new();
   PRESETS
-    .get_or_init(|| serde_json::json!({"presets":crate::extensions::package::presets("fetch")}))
+    .get_or_init(|| serde_json::json!({"presets":crate::extensions::catalog::presets("fetch")}))
 }
 pub fn find_fetch(id: &str) -> Option<&'static Value> {
   fetch_presets()["presets"].as_array()?.iter().find(|p| p["id"] == id)

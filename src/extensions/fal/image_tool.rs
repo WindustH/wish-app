@@ -1,5 +1,5 @@
 //! Extension-owned model tool contract. Similar concepts use the same vocabulary.
-use crate::extensions::catalog::{Invocation, Permission, Registration};
+use crate::extensions::contract::{Invocation, Permission, Registration};
 use serde_json::{Value, json};
 #[derive(serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]

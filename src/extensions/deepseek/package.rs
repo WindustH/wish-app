@@ -1,5 +1,5 @@
 //! Complete bundled extension registration: tools, optional runners and configuration defaults.
-use crate::extensions::package::Package;
+use crate::extensions::contract::Package;
 pub const PACKAGE: Package = Package {
   id: "deepseek",
   tools: &[&super::search_tool::REGISTRATION, &super::fetch_tool::REGISTRATION],
