@@ -7,7 +7,7 @@ pub async fn authenticate_session(
   supplied: Option<&str>,
 ) -> Result<Arc<SessionSlot>, ApplicationError> {
   // A shell holding a token belongs to a session that is open, so there is nothing to load.
-  let slot = app.sessions.lock().await.get(id).cloned();
+  let slot = app.sessions.active().await.get(id).cloned();
   let Some(slot) = slot.filter(|slot| {
     supplied.is_some_and(|supplied| crate::utils::token::matches(&slot.bridge_token, supplied))
   }) else {
@@ -102,7 +102,7 @@ async fn identify_management_bearer(
   }
   let actor = app
     .sessions
-    .lock()
+    .active()
     .await
     .values()
     .find(|slot| crate::utils::token::matches(&slot.bridge_token, bearer))

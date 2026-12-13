@@ -17,6 +17,7 @@ mod tool;
 
 pub use crate::storage::chat_run_projection::{ChatRunOutcome, LastRun, UnseenCompletion};
 pub(crate) use config::SettingsCommit;
+pub(crate) use lifecycle::InitialContent;
 #[allow(unused_imports)] // wish-test
 pub use config::{RunBudget, RunOptions};
 pub use config::{SessionConfig, ToolMode};

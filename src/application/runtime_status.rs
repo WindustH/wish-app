@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 pub async fn status(app: Arc<App>) -> Result<Value, ApplicationError> {
   let (mut active, mut ready, mut compacting, mut pending) = (0, 0, 0, 0);
-  for slot in app.sessions.lock().await.values() {
+  for slot in app.sessions.active().await.values() {
     let status = slot.get_status();
     active += i64::from(status.status.running);
     ready += i64::from(status.status.phase == SessionPhase::Ready);

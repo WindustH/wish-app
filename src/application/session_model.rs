@@ -4,7 +4,7 @@
 //! keeps the originals. An upstream that refuses images turns them into file references for the
 //! rest of the model's life.
 mod turns;
-use super::model_images::{ImageDelivery, InputProjection, project_inputs};
+use super::model_images::{ImageDelivery, InputProjection, MediaStore, project_inputs};
 use crate::application::{
   compaction_item,
   provider::{ModelClient, Provider},
@@ -32,9 +32,7 @@ pub struct SessionModel {
   clients: Vec<Mutex<ModelClient>>,
   sticky_account: super::account_pool::Affinity,
   /// The session's blobs, where its images are saved for the model to be pointed at.
-  blob_dir: PathBuf,
-  owner: String,
-  management: Arc<crate::storage::management::ManagementStore>,
+  media: MediaStore,
   /// Set once the upstream refused an image.
   rejected: AtomicBool,
   history: TurnHistory,
@@ -59,9 +57,7 @@ impl SessionModel {
       provider,
       clients,
       sticky_account: Default::default(),
-      blob_dir,
-      owner,
-      management,
+      media: MediaStore { blob_dir, owner, management },
       rejected: AtomicBool::new(false),
       history: Default::default(),
       pending: Default::default(),
@@ -126,9 +122,7 @@ impl SessionModel {
     let (images, deliveries) = Box::pin(project_inputs(
       &self.provider,
       &request.model,
-      &self.management,
-      &self.owner,
-      &self.blob_dir,
+      &self.media,
       self.rejected.load(Ordering::Relaxed),
       &mut request.conversation,
       projection,

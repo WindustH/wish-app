@@ -34,7 +34,7 @@ async fn inspect_members(slots: Vec<Arc<SessionSlot>>) -> Result<BusyWork, Appli
 async fn observed(app: &App, tree: &SessionTree) -> Result<BusyWork, ApplicationError> {
   // Hold the cache mutex only to pin open slots. Never open cold members for preview.
   let slots = {
-    let cache = app.sessions.lock().await;
+    let cache = app.sessions.active().await;
     tree.members.iter().filter_map(|m| cache.get(&m.id).cloned()).collect()
   };
   inspect_members(slots).await

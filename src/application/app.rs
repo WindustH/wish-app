@@ -12,27 +12,25 @@ use crate::application::{
   identity::read_secret,
   mcp::McpHub,
   provider::{self, Provider, Providers},
-  search::{PreparedSearch, SearchHub},
-  session::{Descriptor, SessionSlot},
+  search::SearchHub,
 };
 use crate::storage::data_dir::DataDir;
 use crate::storage::management::ManagementStore;
 use crate::{
-  session::Session,
   storage::{Storage, StorageOptions},
   task::ShellCommand,
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{
-  collections::BTreeMap,
   path::PathBuf,
-  sync::{Arc, Mutex, RwLock},
+  sync::{Arc, RwLock},
 };
 use tokio::sync::Mutex as AsyncMutex;
-use tokio_util::{sync::CancellationToken, task::TaskTracker};
-
-const SESSION_CACHE_LIMIT: usize = 32;
-const SESSION_IDLE_SECONDS: u64 = 5 * 60;
+mod lifecycle;
+mod maintenance;
+mod sessions;
+mod settings;
+use lifecycle::Lifecycle;
 
 pub struct App {
   pub(super) storage: Storage,
@@ -52,13 +50,7 @@ pub struct App {
   /// Serializes creation with first-input retries, including requests whose response was lost.
   pub(super) creation_lock: Arc<AsyncMutex<()>>,
   pub(super) drafts: Arc<AsyncMutex<super::draft_uploads::DraftInventory>>,
-  session_open_locks: Mutex<BTreeMap<String, std::sync::Weak<AsyncMutex<()>>>>,
-  /// Recently used sessions. Inactive, unreferenced slots expire after five minutes;
-  /// above 32 cached slots they are retired in least-recently-used order. Active work is pinned.
-  pub(super) sessions: AsyncMutex<BTreeMap<String, Arc<SessionSlot>>>,
-  /// A weak promotion can race cache retirement. Reuse that owner rather than opening
-  /// a second state machine for the same session. Dead weak entries are pruned on reaping.
-  retired_sessions: Mutex<BTreeMap<String, std::sync::Weak<SessionSlot>>>,
+  pub(super) sessions: sessions::SessionCache,
   pub(super) data_dir: DataDir,
   pub bearer_token: Option<String>,
   local_download_key: String,
@@ -77,52 +69,6 @@ pub struct App {
   pub(super) accounts: RwLock<AccountRegistry>,
 }
 
-/// Startup to shutdown. Shutdown begins by refusing new work and cancelling long waits, then waits
-/// for every background task before storage closes.
-pub struct Lifecycle {
-  /// Cancelled when shutdown begins.
-  pub stop: CancellationToken,
-  /// Every background task: operations, schedulers, samplers, login and refresh workers.
-  pub tasks: TaskTracker,
-  /// Set when shutdown begins. Starting an operation holds it, so none starts after; never held
-  /// across awaits.
-  closing: Mutex<bool>,
-}
-impl Lifecycle {
-  fn new() -> Self {
-    Self { stop: CancellationToken::new(), tasks: TaskTracker::new(), closing: Mutex::new(false) }
-  }
-  pub fn require_open(&self) -> Result<(), ApplicationError> {
-    if *self.closing.lock().unwrap() { Err(ApplicationError::shutting_down()) } else { Ok(()) }
-  }
-  /// Runs `register` unless shutdown has begun, which waits for it to finish.
-  pub fn while_open<T>(&self, register: impl FnOnce() -> T) -> Option<T> {
-    let closing = self.closing.lock().unwrap();
-    (!*closing).then(register)
-  }
-  /// Awaits `future`, unless shutdown begins first.
-  pub async fn until_shutdown<F: Future>(&self, future: F) -> Result<F::Output, ApplicationError> {
-    tokio::select! {
-      _ = self.stop.cancelled() => Err(ApplicationError::shutting_down()),
-      output = future => Ok(output),
-    }
-  }
-  fn begin_shutdown(&self) {
-    *self.closing.lock().unwrap() = true;
-    self.stop.cancel();
-  }
-}
-
-/// A configuration, checked and built, waiting for its file to be written.
-struct PreparedConfig {
-  accounts: AccountRegistry,
-  providers: Providers,
-  search: PreparedSearch,
-  fetch: super::fetch::PreparedFetch,
-  images: super::image_generation::PreparedImages,
-  shell: ShellCommand,
-}
-
 impl App {
   /// Existing token-authenticated read grants use the configured key. Even a tokenless
   /// server needs an unguessable short-lived read grant for media elements without headers.
@@ -131,10 +77,7 @@ impl App {
   }
 
   pub async fn open(config: &Config, config_path: PathBuf) -> Result<Arc<Self>, ApplicationError> {
-    let mut canonical = config.clone();
-    canonical.migrate_accounts()?;
-    let migrated = serde_json::to_value(config).map_err(ApplicationError::internal)?
-      != serde_json::to_value(&canonical).map_err(ApplicationError::internal)?;
+    let (canonical, migrated) = ConfigFile::normalize_stored(config)?;
     let config = &canonical;
     config.validate()?;
     let cooldowns = Arc::default();
@@ -194,9 +137,7 @@ impl App {
       shell: RwLock::new(shell),
       creation_lock: Arc::new(AsyncMutex::new(())),
       drafts: Arc::new(AsyncMutex::new(Default::default())),
-      session_open_locks: Mutex::new(BTreeMap::new()),
-      sessions: AsyncMutex::new(BTreeMap::new()),
-      retired_sessions: Mutex::new(BTreeMap::new()),
+      sessions: Default::default(),
       data_dir,
       bearer_token,
       local_download_key: format!(
@@ -227,57 +168,7 @@ impl App {
     crate::application::credentials::start_refresh_worker(&app);
     super::draft_uploads::start_reaper(&app);
     super::session_reclaim::start(&app);
-    let reaper = app.clone();
-    app.lifecycle.tasks.spawn(async move {
-      let mut reclaimed_at = std::time::Instant::now();
-      let mut last_active = 0u64;
-      loop {
-        tokio::select! {
-          _ = reaper.lifecycle.stop.cancelled() => break,
-          _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => {
-            reaper.mcp.reap();
-            if let Err(error) = super::chat_run_projection::repair(&reaper).await {
-              eprintln!("chat run projection repair: {error}");
-            }
-            reaper.reap_sessions(reaper.started.elapsed().as_secs()).await;
-            if reclaimed_at.elapsed() >= std::time::Duration::from_secs(60) {
-              reclaimed_at = std::time::Instant::now();
-              reaper.previews.reap().await;
-              if let Err(e)=super::archives::reap_restores(&reaper).await {eprintln!("archive restore cleanup: {e}");}
-              if let Err(e)=super::archives::expire(&reaper,crate::utils::time::Timestamp::now().0).await {eprintln!("export cleanup: {e}");}
-              let slots: Vec<_> = reaper.sessions.lock().await.values().cloned().collect();
-              futures_util::future::join_all(slots.iter().map(|slot| slot.tools.browser.reap_idle())).await;
-              super::blob_preview::reap().await;
-              let now = reaper.started.elapsed().as_secs();
-              let (idle, newest_access) = {
-                let sessions = reaper.sessions.lock().await;
-                let idle = sessions.values().all(|slot| !slot.get_status().status.running);
-                let newest_access = sessions
-                  .values()
-                  .map(|slot| slot.last_access.load(std::sync::atomic::Ordering::Relaxed))
-                  .max();
-                (idle, newest_access)
-              };
-              if !idle {
-                last_active = now;
-              } else if let Some(access) = newest_access {
-                last_active = last_active.max(access);
-              }
-              let drop_storage_cache =
-                idle && now.saturating_sub(last_active) >= SESSION_IDLE_SECONDS;
-              let storage = reaper.storage.clone();
-              let _ = crate::utils::blocking::io(move || {
-                crate::utils::model_image::reap();
-                if drop_storage_cache {
-                  let _ = storage.clear_cache();
-                }
-                if idle { crate::utils::memory::release_unused(); }
-              }).await;
-            }
-          },
-        }
-      }
-    });
+    app.lifecycle.tasks.spawn(maintenance::run(app.clone()));
     Ok(app)
   }
   /// Resolve an account ID or a legacy model-service ID for sign-in and renewal.
@@ -314,341 +205,14 @@ impl App {
   pub fn get_providers(&self) -> Providers {
     self.providers.read().unwrap().clone()
   }
-  /// An open session, opened from storage when it is not open yet.
-  pub async fn get_session(
-    self: &Arc<Self>,
-    id: &str,
-  ) -> Result<Arc<SessionSlot>, ApplicationError> {
-    if let Some(slot) = self.sessions.lock().await.get(id) {
-      slot.require_live()?;
-      slot
-        .last_access
-        .store(self.started.elapsed().as_secs(), std::sync::atomic::Ordering::Relaxed);
-      return Ok(slot.clone());
-    }
-    let _opening = self.lock_session_open(id).await;
-    self.open_session_locked(id).await
-  }
-
-  pub(super) async fn lock_session_open(&self, id: &str) -> tokio::sync::OwnedMutexGuard<()> {
-    let opening = {
-      let mut locks = self.session_open_locks.lock().unwrap();
-      locks.retain(|_, lock| lock.strong_count() > 0);
-      let entry = locks.entry(id.to_owned()).or_default();
-      match entry.upgrade() {
-        Some(lock) => lock,
-        None => {
-          let lock = Arc::new(AsyncMutex::new(()));
-          *entry = Arc::downgrade(&lock);
-          lock
-        }
-      }
-    };
-    opening.lock_owned().await
-  }
-
-  pub(super) async fn cached_session(&self, id: &str) -> Option<Arc<SessionSlot>> {
-    let mut sessions = self.sessions.lock().await;
-    if let Some(slot) = sessions.get(id) {
-      return Some(slot.clone());
-    }
-    let slot = self.retired_sessions.lock().unwrap().remove(id)?.upgrade()?;
-    sessions.insert(id.to_owned(), slot.clone());
-    Some(slot)
-  }
-
-  pub(super) async fn open_session_locked(
-    self: &Arc<Self>,
-    id: &str,
-  ) -> Result<Arc<SessionSlot>, ApplicationError> {
-    if let Some(slot) = self.cached_session(id).await {
-      slot.require_live()?;
-      slot
-        .last_access
-        .store(self.started.elapsed().as_secs(), std::sync::atomic::Ordering::Relaxed);
-      return Ok(slot);
-    }
-    self.lifecycle.require_open()?;
-    let storage = self.storage.clone();
-    let management = self.management.clone();
-    let id = id.to_owned();
-    let (descriptor, session) = blocking(move || {
-      let value = management.read(&id)?;
-      let descriptor =
-        serde_json::from_value(value["session"].clone()).map_err(ApplicationError::internal)?;
-      let session = Session::load(storage, &id)?;
-      Ok((descriptor, session))
-    })
-    .await?;
-    let slot = self.open_slot(descriptor, session, None).await?;
-    self.sessions.lock().await.insert(slot.get_descriptor().id.clone(), slot.clone());
-    Ok(slot)
-  }
-  /// Only releases cache ownership. Persisted history, blobs and task captures stay intact.
-  pub(super) async fn reap_sessions(&self, now: u64) {
-    use std::sync::atomic::Ordering;
-    let mut sessions = self.sessions.lock().await;
-    let mut retired = self.retired_sessions.lock().unwrap();
-    retired.retain(|_, slot| slot.strong_count() > 0);
-    let mut candidates: Vec<_> = sessions
-      .iter()
-      .filter(|(_, slot)| Arc::strong_count(slot) == 1 && slot.can_unload())
-      .map(|(id, slot)| (slot.last_access.load(Ordering::Relaxed), id.clone()))
-      .collect();
-    candidates.sort_unstable();
-    for (last_access, id) in candidates {
-      if sessions.len() <= SESSION_CACHE_LIMIT
-        && now.saturating_sub(last_access) < SESSION_IDLE_SECONDS
-      {
-        break;
-      }
-      if let Some(slot) = sessions.remove(&id) {
-        retired.insert(id, Arc::downgrade(&slot));
-        // Drop under cache admission: a new opener cannot race the old Session's owner release.
-        drop(slot);
-      }
-    }
-    retired.retain(|_, slot| slot.strong_count() > 0);
-  }
-  /// Opens a slot for a session and installs the tools its switches give it, then saves its index
-  /// record.
-  pub(super) async fn open_slot(
-    self: &Arc<Self>,
-    descriptor: Descriptor,
-    session: Session,
-    initial_folder: Option<&str>,
-  ) -> Result<Arc<SessionSlot>, ApplicationError> {
-    let mut descriptor = descriptor;
-    let recovered = descriptor.restore_settings_commit(session.settings_commit());
-    let slot = SessionSlot::open(self, descriptor, session).await?;
-    {
-      let mut session = slot.session.lock().await;
-      if session.get_state().is_stable() {
-        let current = session.get_config().clone();
-        let config = slot.configure_tools(current.clone())?;
-        let mut target = current;
-        target.tools.clear();
-        session.refresh_deferred_catalog(
-          slot.configure_tools(target)?.tools,
-          crate::application::instructions::agent_instructions(slot.get_descriptor().tools),
-        )?;
-        crate::application::instructions::persist_agent_instructions(
-          &mut session,
-          config,
-          slot.get_descriptor().tools,
-        )?;
-        slot.refresh_status(&session);
-      }
-    }
-    if let Err(error) = slot.persist_index_in(initial_folder) {
-      if !recovered || initial_folder.is_some() {
-        return Err(error);
-      }
-      // Even if the catalog is still not writable after a restart, the detail and mutation
-      // paths on this owner must honor the durable revision and descriptor from the engine.
-      eprintln!("replaying committed session settings: {error}");
-    }
-    Ok(slot)
-  }
-
-  /// Saves the configuration a settings page sends, named at the revision it read, and puts it in
-  /// place. Nothing is written or changed unless all of it checks out.
-  pub async fn save_config(
-    &self,
-    revision: String,
-    value: Value,
-  ) -> Result<Value, ApplicationError> {
-    let mut file = self.config_file.lock().await;
-    let next = file.read_save(&revision, value).await?;
-    next
-      .defaults
-      .tools
-      .script_permissions
-      .validate_new(
-        &file.config.defaults.tools.script_permissions,
-        self.data_dir.root(),
-        &file.path,
-      )
-      .await?;
-    let prepared = self.prepare_config(&next, &file.config)?;
-    file.write(next).await?;
-    self.apply_config(prepared, &file.config).await;
-    let _ = self.events.send(json!({"type":"configuration_changed"}));
-    file.redacted()
-  }
-
-  /// A renewal changes account material, not service topology. Reuse transports, caches
-  /// and shared credential cells; only authenticated MCP endpoints may need reconnecting.
-  pub(super) async fn save_renewed_credentials(
-    &self,
-    revision: String,
-    next: Config,
-    id: &str,
-    credentials: &crate::protocol::endpoint::Credentials,
-  ) -> Result<(), ApplicationError> {
-    self.lifecycle.require_open()?;
-    let mut file = self.config_file.lock().await;
-    file.check_revision(&revision).await?;
-    let config = next.accounts.get(id).ok_or_else(ApplicationError::not_found)?;
-    let account_key = format!("account:{id}");
-    let mut account = self
-      .accounts
-      .read()
-      .unwrap()
-      .get(&account_key)
-      .map(|account| account.as_ref().clone())
-      .ok_or_else(ApplicationError::not_found)?;
-    let mut renewed = account.client.get_credentials().clone();
-    renewed.api_key = credentials.api_key.clone();
-    renewed.refresh_token = config.refresh_token.clone();
-    renewed.expires_at = config.expires_at;
-    if credentials.account_id.is_some() {
-      renewed.account_id = credentials.account_id.clone();
-    }
-    if credentials.project.is_some() {
-      renewed.project = credentials.project.clone();
-    }
-    account.config = config.clone();
-    account.client = account.client.with_credentials(renewed.clone());
-    let mut providers = self.providers.read().unwrap().clone();
-    for provider in providers.values_mut().filter(|provider| provider.config.uses_account(id)) {
-      let provider = Arc::make_mut(provider);
-      provider.renew_account(id, config, &renewed);
-    }
-    // Search adapters with an embedded account key are the only service definitions
-    // that need rebuilding; media/fetch runners receive the account registry per call.
-    let search = next
-      .search
-      .providers
-      .values()
-      .any(|provider| provider.credential_id.as_deref() == Some(id))
-      .then(|| SearchHub::prepare(&next.resolved_search()?, &next.proxy))
-      .transpose()?;
-    file.write(next).await?;
-    for provider in providers.values().filter(|provider| provider.config.uses_account(id)) {
-      if let Some(slot) = provider.accounts.iter().find(|s| s.account_id == id) {
-        *slot.credentials.write().unwrap() = renewed.clone();
-      }
-    }
-    *account.current.write().unwrap() = false;
-    account.current = Arc::new(RwLock::new(true));
-    self.cooldowns.clear_global(id);
-    self.accounts.write().unwrap().insert(account_key, Arc::new(account));
-    if let Some(search) = search {
-      self.search.apply(search);
-    }
-    self.mcp.apply(
-      file.config.mcp.clone(),
-      file.config.proxy.clone(),
-      file.config.defaults.cwd.clone(),
-      &providers,
-    );
-    *self.providers.write().unwrap() = providers;
-    let _ = self.events.send(json!({"type":"configuration_changed"}));
-    Ok(())
-  }
-  /// Checks a configuration a save sends against the current one, and builds what it describes.
-  fn prepare_config(
-    &self,
-    next: &Config,
-    current: &Config,
-  ) -> Result<PreparedConfig, ApplicationError> {
-    next.validate()?;
-    let search = SearchHub::prepare(&next.resolved_search()?, &next.proxy)?;
-    let fetch = super::fetch::FetchHub::prepare(&next.fetch, &next.proxy)?;
-    let images = super::image_generation::ImageHub::prepare(&next.image_generation, &next.proxy)?;
-    let shell = next.shell.resolve(&next.proxy)?;
-    if next.listen != current.listen
-      || next.ssh != current.ssh
-      || next.data_dir != current.data_dir
-      || next.bearer_token_env != current.bearer_token_env
-      || next.web_dir != current.web_dir
-      || next.allowed_hosts != current.allowed_hosts
-    {
-      return Err(ApplicationError::invalid(
-        "listen, ssh, data_dir, bearer_token_env, web_dir and allowed_hosts are startup settings; edit \
-         the file and restart",
-      ).with_code("config.restart_required"));
-    }
-    let providers =
-      provider::build_all(next, self.cooldowns.clone(), &self.management, &self.lifecycle.tasks)?;
-    if !next.defaults.provider.is_empty() && !providers.contains_key(&next.defaults.provider) {
-      return Err(ApplicationError::config_field(
-        "defaults.provider",
-        "not_found",
-        "default provider does not exist",
-      ));
-    }
-    if !next.defaults.cwd.is_absolute() && !super::workspace::auto(&next.defaults.cwd) {
-      return Err(ApplicationError::config_field(
-        "defaults.cwd",
-        "absolute_path",
-        "default cwd must be auto or an absolute path",
-      ));
-    }
-    // Validate core budgets without creating a persistent session.
-    let _ = Session::new(next.defaults.session_config())?;
-    let accounts = next.build_accounts()?;
-    Ok(PreparedConfig { accounts, providers, search, fetch, images, shell })
-  }
-  async fn apply_config(&self, prepared: PreparedConfig, config: &Config) {
-    let PreparedConfig { accounts, mut providers, search, fetch, images, shell } = prepared;
-    {
-      let previous = self.providers.read().unwrap();
-      for (id, provider) in &mut providers {
-        if let Some(old) = previous.get(id) {
-          Arc::make_mut(provider).inherit_credentials(old);
-        }
-      }
-    }
-    self.mcp.apply(
-      config.mcp.clone(),
-      config.proxy.clone(),
-      config.defaults.cwd.clone(),
-      &providers,
-    );
-    self.search.apply(search);
-    self.fetch.apply(fetch);
-    self.images.apply(images);
-    self.management.set_stream_sample_limit(config.usage.stream_sample_limit);
-    let management = self.management.clone();
-    self.lifecycle.while_open(|| {
-      self.lifecycle.tasks.spawn(async move {
-        let result = crate::utils::blocking::io(move || management.merge_stream_samples()).await;
-        if !matches!(result, Ok(Ok(_))) {
-          eprintln!("merging stream samples failed: {result:?}");
-        }
-      })
-    });
-    {
-      let mut registry = self.accounts.write().unwrap();
-      for (key, old) in registry.iter() {
-        *old.current.write().unwrap() = false;
-        if accounts
-          .get(key)
-          .is_none_or(|new| new.client.get_credentials() != old.client.get_credentials())
-          && let Some(id) = key.strip_prefix("account:")
-        {
-          self.cooldowns.clear_global(id);
-        }
-      }
-      *registry = accounts;
-    }
-    *self.providers.write().unwrap() = providers;
-    *self.shell.write().unwrap() = shell.clone();
-    for slot in self.sessions.lock().await.values() {
-      slot.follow_global_shell(&shell, &config.proxy);
-    }
-  }
-
   pub async fn begin_shutdown(&self) {
     self.lifecycle.begin_shutdown();
-    for slot in self.sessions.lock().await.values() {
+    for slot in self.sessions.snapshot().await {
       slot.interrupt();
     }
   }
   pub async fn finish_shutdown(&self) -> Result<(), ApplicationError> {
-    let slots: Vec<_> = self.sessions.lock().await.values().cloned().collect();
+    let slots: Vec<_> = self.sessions.snapshot().await;
     futures_util::future::join_all(slots.iter().map(|slot| slot.tools.browser.set_enabled(false)))
       .await;
     self.lifecycle.tasks.close();

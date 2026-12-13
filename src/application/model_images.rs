@@ -19,19 +19,28 @@ pub(super) enum InputProjection {
   Send,
 }
 
+/// A single session's media ownership. No model selection or mutable session
+/// state is needed to resolve a reference inside this namespace.
+pub(super) struct MediaStore {
+  pub management: Arc<ManagementStore>,
+  pub owner: String,
+  pub blob_dir: PathBuf,
+}
+
 /// Materializes retained media within the model's capabilities and byte budget.
 /// Native file notices stay next to their content. When sending, legacy inline images
 /// are retained as blobs; ordinary inputs were already saved at admission.
 pub(super) async fn project_inputs(
   provider: &super::provider::Provider,
   model: &str,
-  management: &Arc<ManagementStore>,
-  owner: &str,
-  blob_dir: &Path,
+  store: &MediaStore,
   rejected: bool,
   messages: &mut [Message],
   projection: InputProjection,
 ) -> Result<(bool, Vec<ImageDelivery>), Error> {
+  let MediaStore { management, owner, blob_dir } = store;
+  let owner = owner.as_str();
+  let blob_dir = blob_dir.as_path();
   let unsupported = provider
     .config
     .models

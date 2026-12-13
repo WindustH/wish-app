@@ -10,25 +10,35 @@ use crate::storage::{ListId, OwnerGuard, Storage, StorageOptions};
 use crate::utils::time::Timestamp;
 use serde_json::Value;
 
+/// Initial content written atomically with the session header. None of these
+/// fields are provider settings; they describe the origin of the new session.
+#[derive(Default)]
+pub(crate) struct InitialContent {
+  pub metadata: Option<Value>,
+  pub history: Vec<(Message, EntryOrigin)>,
+  pub first_input: Option<Message>,
+  pub custom: Option<super::CustomInstructions>,
+  pub user_created: bool,
+}
+
 impl Session {
   /// Convenience constructor using the same SQLite implementation in memory.
+  #[allow(dead_code)] // Standalone engine consumers and offline fixtures.
   pub fn new(config: SessionConfig) -> Result<Self, SessionError> {
     Self::create(Storage::open_in_memory(StorageOptions::default())?, "default", config)
   }
+  #[allow(dead_code)] // Standalone engine consumers and offline fixtures.
   pub fn create(storage: Storage, id: &str, config: SessionConfig) -> Result<Self, SessionError> {
-    Self::create_initialized(storage, id, config, None, Vec::new(), None, None, false)
+    Self::create_initialized(storage, id, config, InitialContent::default())
   }
   /// Create the header, initial history and first queued message in one durable transaction.
   pub(crate) fn create_initialized(
     storage: Storage,
     id: &str,
     config: SessionConfig,
-    metadata: Option<Value>,
-    history: Vec<(Message, EntryOrigin)>,
-    first_input: Option<Message>,
-    custom: Option<super::CustomInstructions>,
-    user_created: bool,
+    initial: InitialContent,
   ) -> Result<Self, SessionError> {
+    let InitialContent { metadata, history, first_input, custom, user_created } = initial;
     validate_tool_pairs(history.iter().map(|(message, _)| message))?;
     if first_input.as_ref().is_some_and(|message| !super::context::is_input(message)) {
       return Err(SessionError::InvalidInput);

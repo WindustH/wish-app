@@ -581,7 +581,7 @@ mod tests {
       }}
     }))
     .unwrap();
-    config.migrate_accounts().unwrap();
+    config.normalize_accounts().unwrap();
     config.validate().unwrap();
     assert!(config.build_accounts().unwrap().contains_key("account:old"));
     let saved = serde_json::to_value(&config).unwrap();

@@ -139,7 +139,7 @@ pub fn delete(
   Ok(())
 }
 
-type BatchOutcome<T> = (Vec<T>, Vec<(String, RepositoryError)>);
+pub(in crate::storage) type BatchOutcome<T> = (Vec<T>, Vec<(String, RepositoryError)>);
 
 pub fn update_batch(
   management: &ManagementStore,

@@ -271,11 +271,13 @@ impl App {
         storage,
         &id,
         input.config,
-        Some(input.metadata),
-        initial,
-        first_message,
-        Some(custom),
-        user_created,
+        crate::session::InitialContent {
+          metadata: Some(input.metadata),
+          history: initial,
+          first_input: first_message,
+          custom: Some(custom),
+          user_created,
+        },
       )
       .inspect_err(|_| {
         if let Some(path) = workspace {
@@ -320,7 +322,7 @@ impl App {
         return Err(error);
       }
     };
-    self.sessions.lock().await.insert(slot.get_descriptor().id.clone(), slot.clone());
+    self.sessions.insert(slot.clone()).await;
     if _draft_owner.is_some() {
       self.drafts.lock().await.adopted(&slot.get_descriptor().id);
     }

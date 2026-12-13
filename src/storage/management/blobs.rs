@@ -5,7 +5,7 @@ use super::ManagementStore;
 use crate::storage::{
   blobs::{
     WEBSITE_MIME, is_blob_id,
-    library::{Entry, Folder, Patch, bookmarks::Bookmark},
+    library::{BatchOutcome, Entry, Folder, Patch, bookmarks::Bookmark},
   },
   repository_error::RepositoryError,
 };
@@ -608,24 +608,31 @@ impl ManagementStore {
       let folders = load_folders(&tx, owner)?;
       check_folder_parent(&folders, parent.as_deref())?;
     }
-    let existing: Option<(i64, Option<String>, Option<String>, Option<String>)> = tx
+    struct LibraryItem {
+      visible: i64,
+      name: Option<String>,
+      display_name: Option<String>,
+      folder: Option<String>,
+    }
+    let current = tx
       .query_row(
         "SELECT visible,name,display_name,folder_id FROM blobs WHERE owner_id=?1 AND blob_id=?2",
         params![owner, blob_id],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        |r| {
+          Ok(LibraryItem {
+            visible: r.get(0)?,
+            name: r.get(1)?,
+            display_name: r.get(2)?,
+            folder: r.get(3)?,
+          })
+        },
       )
-      .optional()?;
-    let Some((cur_visible, cur_name, cur_display, cur_folder)) = existing else {
-      return Err(RepositoryError::not_found());
-    };
-    let next_visible = if !temporary { 1 } else { cur_visible };
-    let next_name =
-      if name.is_some() && (!temporary || cur_name.is_none()) { name } else { cur_name };
-    let next_display = if cur_display.is_none() { display_name } else { cur_display };
-    let next_folder = match parent {
-      Some(folder) => folder,
-      None => cur_folder,
-    };
+      .optional()?
+      .ok_or_else(RepositoryError::not_found)?;
+    let next_visible = if temporary { current.visible } else { 1 };
+    let next_name = if temporary { current.name.or(name) } else { name.or(current.name) };
+    let next_display = current.display_name.or(display_name);
+    let next_folder = parent.unwrap_or(current.folder);
     tx.execute(
       "UPDATE blobs SET visible=?1,name=?2,display_name=?3,folder_id=?4,library_recorded=1 WHERE owner_id=?5 AND blob_id=?6",
       params![next_visible, next_name, next_display, next_folder, owner, blob_id],
@@ -734,7 +741,7 @@ impl ManagementStore {
     owner: &str,
     ids: &[String],
     patch: Patch,
-  ) -> Result<(Vec<(String, Entry)>, Vec<(String, RepositoryError)>), RepositoryError> {
+  ) -> Result<BatchOutcome<(String, Entry)>, RepositoryError> {
     if patch.visible.is_none() && patch.pinned.is_none() && patch.display_name.is_none() {
       return Err(RepositoryError::invalid("supply visible, pinned or display_name"));
     }

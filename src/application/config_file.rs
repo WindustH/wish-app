@@ -17,6 +17,15 @@ pub struct ConfigFile {
   pub revision: String,
 }
 impl ConfigFile {
+  /// Only startup may rewrite the stored document. A settings save instead
+  /// checks the caller revision and restores redacted secrets before validation.
+  pub(super) fn normalize_stored(config: &Config) -> Result<(Config, bool), ApplicationError> {
+    let mut canonical = config.clone();
+    canonical.normalize_accounts()?;
+    let migrated = serde_json::to_value(config).map_err(ApplicationError::internal)?
+      != serde_json::to_value(&canonical).map_err(ApplicationError::internal)?;
+    Ok((canonical, migrated))
+  }
   pub fn open(path: PathBuf, config: Config) -> Result<Self, ApplicationError> {
     let bytes = std::fs::read(&path).map_err(ApplicationError::internal)?;
     Ok(Self { path, config, revision: hash(&bytes) })
@@ -38,7 +47,7 @@ impl ConfigFile {
     restore(&mut value, &serde_json::to_value(&self.config).map_err(ApplicationError::internal)?)?;
     let mut config: Config =
       serde_json::from_value(value).map_err(|_| ApplicationError::config_document())?;
-    config.migrate_accounts()?;
+    config.normalize_accounts()?;
     Ok(config)
   }
   /// Include external file edits in the optimistic concurrency boundary.

@@ -398,7 +398,7 @@ pub(super) async fn finish_target(
     Ok::<_, ApplicationError>(())
   })
   .await;
-  app.sessions.lock().await.remove(id);
+  app.sessions.remove(id).await;
   if let Some(slot) = slot {
     let _ = slot.events.send(json!({"type":"deleted"}));
   }

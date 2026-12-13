@@ -134,9 +134,18 @@ impl Config {
       .chain(self.accounts.keys())
       .filter(move |id| self.accounts.contains_key(*id) && seen.insert(id.as_str()))
   }
-  /// Canonicalize legacy inline secrets without changing service IDs. Explicit shared references
-  /// always win; old clients may update their account through the legacy service secret fields.
-  pub fn migrate_accounts(&mut self) -> Result<(), ApplicationError> {
+  /// Both the file and the current settings API support explicit account IDs
+  /// and inline material. Only canonical bindings reach the running services.
+  pub(super) fn normalize_accounts(&mut self) -> Result<(), ApplicationError> {
+    self.normalize_model_bindings()?;
+    self.normalize_search_bindings()?;
+    // Keep an implicit order implicit: opening an older file must not cause a write.
+    if !self.account_order.is_empty() {
+      self.account_order = self.display_accounts().cloned().collect();
+    }
+    Ok(())
+  }
+  fn normalize_model_bindings(&mut self) -> Result<(), ApplicationError> {
     for (id, provider) in &mut self.providers {
       if provider.credential_id.is_some() && !provider.credential_ids.is_empty() {
         return Err(
@@ -189,6 +198,9 @@ impl Config {
         }
       }
     }
+    Ok(())
+  }
+  fn normalize_search_bindings(&mut self) -> Result<(), ApplicationError> {
     for (id, service) in &mut self.search.providers {
       service.validate_coding_overrides()?;
       if !service.credential_ids.is_empty() {
@@ -243,16 +255,14 @@ impl Config {
         service.credential_id =
           provider.effective_credential_ids().first().map(|id| (*id).to_owned());
         service.proxy_enabled = provider.proxy_enabled;
-        if service.base_url.is_none()
-          && let Some(preset) = presets::find_search(&service.preset)
-        {
+        if service.base_url.is_none() {
           service.base_url = provider
             .preset
             .as_deref()
-            .and_then(|p| preset["base_url_by_lender"][p].as_str())
+            .and_then(|p| spec["base_url_by_lender"][p].as_str())
             .map(str::to_owned)
             .or_else(|| {
-              (preset["base_url_from_provider"] == true).then(|| provider.base_url.clone())
+              (spec["base_url_from_provider"] == true).then(|| provider.base_url.clone())
             });
         }
       }
@@ -285,10 +295,6 @@ impl Config {
           account.api_key_env = service.api_key_env.take();
         }
       }
-    }
-    // Keep an implicit order implicit: opening an older file must not cause a write.
-    if !self.account_order.is_empty() {
-      self.account_order = self.display_accounts().cloned().collect();
     }
     Ok(())
   }
