@@ -22,6 +22,7 @@ const PAGES: &[Page] = &[
   page!("user", "user/README.md", "User guide index"),
   page!("getting-started", "user/getting-started.md", "Installation and first session"),
   page!("configuration", "user/configuration.md", "Configuration reference"),
+  page!("native-inputs", "user/native-inputs.md", "Native media inputs and perceive"),
   page!("deployment", "user/deployment.md", "Deployment, backups and upgrades"),
   page!("api", "user/api.md", "HTTP API and SSE"),
   page!("developer", "developer/README.md", "Developer guide index"),
