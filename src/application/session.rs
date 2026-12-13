@@ -11,6 +11,7 @@ mod live;
 mod run;
 pub mod selection;
 pub(super) mod status;
+mod tool_settings;
 mod tools;
 mod working_directory;
 pub(crate) use tools::{BlobPublication, PublishedOutcome};

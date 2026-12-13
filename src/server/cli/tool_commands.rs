@@ -29,7 +29,7 @@ async fn execute(name: &str, mut args: Vec<String>) -> Result<(), Failure> {
       } else if crate::extensions::catalog::is_tool(name) {
         "Use wish extension search, wish extension inspect TOOL, or wish extension call TOOL --json '<arguments>'."
       } else {
-        include_str!("help/askuser.txt")
+        include_str!("help/ask_user.txt")
       }
     );
     return Ok(());
@@ -54,7 +54,7 @@ async fn execute(name: &str, mut args: Vec<String>) -> Result<(), Failure> {
         "history_read" if args.len() == 1 => {
           json!({"sequence":value.parse::<u64>().map_err(|_| (2, "sequence must be a non-negative integer; use wish history --help".into()))?})
         }
-        "askuser" if args.len() == 1 => {
+        "ask_user" if args.len() == 1 => {
           serde_json::from_str(value).map_err(|e| (2, e.to_string()))?
         }
         _ => return Err((2, "use --json for additional options".into())),
@@ -71,7 +71,7 @@ async fn execute(name: &str, mut args: Vec<String>) -> Result<(), Failure> {
       )
       .await?
   };
-  if name == "webfetch" && !structured && output.get("content").is_some() {
+  if name == "web_fetch" && !structured && output.get("content").is_some() {
     println!(
       "{}\n{}\n{}",
       output["title"].as_str().unwrap_or_default(),
@@ -81,7 +81,7 @@ async fn execute(name: &str, mut args: Vec<String>) -> Result<(), Failure> {
     if let Some(cursor) = output["next_cursor"].as_str() {
       println!("\n[Next cursor: {cursor}; service: {}]", output["provider"]);
     }
-  } else if name == "askuser" && output.get("status").is_some() && !structured {
+  } else if name == "ask_user" && output.get("status").is_some() && !structured {
     println!("{}", crate::tool::ask_user::render(&output));
   } else if let Some(text) = output.as_str().filter(|_| !structured) {
     println!("{text}");

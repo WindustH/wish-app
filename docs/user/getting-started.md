@@ -42,7 +42,7 @@ Each conversation is an independent **session** with its own working directory, 
 
 ### Lean tools via `wish` commands
 
-Instead of stuffing dozens of JSON tool schemas into every prompt—which inflates context and breaks prompt caching whenever you add an integration—Wish exposes most capabilities as subcommands of the `wish` CLI inside the session's shell: `wish skill`, `wish mcp`, `wish websearch`, `wish webfetch`, `wish image generate`, `wish task`, `wish blob`, `wish history`, `wish askuser`, and `wish session`. The model discovers and calls them only when a task calls for them.
+Instead of stuffing dozens of JSON tool schemas into every prompt—which inflates context and breaks prompt caching whenever you add an integration—Wish exposes most capabilities as subcommands of the `wish` CLI inside the session's shell: `wish skill`, `wish mcp`, `wish web_search`, `wish web_fetch`, `wish image_generate`, `wish task`, `wish blob`, `wish history`, `wish ask_user`, and `wish session`. The model discovers and calls them only when a task calls for them.
 
 If you turn off a session's shell (or switch a specific capability to direct tool mode), Wish advertises the enabled tools directly in the model request instead.
 
@@ -64,10 +64,10 @@ Run `wish docs` for the chapter index, `wish docs configuration` for configurati
 ### Web and images
 
 ```sh
-wish websearch 'Rust documentation'
-wish webfetch 'https://example.org/'
-wish image generate 'A watercolor landscape'
-wish image generate 'Make it winter' --reference "$WISH_BLOB_ID_0"
+wish web_search 'Rust documentation'
+wish web_fetch 'https://example.org/'
+wish image_generate 'A watercolor landscape'
+wish image_generate 'Make it winter' --reference "$WISH_BLOB_ID_0"
 ```
 
-These commands use the first compatible enabled service in configured priority order. Add `--service ID` to select one. For long pages follow the printed cursor command. For provider-specific options use `wish extension --help`. Image generation can incur charges; do not retry a submission whose outcome is unknown. With Shell off the matching JavaScript commands are `websearch`, `webfetch` and `image_generate`; use `wish.help(name)` for arguments.
+These commands use the first compatible enabled service in configured priority order. Add `--service ID` to select one. Use `wish extension search image` (or `search` / `fetch` instead of `image`) to list enabled tools and their service IDs. For example, if the second service ID is `studio`, use `wish image_generate 'A lake' --service studio`. An unavailable selection fails rather than silently switching providers. For long pages follow the printed cursor command. For provider-specific options use `wish extension --help`. Image generation can incur charges; do not retry a submission whose outcome is unknown. With Shell off the matching JavaScript commands are `web_search`, `web_fetch` and `image_generate`; use `wish.help(name)` for arguments.

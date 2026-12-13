@@ -8,7 +8,7 @@ use crate::extensions::{
 pub(super) struct Adapter<'a> {
   pub tools: &'a SessionTools,
   pub registration: &'static Registration,
-  pub services: Vec<Value>,
+  pub services: Vec<&'a Provider>,
   pub model: Option<&'a str>,
 }
 impl Adapter<'_> {
@@ -30,7 +30,7 @@ impl Adapter<'_> {
     let ids = self
       .services
       .iter()
-      .filter_map(|s| s["id"].as_str())
+      .map(|s| s.id.as_str())
       .filter(|id| requested.is_none_or(|s| s == *id))
       .collect::<Vec<_>>();
     if ids.is_empty() {
@@ -46,15 +46,13 @@ impl Adapter<'_> {
           Ok(v) => return Ok(v),
           Err(e) => {
             errors.push(e);
-            let coding_plan = self
-              .services
-              .iter()
-              .find(|s| s["id"] == id)
-              .and_then(|s| s["preset"].as_str())
-              .is_some_and(|preset| {
-                use crate::extensions::catalog;
-                catalog::fixed_search(preset).is_some() || catalog::fixed_fetch(preset).is_some()
-              });
+            let coding_plan =
+              self.services.iter().find(|s| s.id == id).map(|s| s.preset.as_str()).is_some_and(
+                |preset| {
+                  use crate::extensions::catalog;
+                  catalog::fixed_search(preset).is_some() || catalog::fixed_fetch(preset).is_some()
+                },
+              );
             if coding_plan {
               break;
             }
@@ -110,15 +108,14 @@ impl Host for Adapter<'_> {
       request.model = self.model.map(str::to_owned);
       let selected = self.services.iter().find(|service| {
         if let Some(id) = &request.provider {
-          return service["id"] == *id;
+          return service.id == *id;
         }
-        let Some(preset) = crate::application::image_generation::presets()
-          .iter()
-          .find(|p| service["preset"] == p.id)
+        let Some(preset) =
+          crate::application::image_generation::presets().iter().find(|p| service.preset == p.id)
         else {
           return false;
         };
-        let model = self.model.or_else(|| service["model"].as_str()).unwrap_or_default();
+        let model = self.model.or(service.model.as_deref()).unwrap_or_default();
         let protocol = preset.protocol;
         protocol.accepts_options(model, &request.options)
           && protocol.accepts_reference_count(model, request.images.len())
@@ -129,17 +126,17 @@ impl Host for Adapter<'_> {
       });
       request.provider = Some(
         selected
-          .and_then(|s| s["id"].as_str())
+          .map(|s| s.id.as_str())
           .ok_or("no enabled compatible extension service")?
           .to_owned(),
       );
-      (self.tools.image_generate.0)(request).await.map(Report::json).map_err(paid)
+      (self.tools.image_generate)(request).await.map(Report::json).map_err(paid)
     })
   }
   fn read(&self, request: Read) -> Future<'_> {
     Box::pin(async move {
       self.require(Permission::WebFetch)?;
-      let allowed: Vec<_> = self.services.iter().filter_map(|s| s["id"].as_str()).collect();
+      let allowed: Vec<_> = self.services.iter().map(|s| s.id.as_str()).collect();
       let page = self
         .read_chain(
           request.service.as_deref(),

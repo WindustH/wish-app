@@ -25,13 +25,12 @@ fn commands(slot: &SessionSlot, settings: &ToolSwitches) -> Vec<Tool> {
       && (settings.delivery(c) == ToolDelivery::Command || c == Capability::ExtensionDiscovery)
     {
       tools.extend(crate::application::shortcuts::command(c));
-      tools.extend(slot.tools.specifications(c));
+      tools.extend(slot.tools.specifications(c, ToolDelivery::Command));
     }
   }
   for r in crate::extensions::catalog::registrations() {
-    if Capability::from_tool(r.name)
-      .is_some_and(|c| settings.enabled(c) && settings.delivery(c) == ToolDelivery::Command)
-    {
+    let c = Capability::from_permission(r.permission);
+    if settings.enabled(c) && settings.delivery(c) == ToolDelivery::Command {
       tools.push(r.tool())
     }
   }

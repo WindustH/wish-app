@@ -1,10 +1,10 @@
-wish askuser — ask questions in the UI and wait for the user's response
+wish ask_user — ask questions in the UI and wait for the user's response
 
 USAGE
-  wish askuser --json '{"questions":[{"type":"text","question":"Which name?"}]}'
-  wish askuser '<JSON argument object>'
-  wish askuser --stdin
-  wish askuser --schema
+  wish ask_user --json '{"questions":[{"type":"text","question":"Which name?"}]}'
+  wish ask_user '<JSON argument object>'
+  wish ask_user --stdin
+  wish ask_user --schema
 
 JSON ARGUMENTS
   questions         Required array of 1–8 questions. Each question supports:
@@ -28,8 +28,8 @@ OUTPUT / LIFECYCLE
   Ask for information only the user can supply, not facts you can inspect locally.
 
 EXAMPLES (POSIX shell quoting)
-  wish askuser --json '{"questions":[{"type":"choice","question":"Which target?","options":[{"label":"Preview","description":"Recommended for review"},{"label":"Production"}]}],"timeout_seconds":60}'
-  cat questions.json | wish askuser --stdin
+  wish ask_user --json '{"questions":[{"type":"choice","question":"Which target?","options":[{"label":"Preview","description":"Recommended for review"},{"label":"Production"}]}],"timeout_seconds":60}'
+  cat questions.json | wish ask_user --stdin
 
 REQUIREMENTS / EXIT STATUS
   Run in this Wish session's shell; Shell and Ask User must be enabled.

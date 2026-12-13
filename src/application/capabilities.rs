@@ -124,12 +124,9 @@ impl ToolSwitches {
   }
   pub(crate) fn enabled(&self, capability: Capability) -> bool {
     match capability {
-      Capability::ExtensionDiscovery => {
-        crate::extensions::catalog::registrations().iter().any(|registration| {
-          Capability::from_tool(registration.name)
-            .is_some_and(|capability| self.enabled(capability))
-        })
-      }
+      Capability::ExtensionDiscovery => crate::extensions::catalog::registrations()
+        .iter()
+        .any(|registration| self.enabled(Capability::from_permission(registration.permission))),
       Capability::Perceive => true,
       Capability::Event => self.event,
       Capability::Script => !self.shell && super::script::AVAILABLE,
@@ -147,10 +144,10 @@ impl ToolSwitches {
   pub(crate) fn delivery(&self, capability: Capability) -> ToolDelivery {
     match capability {
       Capability::ExtensionDiscovery => {
-        if crate::extensions::catalog::registrations().iter().any(|registration| {
-          Capability::from_tool(registration.name)
-            .is_some_and(|capability| self.advertised(capability))
-        }) {
+        if crate::extensions::catalog::registrations()
+          .iter()
+          .any(|registration| self.advertised(Capability::from_permission(registration.permission)))
+        {
           ToolDelivery::Tool
         } else {
           ToolDelivery::Command

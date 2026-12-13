@@ -45,7 +45,7 @@ pub async fn execute(
   } else {
     slot
       .tools
-      .specifications(capability)
+      .specifications(capability, super::capabilities::ToolDelivery::Command)
       .into_iter()
       .find(|tool| {
         if name == "extension_tools" {

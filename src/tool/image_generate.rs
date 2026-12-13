@@ -9,4 +9,3 @@ pub type Backend = Arc<
     + Send
     + Sync,
 >;
-pub struct ImageService(pub Backend, pub super::providers::Listing);

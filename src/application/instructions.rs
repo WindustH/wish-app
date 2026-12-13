@@ -22,6 +22,10 @@ pub fn agent_instructions(switches: ToolSwitches) -> String {
         commands.push(instruction);
       }
     }
+    if has_service_commands(&switches) {
+      commands
+        .push("Choose a provider: `--service ID`; see `wish extension --help` for discovery.");
+    }
     commands.push("Usage: `wish <command> --help`");
     sections.push(commands.join("\n"));
   } else if switches.enabled(Capability::Script) {
@@ -29,14 +33,17 @@ pub fn agent_instructions(switches: ToolSwitches) -> String {
       "# Script environment\n`wish.commands()`, `wish.help(name)`, `await wish.call(name, args)`",
     );
     for (capability, example) in [
-      (Capability::WebSearch, "websearch {query}"),
-      (Capability::WebFetch, "webfetch {url}"),
+      (Capability::WebSearch, "web_search {query}"),
+      (Capability::WebFetch, "web_fetch {url}"),
       (Capability::ImageGenerate, "image_generate {prompt, reference_images?}"),
     ] {
       if switches.enabled(capability) && !switches.advertised(capability) {
         text.push('\n');
         text.push_str(example);
       }
+    }
+    if has_service_commands(&switches) {
+      text.push_str("\nOptional service: ID. Find IDs via wish.call('extension_tools', {action:'search', tags:[tag]}).");
     }
     sections.push(text);
   } else {
@@ -59,6 +66,11 @@ pub fn agent_instructions(switches: ToolSwitches) -> String {
   sections.join("\n\n")
 }
 
+fn has_service_commands(switches: &ToolSwitches) -> bool {
+  [Capability::WebSearch, Capability::WebFetch, Capability::ImageGenerate]
+    .into_iter()
+    .any(|c| switches.enabled(c) && !switches.advertised(c))
+}
 fn direct_extensions(switches: &ToolSwitches) -> String {
   let tags = [
     (Capability::WebSearch, "search"),
@@ -192,21 +204,21 @@ pub fn delivery_notice(previous: ToolSwitches, next: ToolSwitches) -> String {
     ),
     ("task", previous.shell, next.shell, previous.task_delivery, next.task_delivery),
     (
-      "image_generate / wish image generate",
+      "image_generate / wish image_generate",
       previous.image_generate,
       next.image_generate,
       previous.image_generate_delivery,
       next.image_generate_delivery,
     ),
     (
-      "webfetch / wish webfetch",
+      "web_fetch / wish web_fetch",
       previous.web_fetch,
       next.web_fetch,
       previous.web_fetch_delivery,
       next.web_fetch_delivery,
     ),
     (
-      "websearch / wish websearch",
+      "web_search / wish web_search",
       previous.web_search,
       next.web_search,
       previous.web_search_delivery,
@@ -220,7 +232,7 @@ pub fn delivery_notice(previous: ToolSwitches, next: ToolSwitches) -> String {
       next.browser_delivery,
     ),
     (
-      "ask_user / wish askuser",
+      "ask_user / wish ask_user",
       previous.ask_user,
       next.ask_user,
       previous.ask_user_delivery,

@@ -1,6 +1,5 @@
 //! Stable provider selection and live discovery for service-backed tools.
 use serde::Serialize;
-use std::sync::Arc;
 
 #[derive(Serialize)]
 pub struct Provider {
@@ -30,4 +29,12 @@ pub struct Catalog {
   pub providers: Vec<Provider>,
   pub failure_policy: &'static str,
 }
-pub type Listing = Arc<dyn Fn() -> Result<Catalog, String> + Send + Sync>;
+impl Catalog {
+  /// One eligibility rule for shortcuts, discovery and explicit invocation.
+  pub fn available(&self) -> impl Iterator<Item = &Provider> {
+    self
+      .default_order
+      .iter()
+      .filter_map(|id| self.providers.iter().find(|p| &p.id == id && p.enabled && p.available))
+  }
+}

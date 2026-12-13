@@ -22,7 +22,7 @@ Wish separates built-in runtime capabilities (`src/tool/` + `src/task/`) from bu
 
 ## Extension packages (`src/extensions/` & `src/extension_host/`)
 
-Search, webpage fetch, and image suppliers live as self-contained packages under `src/extensions/<supplier>/` registered once in `src/extensions/package.rs`. Each package owns its `presets.json`, typed request validation, and `Executable` implementation, returning an erased `Invocation` so the host can invoke them without branching on the vendor.
+Search, webpage fetch, and image suppliers live as self-contained packages under `src/extensions/<supplier>/` registered once in `src/extensions/registry.rs`. `contract.rs` defines the package, registration, permission and fixed read bindings without importing suppliers. `catalog.rs` provides lookups. Each package owns its `presets.json`, typed request validation, and `Executable` implementation, returning an erased `Invocation` so the host can invoke them without branching on the vendor.
 
 Suppliers own their paths, query parameters, payloads, and response decoding. Drivers with identical authentication use `extensions/shared/auth.rs` to turn a `Draft` into a `Call`: plain Bearer for API keys, or Volcengine Visual signing (`cn-north-1` / `cv`) for Jimeng. Provider-specific authentication and required headers stay with the supplier; the shared helper does not send requests.
 
@@ -30,7 +30,9 @@ Shared host runtimes enforce two key safety invariants:
 - **Paid image safety**: The image runner chooses an account before submitting a paid request and never automatically retries or fails over after an uncertain submission outcome. It bounds polling and artifact downloads independently of the submission.
 - **Immutable fetch snapshots (`storage/snapshots.rs`)**: Continuation paging cursors bind to immutable snapshots paired with the originating extension and service ID.
 
-`wish extension search`, `inspect`, and `call` expose the exact same metadata and execution paths used by direct tool calls.
+`wish extension search TAG` returns tool names and eligible service IDs in settings order. `inspect` includes model, capabilities and schema; `call` accepts the chosen service in the tool arguments. Shortcuts (`wish web_search`, `wish web_fetch`, `wish image_generate`) honor `--service ID` or select the first compatible service. An explicit choice never silently switches to another service.
+
+For direct delivery, `extension_tools` can also execute a discovered tool on model APIs that restrict function names to the advertised list: `{"action":"call","tool":"openai_image","arguments_json":"{\"prompt\":\"Lake\",\"service\":\"studio\"}"}`. Only registered, directly enabled extensions are accepted. This delegates to the same named tool handler, not a second invocation. Discovery does not contact suppliers.
 
 ## MCP, skills, peers, and folders
 

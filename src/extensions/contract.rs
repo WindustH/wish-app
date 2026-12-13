@@ -17,7 +17,7 @@ pub struct Package {
   pub presets: &'static str,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Permission {
   ImageGeneration,
   WebSearch,
@@ -59,8 +59,12 @@ pub(crate) struct FixedRead {
   pub fetch_preset: &'static str,
   pub account: &'static str,
   pub search_endpoint: &'static str,
-  pub search: for<'a> fn(&'a Client, &'a str, &'a SearchQuery) -> Response<'a, Vec<SearchResult>>,
-  pub fetch: for<'a> fn(&'a Client, &'a str, &'a str, bool) -> Response<'a, (String, String)>,
+  pub search: SearchHandler,
+  pub fetch: FetchHandler,
 }
+type SearchHandler =
+  for<'a> fn(&'a Client, &'a str, &'a SearchQuery) -> Response<'a, Vec<SearchResult>>;
+type FetchHandler =
+  for<'a> fn(&'a Client, &'a str, &'a str, bool) -> Response<'a, (String, String)>;
 type Response<'a, T> =
   futures_util::future::BoxFuture<'a, Result<T, crate::protocol::error::Error>>;

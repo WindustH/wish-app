@@ -1,22 +1,27 @@
 //! Permission-aware host adapter for extension discovery and independent tool invocation.
 mod host;
-use super::*;
+use super::{
+  Capability, ExecutionControl, Ordering, SessionTools, ToolCall, ToolDelivery, ToolOutcome,
+};
 use crate::extensions::catalog::{self, Permission, Registration};
+use crate::tool::providers::{Catalog, Provider};
 use serde::Deserialize;
 use serde_json::{Value, json};
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Discovery {
-  action: String,
-  #[serde(default)]
-  tags: Vec<String>,
-  #[serde(default)]
-  tool: Option<String>,
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+enum Discovery {
+  Search {
+    #[serde(default)]
+    tags: Vec<String>,
+  },
+  Inspect {
+    tool: String,
+  },
 }
-pub(super) fn specification() -> crate::protocol::Tool {
-  crate::protocol::Tool {
+pub(super) fn specification(delivery: ToolDelivery) -> crate::protocol::Tool {
+  let mut tool=crate::protocol::Tool {
     name: "extension_tools".into(),
-    description: "Search by tag, inspect a tool for its schema and services, then call it by name.".into(),
+    description: "Search by tag, inspect the schema, then call the chosen tool. Set service in its arguments for a specific provider. Never repeat an uncertain paid call.".into(),
     input_schema: json!({
       "type": "object",
       "additionalProperties": false,
@@ -32,137 +37,128 @@ pub(super) fn specification() -> crate::protocol::Tool {
         "tool": {"type": "string"}
       }
     }),
+  };
+  if delivery == ToolDelivery::Tool {
+    let fields = &mut tool.input_schema["properties"];
+    fields["action"]["enum"] = json!(["search", "inspect", "call"]);
+    fields["arguments_json"] = json!({"type":"string","description":"For call only: JSON object encoded as a string, matching the inspected tool schema."});
   }
+  tool
+}
+
+// Some model endpoints accept only function names present in the advertised
+// schema. Unwrap once at the model boundary, before background handoff. The
+// script and shell brokers keep using their own authorized named commands.
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+enum NamedCall {
+  Call { tool: String, arguments_json: String },
 }
 impl SessionTools {
+  pub(super) fn model_extension(&self, call: &ToolCall) -> Result<Option<ToolCall>, String> {
+    if call.name != catalog::DISCOVERY_TOOL || call.arguments["action"] != "call" {
+      return Ok(None);
+    }
+    let NamedCall::Call { tool, arguments_json } = call.parse_arguments()?;
+    let slot = self.slot.upgrade().ok_or("session is closed")?;
+    let registration = catalog::find(&tool).ok_or("unknown extension tool")?;
+    let capability = Capability::from_permission(registration.permission);
+    if !slot.get_descriptor().tools.advertised(capability) {
+      return Err("extension tool is not enabled for direct calls".into());
+    }
+    let arguments: serde_json::Map<String, Value> = serde_json::from_str(&arguments_json)
+      .map_err(|_| "arguments_json must encode a JSON object")?;
+    Ok(Some(ToolCall {
+      call_id: call.call_id.clone(),
+      name: tool,
+      arguments: Value::Object(arguments),
+    }))
+  }
+  fn extension_enabled(&self, permission: Permission) -> bool {
+    match permission {
+      Permission::ImageGeneration => &self.image_generate_on,
+      Permission::WebSearch => &self.web_search_on,
+      Permission::WebFetch => &self.web_fetch_on,
+    }
+    .load(Ordering::Acquire)
+  }
+  fn available_services(&self, permission: Permission) -> Result<Catalog, String> {
+    if !self.extension_enabled(permission) {
+      return Err("extension is disabled for this session".into());
+    }
+    super::services::listing(&self.slot, Capability::from_permission(permission))
+  }
+  fn discover(&self, args: Discovery) -> Result<Value, String> {
+    match args {
+      Discovery::Search { tags } => {
+        if tags.len() > 16 || tags.iter().any(|v| v.len() > 64) {
+          return Err("too many or oversized tags".into());
+        }
+        let mut catalogs = std::collections::HashMap::new();
+        let mut tools = Vec::new();
+        for registration in catalog::registrations() {
+          if !tags
+            .iter()
+            .all(|tag| registration.tags.iter().any(|known| known.eq_ignore_ascii_case(tag.trim())))
+          {
+            continue;
+          }
+          let permission = registration.permission;
+          if !self.extension_enabled(permission) {
+            continue;
+          }
+          let catalog = match catalogs.entry(permission) {
+            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::hash_map::Entry::Vacant(e) => {
+              e.insert(self.available_services(permission)?)
+            }
+          };
+          let services: Vec<_> =
+            catalog.available().filter(|p| supports(p, registration)).map(|p| &p.id).collect();
+          if !services.is_empty() {
+            tools.push(
+              json!({"tool":registration.name,"summary":registration.summary,"services":services}),
+            );
+          }
+        }
+        Ok(json!({"tools":tools}))
+      }
+      Discovery::Inspect { tool } => {
+        let registration = catalog::find(&tool).ok_or("unknown extension tool")?;
+        let catalog = self.available_services(registration.permission)?;
+        let services: Vec<_> =
+          catalog.available().filter(|p| supports(p, registration)).map(describe).collect();
+        if services.is_empty() {
+          return Err("extension tool is unavailable".into());
+        }
+        Ok(json!({"extension":registration.extension,"tool":registration.tool(),
+          "examples":(registration.examples)(),"services":services}))
+      }
+    }
+  }
   pub(super) async fn execute_extension(
     &self,
     call: &ToolCall,
     control: &ExecutionControl,
   ) -> ToolOutcome {
-    let allowed = |permission| match permission {
-      Permission::ImageGeneration => self.image_generate_on.load(Ordering::Acquire),
-      Permission::WebSearch => self.web_search_on.load(Ordering::Acquire),
-      Permission::WebFetch => self.web_fetch_on.load(Ordering::Acquire),
-    };
-    let target = catalog::find(&call.name);
-    let mut catalogs = Vec::new();
-    for registration in catalog::registrations() {
-      if target.is_some_and(|target| target.permission != registration.permission)
-        || !allowed(registration.permission)
-        || catalogs.iter().any(|(permission, _)| *permission == registration.permission)
-      {
-        continue;
-      }
-      let listing = match registration.permission {
-        Permission::ImageGeneration => (self.image_generate.1)(),
-        Permission::WebSearch => provider_listing(self.slot.clone(), Capability::WebSearch)(),
-        Permission::WebFetch => provider_listing(self.slot.clone(), Capability::WebFetch)(),
-      };
-      match listing {
-        Ok(listing) => catalogs.push((registration.permission, listing)),
-        Err(error) => return ToolOutcome::Failed(error),
-      }
-    }
-    if catalogs.is_empty() {
-      return ToolOutcome::Failed("extensions are disabled for this session".into());
-    }
-    let services_for = |registration: &Registration| {
-      let Some((_, catalog)) =
-        catalogs.iter().find(|(permission, _)| *permission == registration.permission)
-      else {
-        return Vec::new();
-      };
-      catalog
-        .default_order
-        .iter()
-        .filter_map(|id| catalog.providers.iter().find(|p| &p.id == id))
-        .filter(|p| {
-          p.available && p.enabled && registration.service_presets.contains(&p.preset.as_str())
-        })
-        .map(|p| {
-          let mut capabilities = serde_json::Map::new();
-          if let Some(image_options) = p.image_options {
-            capabilities.insert("image_options".into(), json!(image_options));
-          }
-          if let Some(reference_images) = p.reference_images {
-            capabilities.insert("reference_images".into(), json!(reference_images));
-          }
-          if let Some(mask_editing) = p.mask_editing {
-            capabilities.insert("mask_editing".into(), json!(mask_editing));
-          }
-          if let Some(markup_editing) = p.markup_editing {
-            capabilities.insert("markup_editing".into(), json!(markup_editing));
-          }
-          if let Some(image_required) = p.image_required {
-            capabilities.insert("image_required".into(), json!(image_required));
-          }
-          let mut service = serde_json::Map::new();
-          service.insert("id".into(), json!(p.id));
-          service.insert("name".into(), json!(p.name));
-          if let Some(model) = &p.model {
-            service.insert("model".into(), json!(model));
-          }
-          service.insert("preset".into(), json!(p.preset));
-          service.insert("capabilities".into(), Value::Object(capabilities));
-          Value::Object(service)
-        })
-        .collect::<Vec<_>>()
-    };
     if call.name == catalog::DISCOVERY_TOOL {
-      let args: Discovery = match call.parse_arguments() {
-        Ok(v) => v,
-        Err(e) => return ToolOutcome::Failed(e),
-      };
-      if args.tags.len() > 16 || args.tags.iter().any(|v| v.len() > 64) {
-        return ToolOutcome::Failed("too many or oversized tags".into());
-      }
-      let output = match args.action.as_str() {
-        "search" if args.tool.is_none() => {
-          let tools = catalog::registrations()
-            .iter()
-            .filter_map(|registration| {
-              let matches = args.tags.iter().all(|tag| {
-                registration.tags.iter().any(|known| known.eq_ignore_ascii_case(tag.trim()))
-              });
-              let services = services_for(registration);
-              (matches && !services.is_empty()).then(|| {
-                json!({
-                  "tool": registration.name,
-                  "summary": registration.summary
-                })
-              })
-            })
-            .collect::<Vec<_>>();
-          json!({"tools":tools})
-        }
-        "inspect" if args.tags.is_empty() => {
-          let Some(registration) = args.tool.as_deref().and_then(catalog::find) else {
-            return ToolOutcome::Failed("unknown extension tool".into());
-          };
-          let services = services_for(registration);
-          if services.is_empty() {
-            return ToolOutcome::Failed("extension tool is unavailable".into());
-          }
-          json!({"extension":registration.extension,
-            "tool":registration.tool(),
-            "examples":(registration.examples)(), "services":services})
-        }
-        _ => return ToolOutcome::Failed("invalid discovery request".into()),
-      };
-      return ToolOutcome::Report {
-        text: output.to_string(),
-        metadata: Value::Null,
-        output,
-        failed: false,
+      return match call.parse_arguments().and_then(|args| self.discover(args)) {
+        Ok(output) => ToolOutcome::Report {
+          text: output.to_string(),
+          metadata: Value::Null,
+          output,
+          failed: false,
+        },
+        Err(error) => ToolOutcome::Failed(error),
       };
     }
     let Some(registration) = catalog::find(&call.name) else {
       return ToolOutcome::Failed("unknown extension tool".into());
     };
-    if !allowed(registration.permission) {
-      return ToolOutcome::Failed("extension is disabled for this session".into());
-    }
+    let catalog = match self.available_services(registration.permission) {
+      Ok(catalog) => catalog,
+      Err(error) => return ToolOutcome::Failed(error),
+    };
     let mut arguments = call.arguments.clone();
     let model = if registration.model_override {
       match arguments.as_object_mut().and_then(|args| args.remove("model")) {
@@ -185,7 +181,7 @@ impl SessionTools {
     let host = host::Adapter {
       tools: self,
       registration,
-      services: services_for(registration),
+      services: catalog.available().filter(|p| supports(p, registration)).collect(),
       model: model.as_deref(),
     };
     match control.run_until_cancelled(invocation.execute(&host)).await {
@@ -210,4 +206,23 @@ impl SessionTools {
       )),
     }
   }
+}
+
+fn supports(provider: &Provider, registration: &Registration) -> bool {
+  registration.service_presets.contains(&provider.preset.as_str())
+}
+fn describe(p: &Provider) -> Value {
+  let mut capabilities = json!({
+    "image_options":p.image_options, "reference_images":p.reference_images,
+    "mask_editing":p.mask_editing,"markup_editing":p.markup_editing,
+    "image_required":p.image_required,"precise_references":p.precise_references,
+  });
+  if let Some(fields) = capabilities.as_object_mut() {
+    fields.retain(|_, v| !v.is_null());
+  }
+  let mut service = json!({"id":p.id,"name":p.name,"preset":p.preset,"capabilities":capabilities});
+  if let Some(model) = &p.model {
+    service["model"] = json!(model);
+  }
+  service
 }

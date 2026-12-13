@@ -51,21 +51,22 @@ impl Capability {
       "ask_user" => Self::AskUser,
       "extension_tools" => Self::ExtensionDiscovery,
       _ => {
-        return crate::extensions::catalog::find(name).map(|registration| {
-          match registration.permission {
-            crate::extensions::catalog::Permission::ImageGeneration => Self::ImageGenerate,
-            crate::extensions::catalog::Permission::WebSearch => Self::WebSearch,
-            crate::extensions::catalog::Permission::WebFetch => Self::WebFetch,
-          }
-        });
+        return crate::extensions::catalog::find(name).map(|r| Self::from_permission(r.permission));
       }
     })
   }
+  pub(crate) fn from_permission(permission: crate::extensions::catalog::Permission) -> Self {
+    use crate::extensions::catalog::Permission;
+    match permission {
+      Permission::ImageGeneration => Self::ImageGenerate,
+      Permission::WebSearch => Self::WebSearch,
+      Permission::WebFetch => Self::WebFetch,
+    }
+  }
   pub fn from_command(name: &str) -> Option<Self> {
     match name {
-      "askuser" => Some(Self::AskUser),
-      "websearch" => Some(Self::WebSearch),
-      "webfetch" => Some(Self::WebFetch),
+      "web_search" => Some(Self::WebSearch),
+      "web_fetch" => Some(Self::WebFetch),
       "image_generate" => Some(Self::ImageGenerate),
       _ => Self::from_tool(name),
     }
@@ -79,14 +80,14 @@ impl Capability {
       Self::Sessions => "`wish session` — manage sessions",
       Self::Task => "`wish task` — background jobs and stdin",
       Self::Blob => "`wish blob` — session files",
-      Self::WebSearch => "`wish websearch 'query'`",
-      Self::WebFetch => "`wish webfetch 'URL'`",
+      Self::WebSearch => "`wish web_search 'query'`",
+      Self::WebFetch => "`wish web_fetch 'URL'`",
       Self::ImageGenerate => {
-        "`wish image generate 'prompt' [--reference BLOB_ID]` — paid; do not retry unknown outcomes"
+        "`wish image_generate 'prompt' [--reference BLOB_ID]` — paid; do not retry unknown outcomes"
       }
       Self::History => "`wish history` — read/query history",
       Self::Browser => "`wish browser` — browser control",
-      Self::AskUser => "`wish askuser` — ask the user",
+      Self::AskUser => "`wish ask_user` — ask the user",
       _ => return None,
     })
   }

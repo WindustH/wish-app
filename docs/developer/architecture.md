@@ -6,7 +6,7 @@ Wish runs as a single daemon that serves HTTP and SSE, drives active sessions, s
 
 `src/main.rs` hands off to `server::run` (unless invoked internally with `--blob-worker`, which runs a bounded image/PDF extraction subprocess in `application::blob_preview::worker` and exits).
 
-Before touching configuration or databases, `server::run` handles `--help`, `--version`, and session bridge CLI subcommands (`askuser`, `extension`, `history`, `task`, `blob`, `mcp`, `skill`, `session`). For normal server startup, it proceeds in order:
+Before touching configuration or databases, `server::run` handles `--help`, `--version`, and session bridge CLI subcommands (`ask_user`, `extension`, `history`, `task`, `blob`, `mcp`, `skill`, `session`). For normal server startup, it proceeds in order:
 
 1. Locate `--config <path>` or create a default user config (`server/user_dirs.rs`).
 2. Acquire an exclusive `.wish.lock` inside `data_dir`.
