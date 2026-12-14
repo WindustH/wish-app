@@ -275,6 +275,13 @@ Each capability has an enable toggle and, for CLI-capable tools, a delivery mode
 | `mcp`, `skills` | `true` | — | Shell commands (`wish mcp`, `wish skill`) |
 | `image_generate` | `false` | `image_generate_delivery` | `"tool"` |
 
+### Context scripting (`defaults.tools.context`)
+
+Off by default. The separate [`context` tool](context-scripting.md) lets an agent
+use isolated JavaScript to store session state and named context views, compare
+prefixes and stage edits without rewriting history. It works with or without Shell.
+Optional provider token counting and native compaction may incur charges.
+
 ### Script permissions (`defaults.tools.script_permissions`)
 
 Edit **Script permissions** in the global tool settings, new-session settings, or a session's tool settings. Each new session copies the defaults. Later changes are not retroactive. The session tools API accepts the same object as `script_permissions`; replace the complete object, not individual bits. Example:

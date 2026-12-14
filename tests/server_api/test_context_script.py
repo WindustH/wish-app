@@ -1,0 +1,210 @@
+"""Exercise context edits through the live tool loop, never a real model account."""
+import json
+import platform
+import threading
+import unittest
+
+from wish_test.server import ServerTestCase
+from wish_test.upstream import Upstream
+
+
+class ContextWire(Upstream):
+    def do_POST(self):
+        if self.path.endswith('/input_tokens') and hasattr(self.server, 'count_started'):
+            self.server.count_started.set()
+            self.server.count_resume.wait(8)
+        if self.path != '/v1/responses':
+            return super().do_POST()
+        request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        self.server.requests.append(request)
+        index = len(self.server.requests)
+        code = getattr(self.server, 'context_code', None)
+        if code:
+            self.server.context_code = None
+            item = {'type': 'function_call', 'call_id': f'call-{index}', 'name': 'context',
+                    'arguments': json.dumps({'code': code})}
+        else:
+            item = {'type': 'message', 'role': 'assistant',
+                    'content': [{'type': 'output_text', 'text': 'next'}]}
+        self.reply({'id': f'resp-{index}', 'status': 'completed', 'store': True, 'output': [item]})
+
+
+@unittest.skipUnless(platform.system() == 'Linux' and platform.machine() in ('x86_64', 'aarch64'),
+                     'isolated JS worker')
+class ContextScriptTests(ServerTestCase):
+    upstream_handler = ContextWire
+
+    def enabled(self, shell=False):
+        sid = self.create(model='preempt-tools', shell=shell)
+        self.api('PUT', f'/api/sessions/{sid}/tools', {'context': True})
+        return sid
+
+    def invoke(self, sid, code, error=None, **extra):
+        self.preempt_calls(sid, [{'name': 'context', 'arguments': {'code': code, **extra}}])
+        detail = self.wait_finished(sid, drain_queue=True, timeout=15)
+        self.assertEqual(detail['status']['last_operation']['outcome'], 'Completed')
+        message = self.upstream.requests[-1]['messages'][-1]
+        self.assertEqual(message['role'], 'tool')
+        body = message['content']
+        if error:
+            self.assertIn(error, body)
+            return
+        self.assertTrue(body.startswith('{'), body[:400])
+        return json.loads(body)['result']
+
+    def test_opt_in_and_sandbox_are_independent_of_shell(self):
+        for shell in (False, True):
+            sid = self.create(model='preempt-tools', shell=shell)
+            path = f'/api/sessions/{sid}/tools'
+            def names():
+                session = self.api('GET', f'/api/sessions/{sid}')
+                return {tool['name'] for tool in session['status']['config']['tools']}
+            self.assertNotIn('context', names())
+            self.api('PUT', path, {'context': True})
+            self.assertTrue({'context', 'shell' if shell else 'script'} <= names())
+            self.assertEqual(self.invoke(sid, '''
+                assert(typeof fs==='undefined' && typeof wish==='undefined');
+                assert(typeof process==='undefined' && typeof fetch==='undefined');
+                assert(context.snapshot().entries.filter(e=>e.fixed).every(e=>!e.text));
+                state.calls = (state.calls || 0) + 1;
+                return state.calls;
+            '''), 1)
+            self.api('PUT', path, {'context': False})
+            self.assertNotIn('context', names())
+
+    def test_anchors_diff_publication_and_restart(self):
+        sid = self.enabled()
+        before = self.invoke(sid, '''
+            const c=context.snapshot();
+            state.base=c;
+            state.phase={name:'research',done:[1,2]};
+            return c.length;
+        ''')
+        self.assertEqual(self.invoke(sid, '''
+            const c=context.snapshot();
+            assert(state.base.diff(c).commonPrefix.entries===state.base.length);
+            assert(!c.commit().staged);
+            return state.base.length;
+        '''), before)
+        old = self.active_messages(sid)
+        report = self.invoke(sid, '''
+            const c=context.snapshot();
+            const target=c.findUnique(e=>e.role==='tool_call' && e.arguments.code.includes('state.phase='));
+            const next=c.without(target);
+            const at=next.entries.findIndex(e=>!e.fixed);
+            const revised=next.slice(0,at).note('research complete').concat(next.slice(at));
+            return {diff:revised.preview(), edit:revised.commit()};
+        ''')
+        self.assertTrue(report['edit']['staged'])
+        self.assertTrue(report['diff']['resetsIncremental'])
+        self.assertGreater(report['diff']['commonSuffix']['tokens'], 0)
+        self.assertGreaterEqual(report['diff']['removed']['entries'], 2)
+        current = self.active_messages(sid)
+        self.assertTrue(any(m.get('Assistant', {}).get('metadata', {}).get('source') == 'wish_context_note'
+                            for m in current))
+        self.assertEqual(next(iter(current[-2])), 'ToolResult')
+        self.assertNotIn('state.phase=', json.dumps([m for m in current if 'ToolUse' in m][:-1]))
+        self.assertIn('state.phase=', json.dumps(old))
+        self.assertIn('state.phase=', json.dumps(self.api('GET', f'/api/sessions/{sid}/history')['items']))
+        self.stop()
+        self.start()
+        self.assertEqual(self.invoke(sid, '''
+            assert(state.base.diff(context.snapshot()).removed.entries>0);
+            assert(state.base.entries.some(e=>e.role==='user' && e.text.includes('state.phase=')));
+            return [state.phase.name,state.phase.done,state.base.length];
+        '''), ['research', [1, 2], before])
+
+    def test_errors_discard_state_and_edit_and_protect_replay(self):
+        sid = self.enabled()
+        self.invoke(sid, 'state.value=7; return true')
+        self.invoke(sid, '''
+            state.value=10;
+            const c=context.snapshot();
+            c.without(c.units().find(u=>!u.locked)).commit();
+            throw Error('abort edit');
+        ''', 'abort edit')
+        self.invoke(sid, 'state.value=99; while(true){}', 'discarded', timeout=.05)
+        self.invoke(sid, 'state.x={"$wishView":[123456]};', 'reserved')
+        self.invoke(sid, 'state.x="a".repeat(300000);', '256 KiB')
+        self.invoke(sid, 'context.snapshot().slice(1).commit()', 'protected')
+        self.invoke(sid, 'context.snapshot().slice(0,-1).commit()', 'protected')
+        self.invoke(sid, '''
+            const c=context.snapshot(); const e=c.find(e=>!e.locked && e.role==='tool_result');
+            c.filter(row=>row.id!==e.id).commit()
+        ''', 'replay')
+        self.invoke(sid, 'await context.snapshot().compact()', 'unavailable')
+        self.assertEqual(self.invoke(sid, 'return [state.value,context.capabilities().generation]'), [7, 0])
+
+    def test_steer_during_measurement_survives_edit(self):
+        sid = self.create(provider='responses')
+        path = f'/api/sessions/{sid}'
+        self.api('PUT', path+'/tools', {'context': True})
+        self.api('POST', path+'/input', {'text': 'discard this old turn'}, 202)
+        self.wait_finished(sid, drain_queue=True)
+        self.upstream.count_started = threading.Event()
+        self.upstream.count_resume = threading.Event()
+        self.addCleanup(self.upstream.count_resume.set)
+        self.upstream.context_code = '''
+            const c=context.snapshot();
+            const d=c.without(c.findUnique(e=>e.text==='discard this old turn'));
+            await d.countTokens();
+            return d.commit();
+        '''
+        self.api('POST', path+'/input', {'text': 'in progress'}, 202)
+        self.assertTrue(self.upstream.count_started.wait(8))
+        self.api('POST', path+'/input', {'text': 'during edit'}, 202)
+        self.upstream.count_resume.set()
+        done = self.wait_finished(sid, drain_queue=True, timeout=12)
+        self.assertEqual(done['status']['last_operation']['outcome'], 'Completed')
+        messages = self.active_messages(sid)
+        users = [m['User']['content'][0]['Text']['text'] for m in messages if 'User' in m]
+        self.assertEqual(users, ['in progress', 'during edit'])
+        self.assertEqual([m['ToolUse']['call_id'] for m in messages if 'ToolUse' in m],
+                         [m['ToolResult']['call_id'] for m in messages if 'ToolResult' in m])
+
+    def test_two_edits_in_one_batch_do_not_overwrite_each_other(self):
+        sid = self.enabled()
+        self.invoke(sid, 'state.owner="base";return true;')
+        code = 'const c=context.snapshot(); c.without(c.units().find(u=>!u.locked)).commit();'
+        self.preempt_calls(sid, [{'name': 'context', 'arguments': {'code': code + f'state.owner="{name}";'}}
+                                 for name in ['first', 'second']])
+        self.wait_finished(sid, drain_queue=True)
+        results = [m['content'] for m in self.upstream.requests[-1]['messages'] if m['role']=='tool']
+        self.assertIn('another edit already staged', results[-1])
+        self.assertEqual(self.invoke(sid, 'return [state.owner,context.capabilities().lastEdit.status]'),
+                         ['first', 'applied'])
+
+    def test_provider_count_opaque_compaction_and_incremental_restart(self):
+        cfg = self.api('GET', '/api/config')
+        cfg['config']['providers']['responses']['incremental'] = 'responses'
+        self.api('PUT', '/api/config', cfg)
+        sid = self.create(provider='responses')
+        path = f'/api/sessions/{sid}'
+        self.api('PUT', path+'/tools', {'context': True})
+        def turn(text, code=None):
+            self.upstream.context_code = code
+            self.api('POST', path+'/input', {'text': text}, 202)
+            result = self.wait_finished(sid, drain_queue=True, timeout=15)
+            self.assertEqual(result['status']['last_operation']['outcome'], 'Completed')
+            return self.upstream.requests[-1]
+        turn('old content')
+        counted = turn('read only', '''
+            const caps=context.capabilities();
+            assert(caps.incremental && caps.upstreamCompaction && caps.upstreamTokenCount);
+            return await context.snapshot().countTokens();
+        ''')
+        self.assertIn('previous_response_id', counted)
+        self.assertEqual(json.loads(counted['input'][0]['output'])['result'], 17)
+        edited = turn('current request', '''
+            const result=await context.snapshot().compact();
+            const item=result.findUnique(e=>e.role==='compaction');
+            assert(!item.text && !JSON.stringify(item).includes('opaque-context'));
+            return result.commit();
+        ''')
+        self.assertNotIn('previous_response_id', edited, str(edited['input'])[:300])
+        self.assertTrue(any(m.get('encrypted_content') == 'opaque-context' for m in edited['input']))
+        self.assertIn('current request', json.dumps(edited['input']))
+        self.assertNotIn('old content', json.dumps(edited['input']))
+        follow = turn('after')
+        self.assertIn('previous_response_id', follow)
+        self.assertEqual(len(follow['input']), 1)

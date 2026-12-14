@@ -115,6 +115,7 @@ class ToolsTests(ServerTestCase):
         delivery["browser_delivery"] = "command"
         delivery["image_generate"] = False
         delivery["image_generate_delivery"] = "tool"
+        delivery["context"] = False
         delivery["script_permissions"] = dict(blobs=7, shell=7, workspace=63, mcp=False, skills=False, directories=[])
         self.assertEqual(self.api("GET", "/api/defaults")["defaults"]["tools"], {**delivery, "shell": True, "ask_user": True, "mcp": True, "web_search": True, "web_fetch": True, "skills": True, "sessions": True})
         created = self.api("POST", "/api/sessions", {"provider": "mock", "cwd": str(self.root), "tools": {"ask_user": False},
