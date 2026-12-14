@@ -15,6 +15,7 @@ mod coding_plan;
 pub(crate) mod compaction_item;
 pub(crate) mod config;
 pub(crate) mod config_file;
+pub(crate) mod context;
 pub(crate) mod copilot_login;
 pub(crate) mod directory_queries;
 mod draft_uploads;

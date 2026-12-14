@@ -5,6 +5,7 @@
 //! - `usage`: every session's model calls and one-second stream samples, for the statistics.
 pub mod archives;
 pub mod blobs;
+mod context_state;
 mod folders;
 pub(crate) mod restore;
 pub mod sampling;
@@ -35,6 +36,9 @@ pub struct ManagementStore {
 /// The tables, as a new file gets them; format migrations bring an older file here.
 const SCHEMA: &str = "
   CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, updated_at INTEGER NOT NULL, record TEXT NOT NULL, folder TEXT, pinned INTEGER NOT NULL DEFAULT 0, parent_id TEXT);
+  CREATE TABLE IF NOT EXISTS context_state(session TEXT PRIMARY KEY,revision INTEGER NOT NULL,body TEXT NOT NULL);
+  CREATE TRIGGER IF NOT EXISTS context_state_remove AFTER DELETE ON sessions
+    BEGIN DELETE FROM context_state WHERE session=OLD.id; END;
   CREATE INDEX IF NOT EXISTS sessions_updated ON sessions(updated_at DESC,id);
   CREATE INDEX IF NOT EXISTS sessions_folder ON sessions(folder,pinned DESC,updated_at DESC,id);
   CREATE INDEX IF NOT EXISTS sessions_parent ON sessions(parent_id,updated_at DESC,id);

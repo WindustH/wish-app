@@ -111,9 +111,19 @@ pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
     1,
     NativeFunction::from_fn_ptr(rpc),
   )?;
-  ctx.eval(Source::from_bytes(include_str!("api.js")))?;
-  let code: String = serde_json::from_str(&line()?)?;
-  match eval(&mut ctx, &code) {
+  let (code, context): (String, bool) = serde_json::from_str(&line()?)?;
+  let library = if context { include_str!("../context/api.js") } else { include_str!("api.js") };
+  let result = ctx
+    .eval(Source::from_bytes(library))
+    .map_err(|e| e.to_string())
+    .and_then(|_| eval(&mut ctx, &code))
+    .and_then(|result| {
+      if context {
+        ctx.eval(Source::from_bytes("__saveState()")).map_err(|e| e.to_string())?;
+      }
+      Ok(result)
+    });
+  match result {
     Ok(v) => println!("!{v}"),
     Err(e) => println!("-{}", serde_json::to_string(&e)?),
   }

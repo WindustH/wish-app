@@ -55,6 +55,7 @@ pub struct SessionTools {
   pub history: HistoryTools,
   history_on: AtomicBool,
   slot: Weak<SessionSlot>,
+  pub(crate) context: crate::application::context::Edits,
   publications: Mutex<HashMap<String, BlobPublication>>,
 }
 impl SessionTools {
@@ -74,6 +75,7 @@ impl SessionTools {
     delivery: ToolDelivery,
   ) -> Vec<crate::protocol::Tool> {
     match capability {
+      Capability::Context => vec![crate::application::context::specification()],
       Capability::Script => vec![crate::application::script::specification()],
       Capability::History => self.history.get_specifications(),
       Capability::Perceive => vec![perceive::specification()],
@@ -115,6 +117,7 @@ impl SessionTools {
       history: HistoryTools::new(session),
       history_on: AtomicBool::new(true),
       slot,
+      context: Default::default(),
       publications: Mutex::new(HashMap::new()),
     }
   }
@@ -123,7 +126,7 @@ impl SessionTools {
     call: &ToolCall,
     control: &ExecutionControl,
   ) -> PublishedOutcome {
-    if call.name == "script" {
+    if matches!(call.name.as_str(), "script" | "context") {
       let Some(slot) = self.slot.upgrade() else {
         return ToolOutcome::Failed("closed".into()).into();
       };
@@ -170,6 +173,7 @@ impl SessionTools {
     self.publications.lock().unwrap().remove(&call.call_id);
   }
   pub(super) fn clear_publications(&self) {
+    self.context.discard();
     self.publications.lock().unwrap().clear();
   }
   pub fn tasks(&self) -> Option<&crate::task::TaskManager> {
@@ -303,7 +307,8 @@ impl ToolExecutor for SessionTools {
       Err(error) => return ToolOutcome::Failed(error),
     };
     let call = named.as_ref().unwrap_or(call);
-    let Some(input) = input else {
+    // A pending edit belongs to this tool batch. Never detach a context worker.
+    let Some(input) = input.filter(|_| call.name != "context") else {
       return self.retain_publication(call, self.execute_published(call, control).await);
     };
     if matches!(call.name.as_str(), "shell" | "shell_edit") {

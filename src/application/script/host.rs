@@ -2,6 +2,7 @@
 //! neither a session credential nor an application handle. Only a normal exit
 //! with a final result may reach commit.
 use super::{files::Files, *};
+use crate::application::context::Workspace;
 use crate::{
   application::capabilities::{ToolDelivery, ToolSwitches},
   capability::Capability,
@@ -82,7 +83,8 @@ async fn invoke(
   Ok(value)
 }
 struct Completed {
-  files: Files,
+  files: Option<Files>,
+  workspace: Option<Workspace>,
   output: Value,
   edits: Value,
 }
@@ -96,7 +98,12 @@ async fn execute(
     .as_str()
     .filter(|v| v.len() <= 256 << 10)
     .ok_or("expected code up to 256 KiB")?;
-  let mut files = Files::new(slot.clone(), settings).await?;
+  let context = call.name == "context";
+  let (mut files, mut workspace, tools) = if context {
+    (None, Some(Workspace::open(slot.clone()).await?), Vec::new())
+  } else {
+    (Some(Files::new(slot.clone(), settings).await?), None, commands(&slot, settings))
+  };
   let mut child = Command::new(std::env::current_exe().map_err(err)?)
     .arg("--script-worker")
     .env_clear()
@@ -109,12 +116,11 @@ async fn execute(
     .map_err(err)?;
   let mut input = child.stdin.take().unwrap();
   let mut output = BufReader::new(child.stdout.take().unwrap());
-  input.write_all(format!("{}\n", json!(code)).as_bytes()).await.map_err(err)?;
+  input.write_all(format!("{}\n", json!([code, context])).as_bytes()).await.map_err(err)?;
   let mut logs = vec![];
   let mut size = 0;
   let mut transferred = 0;
   let mut calls = 0;
-  let tools = commands(&slot, settings);
   for _ in 0..1024 {
     let mut line = Vec::new();
     let len =
@@ -140,7 +146,7 @@ async fn execute(
         }
         let diff = call.arguments["check_diff"] == true;
         let (files, edits) = tokio::task::spawn_blocking(move || {
-          let edits = files.summary(diff);
+          let edits = files.as_mut().map(|f| f.summary(diff)).unwrap_or_else(|| json!([]));
           (files, edits)
         })
         .await
@@ -152,7 +158,7 @@ async fn execute(
         if output.to_string().len() > 128 << 10 {
           return Err("script output too large".into());
         }
-        return Ok(Completed { files, output, edits });
+        return Ok(Completed { files, workspace, output, edits });
       }
       b'-' => {
         let e = a.as_str().unwrap_or("JavaScript exception");
@@ -171,6 +177,9 @@ async fn execute(
         logs.push(json!(&a.as_array().ok_or("invalid log")?[1..]));
         Ok(Value::Null)
       }
+      // A context worker never falls through to a file or command capability,
+      // even if it sends arbitrary frames on the pipe.
+      _ if context => Box::pin(workspace.as_mut().unwrap().request(&a, &slot)).await,
       "commands" | "help" | "call" => {
         if op == "call" {
           calls += 1;
@@ -182,7 +191,7 @@ async fn execute(
       }
       _ => {
         let (f, result) = tokio::task::spawn_blocking(move || {
-          let result = files.request(&a);
+          let result = files.as_mut().unwrap().request(&a);
           (files, result)
         })
         .await
@@ -218,7 +227,11 @@ pub(super) async fn run(
     return ToolOutcome::Failed("script workers busy".into());
   };
   let settings = slot.get_descriptor().tools;
-  if settings.shell {
+  let context = call.name == "context";
+  if context && (!settings.context || control.run.is_none()) {
+    return ToolOutcome::Failed("context disabled or outside a foreground run".into());
+  }
+  if !context && settings.shell {
     return ToolOutcome::Failed("script disabled".into());
   }
   let timeout = call.arguments["timeout"].as_f64().unwrap_or(10.);
@@ -236,8 +249,16 @@ pub(super) async fn run(
     _=app.lifecycle.stop.cancelled()=>return ToolOutcome::Cancelled,
     done=control.run_until_cancelled(work)=>done,
   };
-  let Completed { files, output, edits } = match done {
+  let Completed { files, workspace, output, edits } = match done {
     None => return ToolOutcome::Cancelled,
+    Some(Err(_)) if context => {
+      return ToolOutcome::Failed(
+        "context timed out; state and edits discarded; provider calls may have run".into(),
+      );
+    }
+    Some(Ok(Err(e))) if context => {
+      return ToolOutcome::Failed(format!("{e}; state and edits discarded"));
+    }
     Some(Err(_)) => {
       return ToolOutcome::Failed(
         "script timed out; staged files discarded; commands may have run".into(),
@@ -255,9 +276,28 @@ pub(super) async fn run(
   {
     return ToolOutcome::Cancelled;
   }
+  if let Some(workspace) = workspace {
+    let call_id = call.call_id.clone();
+    let control = control.clone();
+    return match tokio::task::spawn_blocking(move || {
+      let _update = update;
+      workspace.finish(&slot, &control, &call_id)
+    })
+    .await
+    {
+      Ok(Ok(())) => ToolOutcome::Report {
+        text: output.to_string(),
+        output,
+        metadata: Value::Null,
+        failed: false,
+      },
+      Ok(Err(e)) => ToolOutcome::Failed(e),
+      Err(_) => ToolOutcome::Unknown("context state publication interrupted".into()),
+    };
+  }
   match tokio::task::spawn_blocking(move || {
     let _update = update;
-    files.commit()
+    files.unwrap().commit()
   })
   .await
   {

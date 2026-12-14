@@ -81,6 +81,11 @@ impl SessionModel {
     }
     client.clone().with_alternate(alternate)
   }
+  // A side measurement must not journal media/instruction delivery for the main conversation.
+  pub(super) fn without_observer(mut self) -> Self {
+    self.instruction_observer = None;
+    self
+  }
   pub(super) fn with_history(
     mut self,
     sender: crate::session::SessionSender,

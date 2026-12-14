@@ -125,6 +125,7 @@ impl App {
       delivery_defaults
     } else {
       ToolSwitches {
+        context: delivery_defaults.context,
         script_permissions: delivery_defaults.script_permissions.clone(),
         blob: delivery_defaults.blob,
         blob_delivery: delivery_defaults.blob_delivery,

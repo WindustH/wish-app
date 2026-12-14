@@ -62,6 +62,15 @@ fn declined_upgrade(error: &Error) -> bool {
 }
 
 impl SessionModel {
+  pub(in crate::application) fn incremental_protocol(&self, stream: bool) -> Option<Protocol> {
+    let config = &self.provider.config;
+    let protocol = config.incremental.or_else(|| {
+      (config.protocol == "codex_responses"
+        && config.base_url.trim_end_matches('/') == "https://chatgpt.com/backend-api/codex")
+        .then_some(Protocol::ResponsesWebsocket)
+    });
+    protocol.filter(|p| *p != Protocol::Disabled && (*p != Protocol::ResponsesWebsocket || stream))
+  }
   pub(super) async fn continue_turn(
     &self,
     original: &Request,
@@ -70,15 +79,7 @@ impl SessionModel {
     mut client: ModelClient,
   ) -> Result<CallResponse<<Self as ModelCaller>::Stream>, Error> {
     self.pending.lock().unwrap().take();
-    let config = &self.provider.config;
-    let protocol = config.incremental.or_else(|| {
-      (config.protocol == "codex_responses"
-        && config.base_url.trim_end_matches('/') == "https://chatgpt.com/backend-api/codex")
-        .then_some(Protocol::ResponsesWebsocket)
-    });
-    let Some(protocol) = protocol.filter(|p| {
-      *p != Protocol::Disabled && (*p != Protocol::ResponsesWebsocket || original.stream)
-    }) else {
+    let Some(protocol) = self.incremental_protocol(original.stream) else {
       client.turn = None;
       return self.call_full(original, &client).await;
     };

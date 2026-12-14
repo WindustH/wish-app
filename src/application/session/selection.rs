@@ -101,9 +101,14 @@ impl RunBoundary for SelectionBoundary<'_> {
     if control.is_cancelled() {
       return Ok(BoundaryResult::Interrupted);
     }
+    let edited =
+      Box::pin(self.slot.tools.context.apply(self.slot, session, self.model, control)).await?;
+    if edited {
+      deliver_new_events(session, delivered, observe)?;
+    }
     let migrated = self.slot.ensure_working_directory().await.map_err(boundary_error)?;
     match self.slot.apply_selection(session, self.model, control, delivered, observe).await? {
-      BoundaryResult::Unchanged if migrated => Ok(BoundaryResult::Changed),
+      BoundaryResult::Unchanged if migrated || edited => Ok(BoundaryResult::Changed),
       result => Ok(result),
     }
   }
