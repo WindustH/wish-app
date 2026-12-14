@@ -139,6 +139,13 @@ impl<'ast> Visit<'ast> for Scan<'_> {
     self.imports(&item.tree, &mut Vec::new(), absolute, kind);
   }
   fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
+    // Unit tests live outside src/. Only skip an unconditional test gate;
+    // production and mixed cfg branches must still pass the path checks below.
+    if item.attrs.iter().any(|attr| {
+      attr.path().is_ident("cfg") && attr.parse_args::<syn::Ident>().is_ok_and(|id| id == "test")
+    }) {
+      return;
+    }
     let name = item.ident.to_string();
     assert!(
       self.in_block == 0,

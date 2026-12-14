@@ -32,6 +32,9 @@ jobs:
       - name: Build
         working-directory: wish-app
         run: cargo build --locked
+      - name: Rust unit tests
+        working-directory: wish-app
+        run: cargo test --locked --bin wish
       - uses: actions/setup-node@v7
         with:
           node-version: '22.19.0'

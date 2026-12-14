@@ -52,7 +52,8 @@ class CoreDsmTests(unittest.TestCase):
 
     def test_resolves_use_trees_reexports_and_relative_module_roots(self):
         root = self.fixture({
-            'main.rs': 'mod alpha; mod facade; mod consumer; mod lonely; fn main() {}\n',
+            'main.rs': '''mod alpha; mod facade; mod consumer; mod lonely; fn main() {}
+                #[cfg(test)] #[path = "../tests/rust/local.rs"] mod private_tests;''',
             'alpha/mod.rs': 'pub mod implementation;\n',
             'alpha/implementation.rs': 'pub struct Dto; pub struct Unused; pub fn call() -> Dto { Dto }\n',
             'facade.rs': '''pub use crate::alpha::{implementation::{Dto as Exposed, call}};
@@ -113,6 +114,13 @@ class CoreDsmTests(unittest.TestCase):
         self.assertEqual(stats['unparsed_files'], [])
         self.assertEqual(stats['graphs']['ownership']['files']['edges'], 5)
         self.assertIn({'view': 'files', 'node': 'lonely.rs'}, self.rows(out, 'nodes.tsv'))
+
+        # The production scanner must still reject an alternate path outside a test-only module.
+        main = root / 'src/main.rs'
+        main.write_text(main.read_text().replace('#[cfg(test)]', '#[cfg(not(test))]'))
+        result = subprocess.run([self.scanner, root / 'src'], text=True, capture_output=True, timeout=20)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('unsupported alternate path', result.stderr)
 
     def test_group_cycle_does_not_imply_file_cycle(self):
         root = self.fixture({

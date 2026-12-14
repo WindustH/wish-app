@@ -11,8 +11,8 @@ tool="$PWD/wish-app/tests/tools/core_dsm"
 work="$(mktemp -d)"
 cargo build --manifest-path "$tool/Cargo.toml" --target-dir "$work/target" --locked --offline
 scanner="$work/target/debug/wish-dsm-extract"
-pre=1fb58631318991eb140892325ad470a5085afe8e
-post=a2cae337741ec2dc7eb556365a05aaec481e4e8e
+pre=$(git -C wish-app rev-parse HEAD^)
+post=$(git -C wish-app rev-parse HEAD)
 for rev in "$pre" "$post"; do
   mkdir -p "$work/$rev"
   git -C wish-app archive "$rev" src | tar -x -C "$work/$rev"
@@ -69,7 +69,8 @@ nodes can manufacture closed walks: one bucket edge can end at a different file
 from the start of the next edge. Inspect file witnesses before calling a bucket
 SCC a code cycle.
 
-**Limits:** `cfg` branches are scanned together, not evaluated. Neither macros
+**Limits:** Modules gated by exactly `#[cfg(test)]` are excluded from the production
+graph. Other `cfg` branches are scanned together, not evaluated. Neither macros
 (including derive/attributes) nor generated code are expanded. No method/trait
 selection, type inference, dynamic or indirect dispatch, or full Rust namespace,
 visibility and lexical-shadowing analysis. Block imports are read as evidence but

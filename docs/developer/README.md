@@ -26,6 +26,7 @@ App tests, mocks, temporary-crate fixtures and import checks live in the isolate
 white-box checks is located from the locked Cargo graph.
 
 ```sh
+cargo test --locked --bin wish
 python3 -B tests/run.py --list
 python3 -B tests/run.py server_api -k compaction
 python3 -B tests/tools/check_architecture.py

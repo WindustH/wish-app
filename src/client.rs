@@ -110,7 +110,7 @@ impl<T: Transport + Send + Sync> Client<T> {
   }
 
   /// Override policies for an embedded caller; the server uses the model/auxiliary defaults.
-  #[allow(dead_code)] // Embedded callers in wish-test override waits without changing budgets.
+  #[allow(dead_code)] // Embedded test callers override waits without changing budgets.
   pub fn with_retry_policies(mut self, model: RetryPolicy, auxiliary: RetryPolicy) -> Self {
     self.model_retry = model;
     self.auxiliary_retry = auxiliary;

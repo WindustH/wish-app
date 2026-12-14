@@ -177,4 +177,5 @@ pub(super) mod fetch {
 }
 
 #[cfg(test)]
+#[path = "../../tests/rust/web_tool.rs"]
 mod tests;
