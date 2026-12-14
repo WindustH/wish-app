@@ -187,7 +187,7 @@ impl SessionSlot {
       self.blob_dir.clone(),
       decorate,
     )
-    .with_audio_rejection(self.rejected_audio.clone())
+    .with_media_rejection(self.rejected_media.clone())
     .with_history(
       self.sender.clone(),
       self.reader.clone(),

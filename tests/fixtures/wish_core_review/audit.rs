@@ -42,7 +42,7 @@ pub(super) async fn run(root: std::path::PathBuf) {
   assert!(total <= crate::utils::model_image::MAX_WIRE_BYTES);
   assert!(matches!(&original[0], Message::User { content, .. } if matches!(content[0], ContentBlock::ImageRef { .. })));
   let mut unsupported = original.clone();
-  assert!(!project_inputs(&provider, "fixture", &store, InputKinds { images: true, audio: false }, &mut unsupported, InputProjection::CountTokens).await.unwrap().0.images);
+  assert!(!project_inputs(&provider, "fixture", &store, InputKinds { images: true, ..Default::default() }, &mut unsupported, InputProjection::CountTokens).await.unwrap().0.images);
   assert!(!serde_json::to_string(&unsupported).unwrap().contains("data_base64"));
   assert!(blobs::catalog::contains(&db, "source", &id).unwrap());
   // A single-item check does not open a corrupt unrelated Library or descriptor.

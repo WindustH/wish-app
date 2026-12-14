@@ -36,9 +36,9 @@ class Recording(Upstream):
             self.end_headers()
             self.wfile.write(data)
             return
-        if self.path == '/codex/responses' and getattr(self.server, 'audio_error', None):
+        if self.path == '/codex/responses' and getattr(self.server, 'codex_error', None):
             self.server.requests.append(json.loads(self.rfile.read(int(self.headers['Content-Length']))))
-            error, self.server.audio_error = self.server.audio_error, None
+            error, self.server.codex_error = self.server.codex_error, None
             return self.reply({'error': error}, 400)
         if self.path not in ('/native','/agy'):
             return super().do_POST()
@@ -46,6 +46,9 @@ class Recording(Upstream):
         self.server.requests.append(body)
         calls = getattr(self.server, 'calls', [])
         self.server.calls = []
+        if not calls and getattr(self.server, 'media_error', None):
+            error, self.server.media_error = self.server.media_error, None
+            return self.reply({'error': {'code': 400, 'status': 'INVALID_ARGUMENT', 'message': error}}, 400)
         if calls:
             parts = [{'functionCall': {'name': 'perceive', 'args': args}} for args in calls]
         else:
@@ -83,7 +86,8 @@ class PerceiveTests(ServerTestCase):
         super().setUp()
         self.stop()
         config = json.loads(self.config.read_text())
-        enabled = {'test': {'input_modalities': ['text', 'image', 'document', 'video', 'audio']}}
+        enabled = {'test': {'input_modalities': ['text', 'image', 'document', 'video', 'audio']},
+                   'incomplete': {'input_modalities': ['text', 'image']}}
         for protocol in ['google_generate_content', 'anthropic_messages', 'openai_responses', 'google_interactions', 'bedrock_converse', 'codex_responses']:
             config['providers'][protocol] = dict(config['providers']['mock'], protocol=protocol,
                 path='/native' if protocol == 'google_generate_content' else '/replay/'+protocol, models=enabled)
@@ -94,7 +98,8 @@ class PerceiveTests(ServerTestCase):
         self.config.write_text(json.dumps(config))
         self.start()
 
-    def tool(self, *calls, model='test'):
+    def tool(self, *calls, model='test', retry=False):
+        start = len(self.upstream.requests)
         sid = self.create(provider='google_generate_content', model=model)
         # Restricted sessions can perceive their own workspace, not arbitrary host paths.
         root = self.root / 'data' / 'workspaces' / sid
@@ -107,7 +112,7 @@ class PerceiveTests(ServerTestCase):
         self.api('POST', f'/api/sessions/{sid}/run', expected=202)
         result = self.wait_finished(sid, drain_queue=True, timeout=15)
         self.assertEqual(result['status']['last_operation']['outcome'], 'Completed', result['status']['last_operation'])
-        self.assertEqual(len(self.upstream.requests), 2)
+        self.assertEqual(len(self.upstream.requests) - start, 3 if retry else 2)
         self.assertNotIn('wish-local-google-',json.dumps(self.upstream.requests[-1]))
         return sid, self.upstream.requests[-1]['contents'][-1]['parts']
 
@@ -137,7 +142,7 @@ class PerceiveTests(ServerTestCase):
             image = self.root / 'still.png'
             Image.new('RGB', (12, 12), 'red').save(image)
             self.upstream.calls.append({'path': str(image)})
-        self.upstream.audio_error = error
+        self.upstream.codex_error = error
         self.enqueue(sid)
         self.api('POST', f'/api/sessions/{sid}/run', expected=202)
         result = self.wait_finished(sid, drain_queue=True, timeout=12)
@@ -188,6 +193,26 @@ class PerceiveTests(ServerTestCase):
         self.assertNotEqual(outcome, 'Completed')
         self.assertEqual(len(self.upstream.requests), 2)
         self.assertIn('audio_url', json.dumps(self.upstream.requests[-1]))
+
+    def test_codex_explicit_pdf_uses_input_file_but_not_automatic_attachments(self):
+        pdf = self.root / 'pages.pdf'
+        pdf.write_bytes(pdf_bytes())
+        sid = self.create(provider='codex_responses', model='incomplete', stream=True, shell=True)
+        self.upstream.calls = [{'path': str(pdf)}]
+        self.upstream.codex_error = {'code': 'invalid_request_error',
+                                     'message': "Invalid value: 'input_file'. Supported values are: 'input_text'."}
+        self.enqueue(sid)
+        self.api('POST', f'/api/sessions/{sid}/run', expected=202)
+        state = self.wait_finished(sid, drain_queue=True)
+        self.assertEqual(state['status']['last_operation']['outcome'], 'Completed')
+        _, attempt, retry = self.upstream.requests
+        data, = [p['file_data'] for m in attempt['input'] if m.get('role') == 'user'
+                 for p in m['content'] if p['type'] == 'input_file']
+        self.assertEqual(decode(data), pdf.read_bytes())
+        self.assertNotIn('file_data', json.dumps(retry))
+        self.assertIn('document input rejected by upstream', json.dumps(retry))
+        auto = self.initial('codex_responses', [(pdf.name, pdf.read_bytes(), 'auto')])
+        self.assertNotIn('file_data', json.dumps(auto))
 
     def test_codex_image_calls_with_extraneous_selectors(self):
         from PIL import Image
@@ -253,6 +278,48 @@ class PerceiveTests(ServerTestCase):
         video.unlink();audio.unlink();self.stop();self.start();self.enqueue(sid)
         self.api('POST', f'/api/sessions/{sid}/run',expected=202);self.wait_finished(sid,drain_queue=True)
         self.assertIn(media[1]['data'],json.dumps(self.upstream.requests[-1]))
+
+    @skipUnless(shutil.which('pdftoppm'), 'requires poppler')
+    def test_perceive_tries_video_and_pdf_selections_despite_incomplete_catalog(self):
+        _, video = samples(self.root)
+        pdf = self.root / 'pages.pdf'
+        pdf.write_bytes(pdf_bytes())
+        sid, parts = self.tool({'path': str(video), 'start_s': 1.1, 'end_s': 1.9},
+                               {'path': str(pdf), 'pages': [2]}, model='incomplete')
+        media = [p['inlineData'] for p in parts if 'inlineData' in p]
+        self.assertEqual([m['mimeType'] for m in media], ['video/mp4', 'application/pdf'])
+        self.assertNotEqual(decode(media[0]['data']), video.read_bytes())
+        self.assertNotEqual(decode(media[1]['data']), pdf.read_bytes())
+        self.api('PATCH', f'/api/sessions/{sid}', {'config': {'model': 'test', 'stream': False,
+                 'tools': [], 'run': {'tools': 'Serial'}}})
+        self.enqueue(sid)
+        self.api('POST', f'/api/sessions/{sid}/run', expected=202)
+        self.wait_finished(sid, drain_queue=True)
+        self.assertNotIn('inlineData', json.dumps(self.upstream.requests[-1]))
+        self.assertEqual(json.dumps(self.upstream.requests[-1]).count('Not included:'), 2)
+
+    def test_refused_modality_is_the_only_one_omitted_and_is_remembered(self):
+        audio, video = samples(self.root)
+        pdf = self.root / 'pages.pdf'
+        pdf.write_bytes(pdf_bytes())
+        for refused, error in [('video/mp4', 'The model does not support video input.'),
+                               ('application/pdf', 'Document inputs are not supported by this model.')]:
+            with self.subTest(refused=refused):
+                self.upstream.media_error = error
+                sid, parts = self.tool(*({'path': str(file)} for file in [audio, video, pdf]),
+                                       model='unknown', retry=True)
+                original = self.upstream.requests[-2]['contents'][-1]['parts']
+                all_inputs = [p['inlineData'] for p in original if 'inlineData' in p]
+                self.assertEqual([m['mimeType'] for m in all_inputs], ['audio/wav', 'video/mp4', 'application/pdf'])
+                kept = [p['inlineData'] for p in parts if 'inlineData' in p]
+                self.assertEqual(kept, [m for m in all_inputs if m['mimeType'] != refused])
+                self.assertIn('input rejected by upstream', json.dumps(parts))
+                self.enqueue(sid)
+                self.api('POST', f'/api/sessions/{sid}/run', expected=202)
+                self.wait_finished(sid, drain_queue=True)
+                again = [p['inlineData'] for m in self.upstream.requests[-1]['contents']
+                         for p in m['parts'] if 'inlineData' in p]
+                self.assertEqual(again, kept)
 
     def test_direct_and_reference(self):
         audio, video=samples(self.root)

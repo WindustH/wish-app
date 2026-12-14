@@ -86,7 +86,7 @@ pub async fn ask(
     app.data_dir.blobs(&id),
     |client| client.clone().with_session_id(id.clone()),
   )
-  .with_audio_rejection(slot.rejected_audio.clone());
+  .with_media_rejection(slot.rejected_media.clone());
   crate::executor::model::stateless::omit_unsupported_side_call_tools(&model, &mut request);
   let response = app.lifecycle.until_shutdown(model.call(&request)).await??;
   Ok(response)

@@ -1,4 +1,5 @@
 //! Projects stored media for a model call without changing the original context.
+use super::model_media::{Kind, MediaKinds};
 use crate::{
   protocol::error::Error,
   protocol::{ContentBlock, Message},
@@ -22,7 +23,7 @@ pub(super) enum InputProjection {
 #[derive(Clone, Copy, Default)]
 pub(super) struct InputKinds {
   pub images: bool,
-  pub audio: bool,
+  pub media: MediaKinds,
 }
 
 /// A single session's media ownership. No model selection or mutable session
@@ -102,9 +103,9 @@ pub(super) async fn project_inputs(
         if !is_user || !blobs::is_blob_id(blob_id) {
           return Err(Error::Build("invalid stored media input".into()));
         }
-        let audio = mime_type.starts_with("audio/");
-        let admission = if audio && rejected.audio {
-          Err("audio input rejected by upstream")
+        let kind = Kind::from_mime(mime_type);
+        let admission = if let Some(kind) = kind.filter(|k| rejected.media.contains(*k)) {
+          Err(kind.rejection_notice())
         } else {
           media.reserve(&policy, &block, &mut remaining)
         };
@@ -136,7 +137,11 @@ pub(super) async fn project_inputs(
             .map_err(|e| Error::Build(e.to_string()))??
           };
           // An incremental prefix is represented locally but isn't on this wire request.
-          included.audio |= audio && !data_base64.is_empty();
+          if !data_base64.is_empty()
+            && let Some(kind) = kind
+          {
+            included.media.insert(kind);
+          }
           projected.push(ContentBlock::Media { mime_type: mime_type.clone(), data_base64 });
         }
         projected.push(ContentBlock::Text { text: marker });

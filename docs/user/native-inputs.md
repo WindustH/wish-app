@@ -2,7 +2,7 @@
 
 `perceive` makes material available to the **current** model. It doesn't call a second model, OCR, transcription or media generation service. Original files aren't modified. In the provider's model settings, enable only the modalities accepted by that particular model **and** deployment, e.g. `"input_modalities": ["text", "image", "audio"]`. Catalog imports can omit capabilities. Audio, video and PDF **attachments** still require declared support for native delivery. No discovery call submits test media.
 
-An explicit `perceive` tool call on an audio file tries the requested audio on the current model if the protocol can encode it, even when `input_modalities` lists only text and images. It sends the actual selection, not a separate probe. The prepared audio for such a request is scoped to that model as well as the provider. If the upstream explicitly rejects audio input before returning output, Wish retries once without audio and tells the model what was omitted. The open session remembers that refusal for this provider and model, not as a global setting. Invalid audio data and unrelated errors do not trigger this fallback.
+An explicit `perceive` tool call tries the selected audio, video or PDF on the current model if the protocol can encode it, even when `input_modalities` lists only text and images. It sends the actual selection, not a separate probe. These speculative inputs are scoped to that model as well as the provider. If the upstream explicitly rejects an input type before returning output, Wish retries once without that type and tells the model what was omitted. The open session remembers refusals separately by type for this provider and model, not as a global setting. Invalid data, codec errors and unrelated failures do not trigger this fallback.
 
 - The image button/paste path continues to submit normalized images. Image inputs remain subject to the previous budget (2 MiB, 2048 pixels on either edge, first frame for an animation).
 - A regular file without a native input option is a **reference**. For a `kind: "file"` attachment, `auto_perceive: true` adds supported, declared media when possible and keeps the reference otherwise. `perceive: true` requires native delivery at admission; unsupported direct attachments fail locally. A reference is not an access control: the agent can still open it. Uploads go to Core; trimming on Core does not keep the full original off a remote Core host.
@@ -16,7 +16,7 @@ An explicit `perceive` tool call on an audio file tries the requested audio on t
 | `google_antigravity_generate_content` | Same, Gemini deployments only | Cloud Code request envelope |
 | `google_interactions` | PDF, audio, video | `document`, `audio`, `video` blocks |
 | `openai_responses`, `plaintext_responses` | PDF | `input_file` with a data URL |
-| `codex_responses` | Audio on audio-capable models | `input_audio` with `audio_url`, not Chat's nested object |
+| `codex_responses` | Audio; PDF for explicit `perceive` only | `input_audio` with `audio_url`, or `input_file` with a PDF data URL |
 | `openai_chat`, `compatible_chat` | WAV/MP3 | `input_audio` with `data` and `format` |
 | `anthropic_messages`, `bedrock_converse` | PDF | Native `document` blocks |
 

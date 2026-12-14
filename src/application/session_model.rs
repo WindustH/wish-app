@@ -5,6 +5,7 @@
 //! rest of the model's life.
 mod turns;
 use super::model_images::{ImageDelivery, InputKinds, InputProjection, MediaStore, project_inputs};
+use super::model_media::MediaKinds;
 use crate::application::{
   compaction_item,
   provider::{ModelClient, Provider},
@@ -27,11 +28,17 @@ use std::{
 };
 pub(super) use turns::TurnHistory;
 
-/// Don't send a refused clip again on each subsequent run. This verdict belongs to
+/// Don't send refused media again on each subsequent run. This verdict belongs to
 /// one open session and model, and expires when the provider is reconfigured.
-pub(super) struct AudioRejection {
+pub(super) struct MediaRejection {
   provider: Weak<Provider>,
   model: String,
+  kinds: MediaKinds,
+}
+impl MediaRejection {
+  fn matches(&self, provider: &Arc<Provider>, model: &str) -> bool {
+    self.model == model && self.provider.ptr_eq(&Arc::downgrade(provider))
+  }
 }
 
 pub struct SessionModel {
@@ -42,7 +49,7 @@ pub struct SessionModel {
   media: MediaStore,
   /// Set once the upstream refused an image.
   rejected_images: AtomicBool,
-  rejected_audio: Arc<Mutex<Option<AudioRejection>>>,
+  rejected_media: Arc<Mutex<Option<MediaRejection>>>,
   history: TurnHistory,
   pending: Mutex<Option<turns::Pending>>,
   instruction_observer: Option<super::model_observation::InstructionObserver>,
@@ -67,14 +74,14 @@ impl SessionModel {
       sticky_account: Default::default(),
       media: MediaStore { blob_dir, owner, management },
       rejected_images: AtomicBool::new(false),
-      rejected_audio: Default::default(),
+      rejected_media: Default::default(),
       history: Default::default(),
       pending: Default::default(),
       instruction_observer: None,
     }
   }
-  pub(super) fn with_audio_rejection(mut self, state: Arc<Mutex<Option<AudioRejection>>>) -> Self {
-    self.rejected_audio = state;
+  pub(super) fn with_media_rejection(mut self, state: Arc<Mutex<Option<MediaRejection>>>) -> Self {
+    self.rejected_media = state;
     self
   }
   /// Snapshot credentials once at a logical call boundary. Physical retries and native
@@ -139,9 +146,14 @@ impl SessionModel {
     compaction_item::project(&mut request.conversation, &self.provider.id);
     let rejected = InputKinds {
       images: self.rejected_images.load(Ordering::Relaxed),
-      audio: self.rejected_audio.lock().unwrap().as_ref().is_some_and(|r| {
-        r.model == request.model && r.provider.ptr_eq(&Arc::downgrade(&self.provider))
-      }),
+      media: self
+        .rejected_media
+        .lock()
+        .unwrap()
+        .as_ref()
+        .filter(|r| r.matches(&self.provider, &request.model))
+        .map(|r| r.kinds)
+        .unwrap_or_default(),
     };
     let (included, deliveries) = Box::pin(project_inputs(
       &self.provider,
@@ -169,9 +181,19 @@ impl SessionModel {
   }
   // Only called before any stream event was delivered. Never drop unrelated content.
   fn record_rejection(&self, error: &Error, model: &str, included: InputKinds) -> bool {
-    if included.audio && super::model_media::rejects_audio_input(error) {
-      *self.rejected_audio.lock().unwrap() =
-        Some(AudioRejection { provider: Arc::downgrade(&self.provider), model: model.to_owned() });
+    if let Some(kind) = included.media.rejected_by(error) {
+      let mut state = self.rejected_media.lock().unwrap();
+      if !state.as_ref().is_some_and(|r| r.matches(&self.provider, model)) {
+        *state = None;
+      }
+      state
+        .get_or_insert_with(|| MediaRejection {
+          provider: Arc::downgrade(&self.provider),
+          model: model.to_owned(),
+          kinds: Default::default(),
+        })
+        .kinds
+        .insert(kind);
     } else if included.images && crate::protocol::http_error::rejects_image_input(error) {
       self.rejected_images.store(true, Ordering::Relaxed);
     } else {
