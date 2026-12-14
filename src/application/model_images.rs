@@ -19,6 +19,12 @@ pub(super) enum InputProjection {
   Send,
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct InputKinds {
+  pub images: bool,
+  pub audio: bool,
+}
+
 /// A single session's media ownership. No model selection or mutable session
 /// state is needed to resolve a reference inside this namespace.
 pub(super) struct MediaStore {
@@ -34,10 +40,10 @@ pub(super) async fn project_inputs(
   provider: &super::provider::Provider,
   model: &str,
   store: &MediaStore,
-  rejected: bool,
+  rejected: InputKinds,
   messages: &mut [Message],
   projection: InputProjection,
-) -> Result<(bool, Vec<ImageDelivery>), Error> {
+) -> Result<(InputKinds, Vec<ImageDelivery>), Error> {
   let MediaStore { management, owner, blob_dir } = store;
   let owner = owner.as_str();
   let blob_dir = blob_dir.as_path();
@@ -47,7 +53,7 @@ pub(super) async fn project_inputs(
     .get(model)
     .and_then(|value| value["input_modalities"].as_array())
     .is_some_and(|values| !values.iter().any(|value| value == "image"));
-  let mut images = false;
+  let mut included = InputKinds::default();
   let mut deliveries = Vec::new();
   let mut remaining = crate::utils::model_image::MAX_WIRE_BYTES;
   let policy = super::model_media::Policy::new(provider, model);
@@ -96,7 +102,13 @@ pub(super) async fn project_inputs(
         if !is_user || !blobs::is_blob_id(blob_id) {
           return Err(Error::Build("invalid stored media input".into()));
         }
-        if let Err(reason) = media.reserve(&policy, &block, &mut remaining) {
+        let audio = mime_type.starts_with("audio/");
+        let admission = if audio && rejected.audio {
+          Err("audio input rejected by upstream")
+        } else {
+          media.reserve(&policy, &block, &mut remaining)
+        };
+        if let Err(reason) = admission {
           projected
             .push(ContentBlock::Text { text: format!("[Not included: {label}. {reason}.]") });
           continue;
@@ -123,6 +135,8 @@ pub(super) async fn project_inputs(
             .await
             .map_err(|e| Error::Build(e.to_string()))??
           };
+          // An incremental prefix is represented locally but isn't on this wire request.
+          included.audio |= audio && !data_base64.is_empty();
           projected.push(ContentBlock::Media { mime_type: mime_type.clone(), data_base64 });
         }
         projected.push(ContentBlock::Text { text: marker });
@@ -130,7 +144,7 @@ pub(super) async fn project_inputs(
       }
       let mut omitted = if unsupported {
         Some("model does not support images")
-      } else if rejected {
+      } else if rejected.images {
         Some("image input rejected by upstream")
       } else {
         None
@@ -240,14 +254,14 @@ pub(super) async fn project_inputs(
       deliveries.push(ImageDelivery { path, reason, from_tool, source_path: source_path.clone() });
       // Blocks are assembled backwards, then restored to their original order below.
       if let Some(image) = image {
-        images = true;
+        included.images = true;
         projected.push(image);
       }
     }
     projected.reverse();
     *content = projected;
   }
-  Ok((images, deliveries))
+  Ok((included, deliveries))
 }
 
 /// An admission decision, not generated prompt text. Its durable event owns any explanation.

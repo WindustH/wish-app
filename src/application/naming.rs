@@ -52,7 +52,8 @@ pub async fn generate(
   let model =
     SessionModel::new(provider, app.management.clone(), id.clone(), app.data_dir.blobs(&id), |c| {
       c.clone().with_session_id(id.clone())
-    });
+    })
+    .with_audio_rejection(slot.rejected_audio.clone());
   crate::executor::model::stateless::constrain_text_call(&model, &mut request);
   let response = app
     .lifecycle

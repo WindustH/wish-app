@@ -73,7 +73,7 @@ impl SessionTools {
       let desc = slot.get_descriptor();
       let provider = app.get_provider(&desc.provider).map_err(|e| e.to_string())?;
       let model = slot.status.lock().unwrap().config.model.clone();
-      let policy = crate::application::model_media::Policy::new(&provider, &model);
+      let policy = crate::application::model_media::Policy::new(&provider, &model).for_perception();
       let prepared = crate::application::model_media::prepare(&sel, &policy).await?;
       let (block, mut output) =
         prepared.store(&slot.management, &desc.id, &slot.blob_dir, &policy).await?;

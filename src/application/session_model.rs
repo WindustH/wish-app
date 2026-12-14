@@ -1,10 +1,10 @@
 //! The model a session calls: its provider's client, seen through the session. Each request gets
 //! encrypted compaction items the provider cannot read replaced by
-//! their handoff, and its images projected for what the model accepts - the stored conversation
+//! their handoff, and its media projected for what the model accepts - the stored conversation
 //! keeps the originals. An upstream that refuses images turns them into file references for the
 //! rest of the model's life.
 mod turns;
-use super::model_images::{ImageDelivery, InputProjection, MediaStore, project_inputs};
+use super::model_images::{ImageDelivery, InputKinds, InputProjection, MediaStore, project_inputs};
 use crate::application::{
   compaction_item,
   provider::{ModelClient, Provider},
@@ -21,11 +21,18 @@ use serde_json::Value;
 use std::{
   path::PathBuf,
   sync::{
-    Arc, Mutex,
+    Arc, Mutex, Weak,
     atomic::{AtomicBool, Ordering},
   },
 };
 pub(super) use turns::TurnHistory;
+
+/// Don't send a refused clip again on each subsequent run. This verdict belongs to
+/// one open session and model, and expires when the provider is reconfigured.
+pub(super) struct AudioRejection {
+  provider: Weak<Provider>,
+  model: String,
+}
 
 pub struct SessionModel {
   provider: Arc<Provider>,
@@ -34,7 +41,8 @@ pub struct SessionModel {
   /// The session's blobs, where its images are saved for the model to be pointed at.
   media: MediaStore,
   /// Set once the upstream refused an image.
-  rejected: AtomicBool,
+  rejected_images: AtomicBool,
+  rejected_audio: Arc<Mutex<Option<AudioRejection>>>,
   history: TurnHistory,
   pending: Mutex<Option<turns::Pending>>,
   instruction_observer: Option<super::model_observation::InstructionObserver>,
@@ -58,11 +66,16 @@ impl SessionModel {
       clients,
       sticky_account: Default::default(),
       media: MediaStore { blob_dir, owner, management },
-      rejected: AtomicBool::new(false),
+      rejected_images: AtomicBool::new(false),
+      rejected_audio: Default::default(),
       history: Default::default(),
       pending: Default::default(),
       instruction_observer: None,
     }
+  }
+  pub(super) fn with_audio_rejection(mut self, state: Arc<Mutex<Option<AudioRejection>>>) -> Self {
+    self.rejected_audio = state;
+    self
   }
   /// Snapshot credentials once at a logical call boundary. Physical retries and native
   /// stream recovery retain that snapshot, including the original account identity.
@@ -107,33 +120,39 @@ impl SessionModel {
     }
     Ok(())
   }
-  async fn prepare(&self, request: &Request) -> Result<(Request, bool), Error> {
-    let (mut request, images, deliveries) =
+  async fn prepare(&self, request: &Request) -> Result<(Request, InputKinds), Error> {
+    let (mut request, included, deliveries) =
       Box::pin(self.prepare_projection(request, InputProjection::Send)).await?;
     // Sending is a durable lifecycle action. The pure projection below never invents
     // prompt text; only committed admission events may supply an omission explanation.
     if let Some(observer) = &self.instruction_observer {
       request.conversation.extend(Box::pin(observer.record_images(deliveries)).await?);
     }
-    Ok((request, images))
+    Ok((request, included))
   }
   async fn prepare_projection(
     &self,
     request: &Request,
     projection: InputProjection,
-  ) -> Result<(Request, bool, Vec<ImageDelivery>), Error> {
+  ) -> Result<(Request, InputKinds, Vec<ImageDelivery>), Error> {
     let mut request = request.clone();
     compaction_item::project(&mut request.conversation, &self.provider.id);
-    let (images, deliveries) = Box::pin(project_inputs(
+    let rejected = InputKinds {
+      images: self.rejected_images.load(Ordering::Relaxed),
+      audio: self.rejected_audio.lock().unwrap().as_ref().is_some_and(|r| {
+        r.model == request.model && r.provider.ptr_eq(&Arc::downgrade(&self.provider))
+      }),
+    };
+    let (included, deliveries) = Box::pin(project_inputs(
       &self.provider,
       &request.model,
       &self.media,
-      self.rejected.load(Ordering::Relaxed),
+      rejected,
       &mut request.conversation,
       projection,
     ))
     .await?;
-    Ok((request, images, deliveries))
+    Ok((request, included, deliveries))
   }
   /// Read-only projection for inspection. This is current context, not a past wire request.
   pub async fn inspect(&self, request: &Request) -> Result<Value, Error> {
@@ -148,17 +167,28 @@ impl SessionModel {
     }
     Ok(value)
   }
+  // Only called before any stream event was delivered. Never drop unrelated content.
+  fn record_rejection(&self, error: &Error, model: &str, included: InputKinds) -> bool {
+    if included.audio && super::model_media::rejects_audio_input(error) {
+      *self.rejected_audio.lock().unwrap() =
+        Some(AudioRejection { provider: Arc::downgrade(&self.provider), model: model.to_owned() });
+    } else if included.images && crate::protocol::http_error::rejects_image_input(error) {
+      self.rejected_images.store(true, Ordering::Relaxed);
+    } else {
+      return false;
+    }
+    true
+  }
   async fn call_full(
     &self,
     original: &Request,
     client: &ModelClient,
   ) -> Result<CallResponse<<ModelClient as ModelCaller>::Stream>, Error> {
-    let (request, images) = Box::pin(self.prepare(original)).await?;
+    let (request, included) = Box::pin(self.prepare(original)).await?;
     Box::pin(self.record_instructions(original, &request)).await?;
     let result = match Box::pin(client.call(&request)).await {
       // Client has not handed out any event; partial stream failures never enter this branch.
-      Err(error) if images && crate::protocol::http_error::rejects_image_input(&error) => {
-        self.rejected.store(true, Ordering::Relaxed);
+      Err(error) if self.record_rejection(&error, &request.model, included) => {
         let (request, _) = Box::pin(self.prepare(original)).await?;
         Box::pin(self.record_instructions(original, &request)).await?;
         Box::pin(client.call(&request)).await

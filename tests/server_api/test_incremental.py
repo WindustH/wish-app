@@ -3,8 +3,10 @@ import base64
 import hashlib
 import json
 import random
+import shutil
 import struct
 import zlib
+from unittest import skipUnless
 
 from wish_test.server import ServerTestCase
 from wish_test.upstream import Upstream
@@ -134,6 +136,15 @@ class IncrementalUpstream(Upstream):
             data = bytes(b ^ mask[i % 4] for i, b in enumerate(self.rfile.read(length)))
             self.server.requests.append(("/socket", json.loads(data)))
             events = responses_events("socket-one")
+            if getattr(self.server, "audio_call", False):
+                self.server.audio_call = False
+                item = {"type": "function_call", "id": "fc_0", "call_id": "call_0", "name": "perceive"}
+                events = [events[0], {"type": "response.output_item.added", "item": item},
+                          {"type": "response.output_item.done", "item": dict(item, status="completed",
+                           arguments=json.dumps({"path": "/workspace/signal.wav"}))}, events[-1]]
+            elif getattr(self.server, "reject_audio", False):
+                self.server.reject_audio = False
+                events = [{"type": "error", "code": "audio_input_not_supported", "message": "modality unavailable"}]
             if getattr(self.server, "expire_socket", False) and "previous_response_id" in self.server.requests[-1][1]:
                 self.server.expire_socket = False
                 events = [{"type": "error", "code": "previous_response_not_found", "message": "previous response not found"}]
@@ -215,6 +226,24 @@ class IncrementalTests(ServerTestCase):
         self.assertFalse(second["store"])
         self.assertEqual(second["previous_response_id"], "socket-one")
         self.assertNotIn("first-prompt", json.dumps(second))
+
+    @skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'), 'requires media workers')
+    def test_socket_audio_refusal_retries_full_request_without_clip(self):
+        import wave
+        sid = self.session("codex_responses", "/socket", "responses_websocket", stream=True)
+        with wave.open(str(self.root / "data" / "workspaces" / sid / "signal.wav"), 'wb') as sound:
+            sound.setparams((1, 2, 16000, 0, 'NONE', ''))
+            sound.writeframes(bytes(16000))
+        self.upstream.audio_call = self.upstream.reject_audio = True
+        self.turn(sid, "first-prompt")
+        self.assertEqual([p for p, _ in self.upstream.requests], ["/upgrade", "/socket", "/socket", "/socket"])
+        attempt, retry = [body for _, body in self.upstream.requests[-2:]]
+        self.assertEqual(attempt["previous_response_id"], "socket-one")
+        self.assertIn("audio_url", json.dumps(attempt))
+        self.assertNotIn("previous_response_id", retry)
+        self.assertNotIn("audio_url", json.dumps(retry))
+        self.assertIn("first-prompt", json.dumps(retry))
+        self.assertIn("audio input rejected by upstream", json.dumps(retry))
 
     def test_file_upload_is_reused(self):
         sid = self.session("deepseek_chat", "/chat", resources={"files": {"protocol": "deepseek", "path": "/files"}})

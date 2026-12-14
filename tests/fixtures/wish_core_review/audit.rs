@@ -1,7 +1,7 @@
 pub(super) async fn run(root: std::path::PathBuf) {
   use crate::{protocol::{ContentBlock, Message}, storage::blobs};
   use std::sync::Arc;
-  use super::model_images::{InputProjection, MediaStore, project_inputs};
+  use super::model_images::{InputKinds, InputProjection, MediaStore, project_inputs};
   let config: super::config::Config = serde_json::from_value(serde_json::json!({"providers":{"mock":{
     "protocol":"openai_chat","base_url":"http://127.0.0.1:1","path":"/call","auth":"none"
   }}})).unwrap();
@@ -22,8 +22,8 @@ pub(super) async fn run(root: std::path::PathBuf) {
     content: vec![ContentBlock::ImageRef { blob_id: id.clone(), mime_type: "image/png".into(), byte_count: bytes.len(), dimensions: None }],
   }).collect();
   let mut messages = original.clone();
-  let (included, deliveries) = project_inputs(&provider, "fixture", &store, false, &mut messages, InputProjection::CountTokens).await.unwrap();
-  assert!(included);
+  let (included, deliveries) = project_inputs(&provider, "fixture", &store, InputKinds::default(), &mut messages, InputProjection::CountTokens).await.unwrap();
+  assert!(included.images);
   assert_eq!(deliveries.iter().filter(|delivery| delivery.reason == Some("image budget exceeded")).count(), 4);
   let mut total = 0;
   let mut images = 0;
@@ -42,7 +42,7 @@ pub(super) async fn run(root: std::path::PathBuf) {
   assert!(total <= crate::utils::model_image::MAX_WIRE_BYTES);
   assert!(matches!(&original[0], Message::User { content, .. } if matches!(content[0], ContentBlock::ImageRef { .. })));
   let mut unsupported = original.clone();
-  assert!(!project_inputs(&provider, "fixture", &store, true, &mut unsupported, InputProjection::CountTokens).await.unwrap().0);
+  assert!(!project_inputs(&provider, "fixture", &store, InputKinds { images: true, audio: false }, &mut unsupported, InputProjection::CountTokens).await.unwrap().0.images);
   assert!(!serde_json::to_string(&unsupported).unwrap().contains("data_base64"));
   assert!(blobs::catalog::contains(&db, "source", &id).unwrap());
   // A single-item check does not open a corrupt unrelated Library or descriptor.

@@ -5,6 +5,7 @@ use super::provider::Provider;
 use crate::{
   protocol::{
     ContentBlock,
+    error::Error,
     model_use::{
       ModelUseProtocol as Wire,
       mode::{
@@ -60,6 +61,7 @@ pub(super) struct Policy {
   wire: Wire,
   model: String,
   modes: Vec<String>,
+  probe_audio: bool,
 }
 impl Policy {
   pub(super) fn new(provider: &Provider, model: &str) -> Self {
@@ -78,10 +80,29 @@ impl Policy {
         .to_string()
         .as_bytes(),
     );
-    Self { scope, wire: provider.client.get_model_use_protocol(), model: model.into(), modes }
+    Self {
+      scope,
+      wire: provider.client.get_model_use_protocol(),
+      model: model.into(),
+      modes,
+      probe_audio: false,
+    }
+  }
+  // An explicit tool call may try native audio even when the catalog omits it.
+  // File attachments still require declared support. Neither bypasses the encoder check.
+  pub(super) fn for_perception(mut self) -> Self {
+    self.probe_audio = true;
+    self
+  }
+  fn declared(&self, k: Kind) -> bool {
+    self.modes.iter().any(|s| s == k.id())
+  }
+  // A probe is authorized for the selected model only, not a sibling on the same route.
+  fn audio_probe_scope(&self) -> String {
+    blobs::blob_id(json!(["perceive.audio", self.scope, self.model]).to_string().as_bytes())
   }
   fn supports(&self, k: Kind) -> Result<(), &'static str> {
-    if !self.modes.iter().any(|s| s == k.id()) {
+    if !(self.declared(k) || self.probe_audio && k == Kind::Audio) {
       return Err("native input is not enabled for this model; check its input modalities");
     }
     let supported = match self.wire {
@@ -153,9 +174,17 @@ impl Budget {
     let ContentBlock::MediaRef { provider, mime_type, byte_count, units, .. } = block else {
       return Ok(());
     };
-    if *provider != policy.scope {
-      return Err("provider changed; request a fresh perception if authorized");
-    }
+    let probe;
+    let policy = if *provider == policy.scope {
+      policy
+    } else if Kind::from_mime(mime_type) == Some(Kind::Audio)
+      && *provider == policy.audio_probe_scope()
+    {
+      probe = policy.clone().for_perception();
+      &probe
+    } else {
+      return Err("provider or model changed; request a fresh perception if authorized");
+    };
     let k = policy.accepts(mime_type, *byte_count, *units)?;
     let wire = byte_count.div_ceil(3) * 4;
     if wire > *remaining || self.items >= 8 {
@@ -195,8 +224,12 @@ impl Prepared {
   ) -> Result<(ContentBlock, Value), String> {
     let Self { bytes, mime, units, label, mut details } = self;
     let kind = policy.accepts(mime, bytes.len(), units).map_err(str::to_owned)?;
-    let (db, owner, dir, scope) =
-      (db.clone(), owner.to_owned(), dir.to_owned(), policy.scope.clone());
+    let scope = if kind == Kind::Audio && !policy.declared(kind) {
+      policy.audio_probe_scope()
+    } else {
+      policy.scope.clone()
+    };
+    let (db, owner, dir) = (db.clone(), owner.to_owned(), dir.to_owned());
     crate::utils::blocking::io(move || {
       let path = blobs::save_input_bytes(&db, &owner, &dir, &bytes).map_err(|e| e.to_string())?;
       let id = blobs::blob_id(&bytes);
@@ -223,4 +256,40 @@ impl Prepared {
     .await
     .map_err(|e| e.to_string())?
   }
+}
+
+/// A malformed clip, codec error or transient provider failure is not a capability verdict.
+pub(super) fn rejects_audio_input(error: &Error) -> bool {
+  let Error::Upstream { status: None | Some(400 | 422), code, message, .. } = error else {
+    return false;
+  };
+  if matches!(
+    code.as_deref(),
+    Some(
+      "audio_input_not_supported"
+        | "input_audio_not_supported"
+        | "audio_not_supported"
+        | "unsupported_audio_input"
+    )
+  ) {
+    return true;
+  }
+  // Some Responses gateways report an invalid enum value rather than a model error.
+  let message = message.to_ascii_lowercase().replace(['\'', '"', '`'], "");
+  let message = message.trim_end_matches(['.', ' ', '\n']);
+  [
+    "audio input is not supported",
+    "audio inputs are not supported",
+    "audio input is not enabled for this model",
+    "input_audio is only supported by certain models",
+    "input_audio is not supported",
+    "input_audio content type is not supported",
+    "unsupported content type: input_audio",
+    "invalid value: input_audio. supported values",
+  ]
+  .iter()
+  .any(|phrase| message.contains(phrase))
+    || ["does not support audio", "does not support audio input", "does not support audio inputs"]
+      .iter()
+      .any(|phrase| message.ends_with(phrase))
 }

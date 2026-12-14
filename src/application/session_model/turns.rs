@@ -133,7 +133,7 @@ impl SessionModel {
         .previous
         .as_ref()
         .map_or(InputProjection::Send, |(_, n)| InputProjection::SendSuffix(*n));
-      let (request, images, deliveries) = self.prepare_projection(original, projection).await?;
+      let (request, included, deliveries) = self.prepare_projection(original, projection).await?;
       if let Some(observer) = &self.instruction_observer {
         observer.record_images(deliveries).await?;
       }
@@ -185,8 +185,7 @@ impl SessionModel {
           client.turn = None;
           return self.call_full(original, &client).await;
         }
-        Err(error) if images && crate::protocol::http_error::rejects_image_input(&error) => {
-          self.rejected.store(true, Ordering::Relaxed);
+        Err(error) if self.record_rejection(&error, &request.model, included) => {
           client.turn = None;
           return self.call_full(original, &client).await;
         }

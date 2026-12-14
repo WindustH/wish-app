@@ -36,6 +36,10 @@ class Recording(Upstream):
             self.end_headers()
             self.wfile.write(data)
             return
+        if self.path == '/codex/responses' and getattr(self.server, 'audio_error', None):
+            self.server.requests.append(json.loads(self.rfile.read(int(self.headers['Content-Length']))))
+            error, self.server.audio_error = self.server.audio_error, None
+            return self.reply({'error': error}, 400)
         if self.path not in ('/native','/agy'):
             return super().do_POST()
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
@@ -84,7 +88,8 @@ class PerceiveTests(ServerTestCase):
             config['providers'][protocol] = dict(config['providers']['mock'], protocol=protocol,
                 path='/native' if protocol == 'google_generate_content' else '/replay/'+protocol, models=enabled)
         config['providers']['mock']['models'] = enabled
-        config['providers']['codex_responses']['path']='/codex/responses'
+        config['providers']['codex_responses'].update(path='/codex/responses', models={
+            **enabled, 'gpt-6.3-astra': {'input_modalities': ['text', 'image']}})
         config['providers']['agy']=dict(config['providers']['mock'],protocol='google_antigravity_generate_content',path='/agy',models={'gemini-test':enabled['test']})
         self.config.write_text(json.dumps(config))
         self.start()
@@ -121,6 +126,68 @@ class PerceiveTests(ServerTestCase):
         result=self.wait_finished(sid,drain_queue=True,timeout=12)
         self.assertEqual(result['status']['last_operation']['outcome'],'Completed',result['status']['last_operation'])
         return self.upstream.requests[-1]
+
+    def codex_audio(self, error=None, with_image=False):
+        sid = self.create(provider='codex_responses', model='gpt-6.3-astra', stream=True, shell=True)
+        audio = self.root / 'signal.wav'
+        ff('-f', 'lavfi', '-i', 'sine=f=420:d=30', audio)
+        self.upstream.calls = [{'path': str(audio), 'start_s': 8, 'end_s': 26}]
+        if with_image:
+            from PIL import Image
+            image = self.root / 'still.png'
+            Image.new('RGB', (12, 12), 'red').save(image)
+            self.upstream.calls.append({'path': str(image)})
+        self.upstream.audio_error = error
+        self.enqueue(sid)
+        self.api('POST', f'/api/sessions/{sid}/run', expected=202)
+        result = self.wait_finished(sid, drain_queue=True, timeout=12)
+        return sid, result['status']['last_operation']['outcome']
+
+    def test_missing_catalog_audio_tries_only_requested_clip_on_current_model(self):
+        sid, outcome = self.codex_audio()
+        self.assertEqual(outcome, 'Completed')
+        _, followup = self.upstream.requests
+        clip, = [p['audio_url'] for m in followup['input'] if m.get('role') == 'user'
+                 for p in m['content'] if p['type'] == 'input_audio']
+        selected = self.root / 'clip.mp3'
+        selected.write_bytes(decode(clip))
+        pcm = ff('-i', selected, '-ac', '1', '-ar', '16000', '-f', 's16le', '-')
+        self.assertAlmostEqual(len(pcm) / 32000, 18, delta=0.1)
+        attachment = self.initial('codex_responses', [(selected.name, selected.read_bytes(), 'auto')],
+                                  model='gpt-6.3-astra')
+        self.assertNotIn('audio_url', json.dumps(attachment))
+        self.assertIn(selected.name, json.dumps(attachment))
+        # Even another audio-capable model on this provider needs a fresh tool request.
+        self.api('PATCH', f'/api/sessions/{sid}', {'config': {'model': 'test', 'stream': True,
+                 'tools': [], 'run': {'tools': 'Serial'}}})
+        self.enqueue(sid)
+        self.api('POST', f'/api/sessions/{sid}/run', expected=202)
+        self.wait_finished(sid, drain_queue=True)
+        body = json.dumps(self.upstream.requests[-1])
+        self.assertNotIn('audio_url', body)
+        self.assertIn('Not included:', body)
+
+    def test_audio_refusal_retries_without_audio_and_keeps_images(self):
+        sid, outcome = self.codex_audio({'code': 'invalid_request_error',
+            'message': "Invalid value: 'input_audio'. Supported values are: 'input_text', 'input_image'."}, True)
+        self.assertEqual(outcome, 'Completed')
+        _, attempt, retry = self.upstream.requests
+        self.assertIn('audio_url', json.dumps(attempt))
+        self.assertIn('image_url', json.dumps(retry))
+        self.assertNotIn('audio_url', json.dumps(retry))
+        self.assertIn('audio input rejected by upstream', json.dumps(retry))
+        self.assertIn('MediaRef', json.dumps(self.api('GET', f'/api/sessions/{sid}/entries')))
+        self.enqueue(sid)
+        self.api('POST', f'/api/sessions/{sid}/run', expected=202)
+        self.wait_finished(sid, drain_queue=True)
+        self.assertEqual(len(self.upstream.requests), 4)
+        self.assertNotIn('audio_url', json.dumps(self.upstream.requests[-1]))
+
+    def test_audio_data_error_does_not_trigger_omission(self):
+        _, outcome = self.codex_audio({'code': 'invalid_audio', 'message': 'Invalid input_audio data'})
+        self.assertNotEqual(outcome, 'Completed')
+        self.assertEqual(len(self.upstream.requests), 2)
+        self.assertIn('audio_url', json.dumps(self.upstream.requests[-1]))
 
     def test_codex_image_calls_with_extraneous_selectors(self):
         from PIL import Image
