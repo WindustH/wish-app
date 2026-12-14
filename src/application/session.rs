@@ -222,7 +222,6 @@ pub struct SessionSlot {
   incremental: super::session_model::TurnHistory,
   pub(super) rejected_media: Arc<Mutex<Option<super::session_model::MediaRejection>>>,
   instruction_state: Arc<Mutex<super::model_observation::InstructionState>>,
-  failed_spans: crate::compaction::FailedSpans,
   status: Mutex<SessionStatus>,
   observation: Mutex<status::ObservationState>,
   /// The running operation's, while one runs.
@@ -318,7 +317,6 @@ impl SessionSlot {
       incremental: Default::default(),
       rejected_media: Default::default(),
       affinity: Default::default(),
-      failed_spans: Default::default(),
       instruction_state: Default::default(),
       status,
       observation: Default::default(),

@@ -93,9 +93,12 @@ class ServerTestCase(unittest.TestCase):
         self.upstream.handoff_started = threading.Event()
         self.upstream.handoff_release = threading.Event()
         self.addCleanup(self.upstream.handoff_release.set)
-        self.upstream.fail_standby_summary = False
+        self.upstream.fail_standby_summary = None
         self.upstream.hold_standby_summary = False
         self.upstream.standby_summary_requests = 0
+        self.upstream.hold_first_span = None
+        self.upstream.standby_others_release = threading.Event()
+        self.addCleanup(self.upstream.standby_others_release.set)
         self.upstream.standby_summary_started = threading.Event()
         self.upstream.standby_summary_release = threading.Event()
         self.addCleanup(self.upstream.standby_summary_release.set)

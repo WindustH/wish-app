@@ -1,6 +1,4 @@
 //! Wish context management at execution boundaries. Core owns all model and tool actions.
-use super::standby::FailedSpans;
-use super::{self as compaction, StandbySummarizer, StandbyWait};
 use crate::{
   executor::{
     BoundaryResult, ExecutionControl, RunBoundary, StepOutcome, Steps, deliver_new_events,
@@ -15,7 +13,6 @@ pub async fn run_with_boundary(
   control: &ExecutionControl,
   mut observe: impl FnMut(&SessionEvent) + Send,
   boundary: impl RunBoundary,
-  failures: &FailedSpans,
 ) -> Result<RunOutcome, SessionError> {
   session.require_stable()?;
   if matches!(session.get_state(), SessionState::Suspended { .. }) {
@@ -23,8 +20,7 @@ pub async fn run_with_boundary(
   }
   session.get_config().run.budget.validate()?;
   run_scoped(session, control, async |session, control| {
-    run_session(model_caller, session, tool_executor, control, &mut observe, boundary, failures)
-      .await
+    run_session(model_caller, session, tool_executor, control, &mut observe, boundary).await
   })
   .await
 }
@@ -36,61 +32,35 @@ async fn run_session(
   control: &ExecutionControl,
   mut observe: impl FnMut(&SessionEvent) + Send,
   mut boundary: impl RunBoundary,
-  failures: &FailedSpans,
 ) -> Result<RunOutcome, SessionError> {
   let mut steps = Steps::new(session)?;
-  let mut standby = StandbySummarizer::new(model_caller, control, failures);
   // A compacted request can still exceed the provider's real window. Only one automatic
   // recovery is allowed until a conversation call makes progress. A new run may try afresh.
   let mut recovered_context = false;
   loop {
-    if session.get_state().is_stable() {
-      match boundary.apply(session, control, &mut steps.delivered, &mut observe).await? {
-        BoundaryResult::Changed => standby.discard(),
-        BoundaryResult::Interrupted => {
-          return finish_interrupted(session, &mut steps.delivered, &mut observe);
-        }
-        BoundaryResult::Unchanged => {}
-      }
+    if session.get_state().is_stable()
+      && matches!(
+        boundary.apply(session, control, &mut steps.delivered, &mut observe).await?,
+        BoundaryResult::Interrupted
+      )
+    {
+      return finish_interrupted(session, &mut steps.delivered, &mut observe);
     }
     steps.collect(session, &mut observe)?;
     if let SessionState::Ready { needs_model, .. } = session.get_state()
       && (*needs_model || session.has_queued_input()?)
       && !control.is_cancelled()
-      && let Some(plan) = compaction::find_cutover(session, None)?
+      && let Some(plan) = super::find_cutover(session, None)?
     {
-      if let StandbyWait::Cancelled =
-        standby.settle(session, &mut steps.delivered, &mut observe).await?
-      {
-        return finish_interrupted(session, &mut steps.delivered, &mut observe);
-      }
-      let cutover = compaction::cutover(
-        model_caller,
-        session,
-        control,
-        &mut steps.delivered,
-        &mut observe,
-        plan,
-      );
+      let cutover =
+        super::cutover(model_caller, session, control, &mut steps.delivered, &mut observe, plan);
       if let Some(outcome) = cutover.await? {
         return Ok(outcome);
       }
     }
-    if control.is_cancelled() && matches!(session.get_state(), SessionState::Ready { .. }) {
-      standby.discard();
-      return finish_interrupted(session, &mut steps.delivered, &mut observe);
-    }
     steps.estimator = session.get_config().compaction.as_ref().map(|config| config.estimator);
-    match steps
-      .step(model_caller, session, tool_executor, control, &mut observe, &mut standby)
-      .await?
-    {
-      StepOutcome::Finished(outcome) => {
-        return match standby.wait_after_finish(session, &mut steps.delivered, &mut observe).await? {
-          StandbyWait::Input => continue,
-          StandbyWait::Settled | StandbyWait::Cancelled => Ok(outcome),
-        };
-      }
+    match steps.step(model_caller, session, tool_executor, control, &mut observe, &mut ()).await? {
+      StepOutcome::Finished(outcome) => return Ok(outcome),
       StepOutcome::Tools => {}
       StepOutcome::Model => recovered_context = false,
       StepOutcome::ContextRejected => {
@@ -98,11 +68,6 @@ async fn run_session(
           && session.get_config().compaction.is_some()
           && !control.is_cancelled()
         {
-          if let StandbyWait::Cancelled =
-            standby.settle(session, &mut steps.delivered, &mut observe).await?
-          {
-            return finish_interrupted(session, &mut steps.delivered, &mut observe);
-          }
           recovered_context = true;
           recover_context_rejection(
             model_caller,
@@ -138,7 +103,7 @@ async fn recover_context_rejection(
   observe: &mut (impl FnMut(&SessionEvent) + Send),
 ) -> Result<(), SessionError> {
   let previous = session.get_active_generation()?.id;
-  compaction::force_cutover(
+  super::force_cutover(
     model_caller,
     session,
     control,

@@ -2,21 +2,19 @@
 //! atomically, leaving the complete history as it was.
 //!
 //! `trigger` decides when a cutover is due. A caller that compacts upstream hands the whole
-//! context to its provider (`upstream`). Any other caller keeps a standby generation of
-//! summaries, prepared beside the run's work (`standby`), and at cutover trims standby plus the
+//! context to its provider (`upstream`). Local compaction plans closed spans only at cutover,
+//! summarizes them in parallel (`segments`), then trims the staged summaries plus the
 //! unsummarized tail to the target (`trim`). [`handoff`] writes the readable handoff an encrypted
 //! compaction item carries for providers that cannot read it.
 mod driver;
 pub mod handoff;
 mod marker;
-mod standby;
+mod segments;
 pub use driver::run_with_boundary;
-pub use standby::FailedSpans;
 mod trigger;
 mod trim;
 mod upstream;
 
-use standby::{StandbySummarizer, StandbyWait};
 use trigger::{CutoverPlan, find_cutover, force_cutover};
 
 use crate::executor::model::stateless::constrain_text_call;
@@ -54,7 +52,7 @@ pub async fn compact(
 }
 
 /// Replaces the active context inside `Compacting`: upstream when the caller compacts upstream,
-/// otherwise by catching the standby up and trimming. A failure leaves the active context as it
+/// otherwise by summarizing and trimming. A failure leaves the active context as it
 /// was and finishes the run with its outcome, which is returned.
 async fn cutover(
   caller: &impl ModelCaller,
@@ -70,7 +68,7 @@ async fn cutover(
   let result = if upstream {
     upstream::replace_with_upstream(caller, session, control, delivered, observe, plan).await
   } else {
-    match standby::catch_up(caller, session, control, delivered, observe).await {
+    match segments::summarize(caller, session, control, delivered, observe, &plan).await {
       Ok(()) => trim::trim_context(caller, session, control, plan).await,
       Err(failure) => Err(failure),
     }
@@ -142,14 +140,6 @@ async fn measure(
   .await?
   .ok_or(Failure::Outcome(RunOutcome::Interrupted))
 }
-fn estimate(
-  config: &CompactionConfig,
-  request: &Request,
-  calibration: Option<f64>,
-) -> TokenMeasurement {
-  config.estimator.measure(request, calibration)
-}
-
 /// The prefix local compaction keeps as it is: the fixed instructions, then the encrypted
 /// compaction items right after them. Another provider reads such an item through its handoff,
 /// and the provider that made it still reads it after switching back, so it is neither summarized

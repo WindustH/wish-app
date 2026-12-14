@@ -10,7 +10,7 @@ use crate::session::{
 use std::sync::Arc;
 
 /// The active context, and what the last completed conversation call said about it.
-pub(super) struct UsageReading {
+struct UsageReading {
   pub active: Arc<Generation>,
   /// The last completed conversation call of the active generation made with the request's model.
   pub last_call: Option<Arc<ModelCallRecord>>,
@@ -18,7 +18,7 @@ pub(super) struct UsageReading {
   pub calibration: Option<f64>,
 }
 
-pub(super) fn read_usage(session: &Session) -> Result<UsageReading, SessionError> {
+fn read_usage(session: &Session) -> Result<UsageReading, SessionError> {
   let active = session.get_active_generation()?;
   let calls = session.reader().get_model_calls();
   let mut last_call = None;
@@ -53,6 +53,8 @@ pub(super) struct CutoverPlan {
   pub active: Arc<Generation>,
   /// The request the active context builds now.
   pub context: ContextSnapshot,
+  /// Stored input already seen by the latest completed conversation call.
+  pub observed: usize,
   pub config: CompactionConfig,
   /// Calibrates fallback estimates; see [`UsageReading::calibration`].
   pub calibration: Option<f64>,
@@ -74,7 +76,15 @@ pub(super) fn find_cutover(
     })
   });
   let Some(reason) = reason else { return Ok(None) };
-  Ok(Some(CutoverPlan { reason, active, context: session.snapshot()?, config, calibration }))
+  let observed = last_call.map_or(0, |call| call.observed_entry_count() as usize);
+  Ok(Some(CutoverPlan {
+    reason,
+    active,
+    context: session.snapshot()?,
+    observed,
+    config,
+    calibration,
+  }))
 }
 
 /// Cuts over now for `reason`, whatever the usage: a manual compaction, or a context the model

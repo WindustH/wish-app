@@ -291,7 +291,7 @@ this exclusive gate.
 `DELETE /api/sessions/{id}` deletes a leaf only. By default it leaves the session untouched
 and returns `409` (`session has running work; stop it before deleting`) if any of these are active:
 
-- A live run or compaction, including standby preparation or a model/tool call.
+- A live run or compaction, including parallel segment summaries or a model/tool call.
 - Running shell executions or registered background tool calls.
 - A running terminal with jobs, using the terminal job-control probe. An idle PTY or detached
   idle persistent terminal is not busy. Where a live terminal cannot be probed reliably, the

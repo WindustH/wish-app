@@ -384,7 +384,7 @@ async fn context_rejection_can_recover() {
   assert!(model.turns.lock().unwrap().is_empty());
 }
 
-async fn speculative_summary_is_optional() {
+async fn summary_limits_apply_only_at_cutover() {
   // Exhaust the segment limit, then test missing usage both with no request cap and
   // with an explicit cap that must be tightened even on the first request.
   for (segments, output_tokens, inherited_cap, sent_cap) in [
@@ -394,8 +394,8 @@ async fn speculative_summary_is_optional() {
   ] {
     let mut config = compaction_config();
     config.max_output_tokens = inherited_cap;
-    config.run.budget.speculative_summary_segments = segments;
-    config.run.budget.speculative_summary_output_tokens = 16;
+    config.run.budget.mandatory_summary_segments = segments;
+    config.run.budget.mandatory_summary_output_tokens = 16;
     let mut session = warm_session(config, 2).await;
     let model = Model {
       turns: Mutex::new([reply("done", StopReason::Stop, Some(1))].into()),
@@ -410,11 +410,13 @@ async fn speculative_summary_is_optional() {
       ..Default::default()
     };
     session.resume().unwrap();
+    let outcome = run_session(&model, &mut session, &Tools::default(), &ExecutionControl::new(), |_| {}).await.unwrap();
+    assert!(matches!(outcome, RunOutcome::Completed));
+    assert!(model.summary_caps.lock().unwrap().is_empty());
     let mut failed_summary = false;
-    let outcome = run_session(
+    let outcome = compaction::compact(
       &model,
       &mut session,
-      &Tools::default(),
       &ExecutionControl::new(),
       |event| {
         failed_summary |= matches!(
@@ -427,7 +429,7 @@ async fn speculative_summary_is_optional() {
     )
     .await
     .unwrap();
-    assert!(matches!(outcome, RunOutcome::Completed), "{outcome:?}");
+    assert!(matches!(outcome, RunOutcome::StreamFailed(_)), "{outcome:?}");
     assert!(failed_summary);
     assert_eq!(*model.summary_caps.lock().unwrap(), [sent_cap]);
   }
@@ -487,7 +489,7 @@ async fn missing_summary_usage_still_spends_budget() {
   assert_ne!(before, session.get_active_generation().unwrap().id);
 }
 
-async fn catch_up_limits_total_spans() {
+async fn cutover_covers_all_closed_spans_with_bounded_calls() {
   let mut session = warm_session(compaction_config(), 17).await;
   let model = Model {
     summaries: Mutex::new(
@@ -502,9 +504,9 @@ async fn catch_up_limits_total_spans() {
     .unwrap();
   assert!(matches!(outcome, RunOutcome::Completed), "{outcome:?}");
   assert_eq!(model.summary_caps.lock().unwrap().len(), 8);
-  assert!(session.build_request().unwrap().conversation.iter().any(|message| {
+  assert_eq!(session.build_request().unwrap().conversation.iter().filter(|message| {
     matches!(message, Message::User { content, .. } if matches!(&content[0], ContentBlock::Text { text } if text.starts_with("a complete unit")))
-  }), "the raw tail remains available when the target accommodates it");
+  }).count(), 1, "all sixteen closed units are covered, only the last raw turn remains");
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -517,7 +519,7 @@ async fn main() {
   old_config_does_not_limit_turns().await;
   reopen_legacy_suspension(Path::new(&db)).await;
   context_rejection_can_recover().await;
-  speculative_summary_is_optional().await;
+  summary_limits_apply_only_at_cutover().await;
   missing_summary_usage_still_spends_budget().await;
-  catch_up_limits_total_spans().await;
+  cutover_covers_all_closed_spans_with_bounded_calls().await;
 }

@@ -450,15 +450,12 @@ class Upstream(BaseHTTPRequestHandler):
         if self.server.hold_standby_summary and standby_summary:
             self.server.standby_summary_requests += 1
             self.server.standby_summary_started.set()
-            self.server.standby_summary_release.wait(15)
-        if self.server.fail_standby_summary and standby_summary:
-            data = json.dumps({"error": {"type": "internal_error", "message": "standby summary failure fixture"}}).encode()
-            self.send_response(500)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
-            return
+            if self.server.hold_first_span and self.server.hold_first_span not in messages[-1]['content']:
+                self.server.standby_others_release.wait(15)
+            else:
+                self.server.standby_summary_release.wait(15)
+        if standby_summary and self.server.fail_standby_summary and self.server.fail_standby_summary in messages[-1]['content']:
+            return self.reply({'error': {'type': 'invalid_request_error', 'message': 'summary failure fixture'}}, 400)
         has_images = any(isinstance(m.get("content"), list) and any(b.get("type") == "image_url" for b in m["content"]) for m in messages)
         if body.get("model") in ["reject-image", "bad-image"] and has_images:
             data = json.dumps({"error": {"code": "image_input_not_supported" if body["model"] == "reject-image" else "invalid_image", "message": "does not support images" if body["model"] == "reject-image" else "invalid image data"}}).encode()

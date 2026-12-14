@@ -591,10 +591,10 @@ scenarios! {
     continuation_preserves_pinned_instructions_on_turn_wires,
     anthropic_drops_thinking_resumed_after_text,
     settling_a_crashed_tool_batch_reports_started_tools_unknown,
-    standby_summary_continues_its_output_limit,
+    cutover_summary_continues_its_output_limit,
     summary_failure_boundaries,
     summary_tool_constraints_on_turn_protocols,
-    transient_standby_failure_pauses_only_speculation,
+    normal_runs_never_execute_speculative_summaries,
     missing_reply_head_never_replays_a_model_submission,
 }
 fn main() {
@@ -2634,15 +2634,9 @@ fn compaction_grafts_and_keeps_progress() {
         .await
         .unwrap();
     assert!(matches!(result, RunOutcome::Completed), "{result:?}");
-    let summaries: Vec<_> = read_all(session.reader().get_events())
-      .into_iter()
-      .filter_map(|event| match event {
-        SessionEvent::CompactionSummary { entry, source_end, .. } => Some((entry, source_end)),
-        _ => None,
-      })
-      .collect();
-    assert_eq!(summaries.len(), 1);
-    assert_eq!(summaries[0].1, 3);
+    assert!(!read_all(session.reader().get_events()).iter().any(|event| matches!(event,
+      SessionEvent::CompactionSummaryStarted { .. }
+    )), "even a new turn does not start a summary before cutover");
     let original = active_entries(&session);
     let mut config = session.get_config().clone();
     config.compaction.as_mut().unwrap().target_tokens = 70;
@@ -2658,6 +2652,15 @@ fn compaction_grafts_and_keeps_progress() {
     let original = active_entries(&session);
     session.resume().unwrap();
     assert!(matches!(wish_core::executor::run(&model, &mut session, &Executor, &ExecutionControl::new(), |_| {}).await.unwrap(), RunOutcome::Completed));
+    let summaries: Vec<_> = read_all(session.reader().get_events())
+      .into_iter()
+      .filter_map(|event| match event {
+        SessionEvent::CompactionSummary { entry, source_end, .. } => Some((entry, source_end)),
+        _ => None,
+      })
+      .collect();
+    assert_eq!(summaries.len(), 1);
+    assert_eq!(summaries[0].1, 3);
     let entries = active_entries(&session);
     // Activation annotates a copy; the previously published summary remains immutable.
     assert_ne!(entries[1], summaries[0].0);
@@ -3334,7 +3337,7 @@ impl ModelCaller for CappedSummaryModel {
     Ok(self.summaries.lock().unwrap().pop_front().expect("unexpected summary call"))
   }
 }
-fn standby_summary_continues_its_output_limit() {
+fn cutover_summary_continues_its_output_limit() {
   use wish_core::protocol::ContentBlock;
   block_on(async {
     let usage = Usage { input_tokens: Some(10), output_tokens: Some(1), ..Default::default() };
@@ -3358,16 +3361,14 @@ fn standby_summary_continues_its_output_limit() {
       let mut session = compact_session();
       let mut config = session.get_config().clone();
       config.compaction.as_mut().unwrap().segment_tokens = 1;
+      config.compaction.as_mut().unwrap().target_tokens = 60;
       session.set_config(config).unwrap();
       session.resume().unwrap();
       assert!(matches!(wish_core::executor::run(
         &model, &mut session, &Executor, &ExecutionControl::new(), |_| {}
       ).await.unwrap(), RunOutcome::Completed));
-      session.resume().unwrap();
-      let result =
-        wish_core::executor::run(&model, &mut session, &Executor, &ExecutionControl::new(), |_| {})
-          .await
-          .unwrap();
+      assert!(model.summary_requests.lock().unwrap().is_empty());
+      let result = wish_core::executor::compaction::compact(&model, &mut session, &ExecutionControl::new(), |_| {}).await.unwrap();
       assert!(matches!(result, RunOutcome::Completed), "{result:?}");
       let events = read_all(session.reader().get_events());
       assert!(
@@ -3831,9 +3832,10 @@ fn summary_failure_boundaries() {
       assert!(matches!(wish_core::executor::run(
         &model, &mut session, &Executor, &ExecutionControl::new(), |_| {}
       ).await.unwrap(), RunOutcome::Completed));
-      session.resume().unwrap();
-      let outcome=wish_core::executor::run(&model,&mut session,&Executor,&ExecutionControl::new(), |_|{}).await.unwrap();
-      assert!(matches!(outcome,RunOutcome::Completed),"{kind}: {outcome:?}");
+      let before = active_entries(&session);
+      let outcome=wish_core::executor::compaction::compact(&model,&mut session,&ExecutionControl::new(), |_|{}).await.unwrap();
+      assert!(!matches!(outcome,RunOutcome::Completed),"{kind}: {outcome:?}");
+      assert_eq!(before, active_entries(&session));
       let events=read_all(session.reader().get_events());
       assert!(!events.iter().any(|event|matches!(event,SessionEvent::CompactionSummary{..})),"invalid summary committed: {kind}");
       assert!(events.iter().any(|event|match event {
@@ -3845,7 +3847,7 @@ fn summary_failure_boundaries() {
   });
 }
 
-fn transient_standby_failure_pauses_only_speculation() {
+fn normal_runs_never_execute_speculative_summaries() {
   struct Model { main: AtomicUsize, summary: AtomicUsize }
   impl ModelCaller for Model {
     type Stream = Events;
@@ -3869,10 +3871,10 @@ fn transient_standby_failure_pauses_only_speculation() {
     let mut config = session.get_config().clone();
     config.compaction.as_mut().unwrap().segment_tokens = 1;
     session.set_config(config).unwrap();
-    for expected in [1,2] {
+    for _ in 0..2 {
       session.resume().unwrap();
       assert!(matches!(wish_core::executor::run(&model, &mut session, &Executor, &ExecutionControl::new(), |_| {}).await.unwrap(),RunOutcome::Completed));
-      assert_eq!(model.summary.load(Ordering::SeqCst), expected);
+      assert_eq!(model.summary.load(Ordering::SeqCst), 0);
     }
     assert_eq!(model.main.load(Ordering::SeqCst), 6);
   });

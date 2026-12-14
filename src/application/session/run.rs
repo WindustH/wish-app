@@ -420,7 +420,6 @@ impl SessionSlot {
           &control,
           observe,
           boundary,
-          &self.failed_spans,
         ))
         .await
       }

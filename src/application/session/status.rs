@@ -30,6 +30,7 @@ pub struct SessionStatus {
   pub running: bool,
   #[serde(skip_serializing_if = "Option::is_none")]
   running_since: Option<u64>,
+  /// A local cutover is staging summaries, never a separate background operation.
   standby_preparing: bool,
   context_tokens: Option<u64>,
   /// How the last operation ended, until the status is next read from the session.
@@ -106,13 +107,8 @@ pub(super) struct ObservationState {
 impl SessionSlot {
   pub(in crate::application) fn active_phase(&self) -> Option<String> {
     let status = self.status.lock().unwrap();
-    (status.running || status.state.as_ref().is_some_and(|s| !s.is_stable())).then(|| {
-      if status.standby_preparing {
-        "StandbyPreparing".into()
-      } else {
-        format!("{:?}", status.phase)
-      }
-    })
+    (status.running || status.state.as_ref().is_some_and(|s| !s.is_stable()))
+      .then(|| format!("{:?}", status.phase))
   }
   /// Retry progress is transient and snapshot-backed, never added to model context/history.
   pub fn retry_observer(&self) -> crate::client::RetryObserver {
@@ -217,11 +213,15 @@ impl SessionSlot {
           status.context_tokens = None;
         }
         SessionEvent::InputsConsumed { queue_end, .. } => status.queue_head = *queue_end,
-        SessionEvent::StateChanged { to, .. } => status.phase = *to,
+        SessionEvent::StateChanged { to, .. } => {
+          status.phase = *to;
+          status.standby_preparing = false;
+        }
+        // Parallel spans may complete out of order. Only the cutover as a whole ends staging.
         SessionEvent::CompactionSummaryStarted { .. } => status.standby_preparing = true,
-        SessionEvent::CompactionSummary { .. }
-        | SessionEvent::CompactionSummaryFailed { .. }
-        | SessionEvent::ContextCompacted { .. } => status.standby_preparing = false,
+        SessionEvent::CompactionSummaryFailed { .. } | SessionEvent::ContextCompacted { .. } => {
+          status.standby_preparing = false;
+        }
         _ => {}
       }
       matches!(event, SessionEvent::StateChanged { .. })
@@ -292,12 +292,10 @@ impl SessionSlot {
       }
     });
   }
-  /// Notes that a selection applied at a boundary: its config is the session's now, and a standby
-  /// prepared for the old model is gone.
+  /// Notes that a selection applied at a boundary: its config is the session's now.
   pub(super) fn selection_applied(&self, config: &SessionConfig) {
     let mut status = self.status.lock().unwrap();
     status.config = config.clone();
-    status.standby_preparing = false;
   }
   pub fn subscribe_live(&self) -> (broadcast::Receiver<Value>, Value) {
     // Subscription and snapshot share the publication lock: no gap or duplicate deltas.

@@ -36,7 +36,7 @@ pub(super) async fn trim_context(
   control: &ExecutionControl,
   plan: CutoverPlan,
 ) -> Result<(), Failure> {
-  let CutoverPlan { reason, active, context, config, calibration } = plan;
+  let CutoverPlan { reason, active, context, config, calibration, .. } = plan;
   let (original, initial, compaction_cursor) = build_candidate(session, &active, context)?;
   // A foreign encrypted item with a readable handoff is also pinned by Wish.
   let fixed = super::count_kept_prefix(initial.messages());

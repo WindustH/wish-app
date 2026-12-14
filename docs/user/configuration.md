@@ -240,16 +240,16 @@ New sessions copy their starting settings from `defaults`:
 - **Execution policy (`defaults.run`)**: `tools` (`"Parallel"` by default, or `"Serial"`) and `background_tools_on_input` (`true`). When you send new input, foreground shell commands get up to one second to finish and return their results inline; commands still running then continue in the background. Explicit background requests, interruption, and hard timeouts remain immediate.
 - **Compaction (`defaults.compaction`)**: Set `trigger_tokens`, `target_tokens` (`< trigger_tokens`), `segment_tokens`, and optional fallback `estimator` (`bytes_per_token: 4.0`, `image_tokens: 2048`). Leave unset (`null`) to disable automatic compaction.
 
+Without upstream compaction, `segment_tokens` controls **how to split** the eligible context, not **when to start** work. Normal turns and context edits never schedule summaries. At the usage threshold (before the next turn), manual compaction, or context-length recovery, Wish summarizes complete spans on demand. Up to four summaries run concurrently; if there are more than eight full spans, adjacent spans are combined to keep the total to eight logical summaries. Requests replay the observed prefix for prompt caching, so actual token costs depend on the provider. The short tail stays uncompressed, subject to the final target size.
+
 There is no model-turn limit on conversation runs. `defaults.run.budget` controls local summaries only. Missing fields (including in previously saved sessions) use the built-in values below. Values above the hard maximum are rejected.
 
 | Field | Default | Hard maximum |
 | --- | ---: | ---: |
-| `speculative_summary_segments` | 2 | 4 |
-| `speculative_summary_output_tokens` | 32,768 | 65,536 |
 | `mandatory_summary_segments` | 4 | 8 |
 | `mandatory_summary_output_tokens` | 65,536 | 131,072 |
 
-Summary budgets apply separately to each local summary, not to provider-native compaction. The segment limit includes the initial request. Where supported, an explicit session output cap is lowered to the remaining summary token budget on each request, including the first. An unspecified cap remains unspecified, so Wish does not raise a provider's implicit default. An unknown cap plus missing output usage prevents continuation. Provider-specific cap adjustments and implicit defaults mean these are continuation limits, not guaranteed billing limits.
+The stored `speculative_summary_*` fields are still validated but do not schedule work. Summary budgets apply separately to each local summary, not to provider-native compaction. The segment limit includes the initial request. Where supported, an explicit session output cap is lowered to the remaining summary token budget on each request, including the first. An unspecified cap remains unspecified, so Wish does not raise a provider's implicit default. An unknown cap plus missing output usage prevents continuation. Provider-specific cap adjustments and implicit defaults mean these are continuation limits, not guaranteed billing limits.
 
 `defaults.cwd` accepts `"auto"` or an existing absolute path. Auto creates a private `data_dir/workspaces/<session-id>` directory for each new session. A fork or child of an automatic session gets a fresh directory, not a file copy. An explicitly chosen project is inherited as before. Use `--cwd auto` to override that inheritance. Shared MCP processes without a configured path use the server's starting directory when the default is automatic.
 

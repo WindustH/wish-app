@@ -15,26 +15,29 @@ class CompactionTests(ServerTestCase):
         settings["config"]["providers"]["codex"] = {**codex, "compaction": "openai_responses_streamed"}
         self.api("PUT", "/api/config", settings)
 
-    def test_standby_summary_belongs_to_its_own_call(self):
+    def test_local_summary_belongs_to_its_own_call(self):
         sid = self.api("POST", "/api/sessions", {
             "provider": "mock", "cwd": str(self.root),
             "config": {"model": "test", "stream": True, "tools": [], "run": {"tools": "Serial"},
                        "compaction": {"trigger_tokens": 100000, "target_tokens": 50000, "segment_tokens": 1}},
         }, 201)["session"]["id"]
-        for text in ["prepare enough history for standby", "close the first unit", "continue after the first boundary"]:
+        for text in ["prepare a closed unit", "keep this latest turn"]:
             self.api("POST", f"/api/sessions/{sid}/messages", {"User": {"content": [{"Text": {"text": text}}]}}, 201)
             self.api("POST", f"/api/sessions/{sid}/run", expected=202)
             self.assertEqual(self.wait_finished(sid)["status"]["last_operation"]["outcome"], "Completed")
+        self.assertEqual(len(self.upstream.requests), 2)
+        self.api("POST", f"/api/sessions/{sid}/compact", expected=202)
+        self.assertEqual(self.wait_finished(sid)["status"]["last_operation"]["outcome"], "Completed")
         calls = self.api("GET", f"/api/sessions/{sid}/calls")["items"]
         summary_calls = [call["id"] for call in calls if call["purpose"] == "CompactionSummary"]
         self.assertEqual(len(summary_calls), 1)
-        # A third turn can summarize what the second conversation call had already seen.
-        observed_turn = [call for call in calls if call["purpose"] == "Conversation"][-2]
+        # Cutover uses the latest completed call, before consuming any further input.
+        observed_turn = [call for call in calls if call["purpose"] == "Conversation"][-1]
         summary_call = next(call for call in calls if call["purpose"] == "CompactionSummary")
         self.assertGreater(summary_call["input_entry_count"], 0)
         self.assertEqual(summary_call["input_entry_count"], observed_turn["input_entry_count"])
         summaries = [entry for entry in self.api("GET", f"/api/sessions/{sid}/entries")["items"]
-                     if entry["origin"] == "Summary"]
+                     if entry["origin"] == "Summary" and entry["model_call_id"] is not None]
         self.assertEqual([entry["model_call_id"] for entry in summaries], summary_calls)
         events = self.api("POST", f"/api/sessions/{sid}/history/query", {
             "filter": {"kind": "event", "event_types": ["CompactionSummary"]}})["items"]
@@ -51,203 +54,105 @@ class CompactionTests(ServerTestCase):
         self.assertEqual([item for item in restored if "CompactionSummary" in item["content"]["value"]],
                          summary_events)
 
-    def test_input_queued_during_standby_summary_runs_at_once(self):
+    def local_history(self, count, trigger=100000):
+        sid = self.api('POST', '/api/sessions', {
+            'provider': 'mock', 'cwd': str(self.root),
+            'config': {'model': 'growing-context', 'stream': False, 'tools': [], 'run': {'tools': 'Serial'},
+                       'compaction': {'trigger_tokens': trigger, 'target_tokens': trigger-1, 'segment_tokens': 1}},
+        }, 201)['session']['id']
+        for i in range(count):
+            self.api('POST', f'/api/sessions/{sid}/input', {'text': f'turn-{i}'}, 202)
+            result = self.wait_finished(sid, drain_queue=True)['status']
+            self.assertEqual(result['last_operation']['outcome'], 'Completed')
+            self.assertFalse(result['standby_preparing'])
+        self.assertEqual(len(self.upstream.requests), count)
+        return sid
+
+    def compaction_events(self, sid):
+        return [item['event_type'] for item in self.api('POST', f'/api/sessions/{sid}/history/query', {
+            'filter': {'kind': 'event', 'event_types': ['CompactionSummaryStarted', 'CompactionSummary',
+                        'CompactionSummaryFailed', 'ContextCompacted']},
+            'page': {'limit': 100, 'order': 'oldest_first'},
+        })['items']]
+
+    def test_no_speculative_calls_or_work_after_finish(self):
         self.upstream.hold_standby_summary = True
-        sid = self.api("POST", "/api/sessions", {
-            "provider": "mock", "cwd": str(self.root), "metadata": {},
-            "config": {"model": "test", "stream": True, "tools": [], "run": {"tools": "Serial"},
-                       "compaction": {"trigger_tokens": 100000, "target_tokens": 50000,
-                                      "segment_tokens": 1}},
-        }, 201)["session"]["id"]
-        def send(text):
-            self.api("POST", f"/api/sessions/{sid}/messages",
-                     {"User": {"content": [{"Text": {"text": text}}]}}, 201)
-        send("prepare enough history for standby")
-        self.api("POST", f"/api/sessions/{sid}/run", expected=202)
-        self.assertEqual(self.wait_finished(sid)["status"]["phase"], "Idle")
-        # Only the previous call's observed input is eligible; close a user/assistant pair first.
-        send("establish a complete replay unit")
-        self.api("POST", f"/api/sessions/{sid}/run", expected=202)
-        self.wait_finished(sid)
-        send("continue after the first boundary")
-        self.api("POST", f"/api/sessions/{sid}/run", expected=202)
-        self.assertTrue(self.upstream.standby_summary_started.wait(10))
-        def answered(text):
-            return any(text in json.dumps(request.get("messages", [])[-1:])
-                       for request in self.upstream.requests)
-        for _ in range(200):
-            if self.api("GET", f"/api/sessions/{sid}")["status"]["phase"] == "Idle":
-                break
-            time.sleep(.025)
-        else:
-            self.fail("foreground turn did not finish while its summary was held")
-        status = self.api("GET", f"/api/sessions/{sid}")["status"]
-        self.assertTrue(status["running"])
-        err = self.api("DELETE", f"/api/sessions/{sid}", expected=409)["error"]
-        self.assertEqual(err["details"]["busy"], [{"kind":"run","id":sid,"label":"StandbyPreparing"}])
-        started = status["running_since"]
-        self.assertLessEqual(abs(started - time.time() * 1000), 30_000)
-        # Input sent while the summary is still held is answered at once, beside the summary.
-        send("third message during the summary")
-        for _ in range(200):
-            if answered("third message during the summary"):
-                break
-            time.sleep(.025)
-        else:
-            self.fail("queued input waited for the standby summary")
-        self.assertEqual(self.api("GET", f"/api/sessions/{sid}")["status"]["running_since"], started)
-        self.assertEqual(self.api("GET", "/api/sessions")["items"][0]["status"]["running_since"], started)
-        self.assertFalse(self.upstream.standby_summary_release.is_set())
+        sid = self.local_history(6)
+        self.assertFalse(self.upstream.standby_summary_started.is_set())
+        self.assertFalse(self.compaction_events(sid))
+        self.assertFalse(self.api('GET', f'/api/sessions/{sid}')['status']['running'])
+        self.assertFalse(self.api('POST', f'/api/sessions/{sid}/interrupt')['requested'])
+
+    def test_usage_trigger_summarizes_before_next_turn_and_excludes_queued_input(self):
+        self.upstream.hold_standby_summary = True
+        sid = self.local_history(3, trigger=36)
+        path = f'/api/sessions/{sid}'
+        self.assertFalse(self.compaction_events(sid))
+        self.api('POST', path+'/input', {'text': 'queued outside the snapshot'}, 202)
+        self.assertTrue(self.upstream.standby_summary_started.wait(5))
+        status = self.api('GET', path)['status']
+        self.assertEqual(status['phase'], 'Compacting')
+        self.assertTrue(status['running'])
+        self.assertTrue(status['standby_preparing'])
+        self.assertLessEqual(abs(status['running_since'] - time.time()*1000), 30_000)
+        err = self.api('DELETE', path, expected=409)['error']
+        self.assertEqual(err['details']['busy'], [{'kind': 'run', 'id': sid, 'label': 'Compacting'}])
+        self.assertNotIn('queued outside', json.dumps(self.upstream.requests))
         self.upstream.standby_summary_release.set()
-        outcome = self.wait_finished(sid)
-        self.assertEqual(outcome["status"]["phase"], "Idle")
-        self.assertIsNone(outcome["status"].get("running_since"))
-        self.assertEqual(outcome["status"]["last_operation"]["outcome"], "Completed")
-        # The summary ran once and was committed; nothing was interrupted or redone.
-        self.assertEqual(self.upstream.standby_summary_requests, 1)
-        events = self.api("POST", f"/api/sessions/{sid}/history/query", {
-            "filter": {"kind": "event",
-                       "event_types": ["CompactionSummaryStarted", "CompactionSummary", "Finished"]},
-            "page": {"limit": 100, "order": "oldest_first"},
-        })["items"]
-        kinds = [item["event_type"] for item in events]
-        self.assertEqual(kinds.count("CompactionSummaryStarted"), 1)
-        self.assertEqual(kinds.count("CompactionSummary"), 1)
-        finished = [self.api("GET", f"/api/sessions/{sid}/history/{item['record']['sequence']}")
-                    for item in events if item["event_type"] == "Finished"]
-        self.assertNotIn("Interrupted", json.dumps(finished))
+        op = self.wait_finished(sid, drain_queue=True)['status']['last_operation']
+        self.assertEqual(op['outcome'], 'Completed', op)
+        self.assertEqual(self.compaction_events(sid), ['CompactionSummaryStarted'] * 2 +
+                         ['CompactionSummary'] * 2 + ['ContextCompacted'])
+        self.assertIn('queued outside', json.dumps(self.upstream.requests[-1]))
+        self.assertNotIn('queued outside', json.dumps(self.upstream.requests[:-1]))
 
-    def test_interrupt_while_awaiting_a_standby_summary_reaches_live_clients(self):
+    def test_interrupt_parallel_cutover_is_live_and_preserves_active_context(self):
         self.upstream.hold_standby_summary = True
-        sid = self.api("POST", "/api/sessions", {
-            "provider": "mock", "cwd": str(self.root), "metadata": {},
-            "config": {"model": "growing-context", "stream": False, "tools": [], "run": {"tools": "Serial"},
-                       "compaction": {"trigger_tokens": 30, "target_tokens": 20, "segment_tokens": 1}},
-        }, 201)["session"]["id"]
-        def send(text):
-            return self.api("POST", f"/api/sessions/{sid}/messages",
-                     {"User": {"content": [{"Text": {"text": text}}]}}, 201)
-        def answered():
-            return sum(r.get("model") == "growing-context"
-                       and "Produce compact replacement context" not in json.dumps(r)
-                       for r in self.upstream.requests)
-        send("prepare enough history for standby")
-        self.api("POST", f"/api/sessions/{sid}/run", expected=202)
-        self.assertEqual(self.wait_finished(sid)["status"]["phase"], "Idle")
-        # Finishing the third answer must not start a usage cutover without more input.
-        send("continue after the first boundary")
-        self.api("POST", f"/api/sessions/{sid}/run", expected=202)
-        self.wait_finished(sid)
-        send("third message during the summary")
-        self.api("POST", f"/api/sessions/{sid}/run", expected=202)
-        self.assertTrue(self.upstream.standby_summary_started.wait(10))
-        for _ in range(200):
-            if answered() == 3 and self.api("GET", f"/api/sessions/{sid}")["status"]["phase"] == "Idle":
-                break
-            time.sleep(.025)
-        else:
-            self.fail("foreground answer did not finish independently of the summary")
-        # A fourth message now requires the cutover. Interrupting *this* foreground work must
-        # publish Interrupted, unlike cancelling just the speculative summary after finish.
-        fourth = send("start a fourth turn")["entry"]
-        for _ in range(200):
-            if self.api("GET", f"/api/sessions/{sid}")["status"]["phase"] == "Ready":
-                break
-            time.sleep(.025)
-        else:
-            self.fail("cutover did not wait for the in-flight summary")
-        stream = self.sse(f"/api/sessions/{sid}/events")
-        self.next_frame(stream, "snapshot")
-        # Do not let the scheduler restart on this unconsumed input after the interrupt.
-        self.api("DELETE", f"/api/sessions/{sid}/queue/{fourth}", expected=204)
-        self.assertTrue(self.api("POST", f"/api/sessions/{sid}/interrupt")["requested"])
+        sid = self.local_history(7)
+        path = f'/api/sessions/{sid}'
+        before = self.active_messages(sid)
+        self.api('POST', path+'/compact', expected=202)
+        self.assertTrue(self.upstream.standby_summary_started.wait(5))
+        stream = self.sse(path+'/events')
+        self.next_frame(stream, 'snapshot')
+        self.assertTrue(self.api('POST', path+'/interrupt')['requested'])
         events, outcome = self.events_until_finished(stream)
-        self.assertEqual(outcome, "Interrupted")
-        # The run's ending reaches live clients as it is recorded, not only on the next read.
-        self.assertIn({"Finished": "Interrupted"}, events)
-        self.assertEqual(self.wait_finished(sid)["status"]["phase"], "Suspended")
+        self.assertEqual(outcome, 'Interrupted')
+        self.assertIn({'Finished': 'Interrupted'}, events)
+        self.assertEqual(self.wait_finished(sid)['status']['phase'], 'Suspended')
+        self.assertEqual(self.active_messages(sid), before)
+        self.assertLessEqual(self.upstream.standby_summary_requests, 4)
+        self.assertNotIn('ContextCompacted', self.compaction_events(sid))
+        self.upstream.standby_summary_release.set()
 
-    def test_cancelling_standby_after_finish_does_not_finish_the_conversation_twice(self):
-        self.upstream.hold_standby_summary = True
-        self.addCleanup(self.upstream.standby_summary_release.set)
-        sid = self.create(stream=True)
-        config = self.api('GET', f'/api/sessions/{sid}')['status']['config']
-        config['compaction'] = {'trigger_tokens':100000,'target_tokens':50000,'segment_tokens':1}
-        self.api('PATCH', f'/api/sessions/{sid}', {'config': config})
-        self.api('POST', f'/api/sessions/{sid}/input', {'text':'first message'}, expected=202)
-        self.wait_finished(sid)
-        self.api('POST', f'/api/sessions/{sid}/input', {'text':'second message'}, expected=202)
-        self.wait_finished(sid)
-        self.api('POST', f'/api/sessions/{sid}/input', {'text':'third message'}, expected=202)
-        self.assertTrue(self.upstream.standby_summary_started.wait(10))
-        for _ in range(200):
-            if self.api('GET', f'/api/sessions/{sid}')['status']['phase'] == 'Idle': break
-            time.sleep(.025)
-        else: self.fail('foreground did not finish')
-        def endings():
-            return self.api('POST', f'/api/sessions/{sid}/history/query', {'filter':{'event_types':['Finished']}})['items']
-        before = endings()
-        self.assertTrue(before)
-        self.assertTrue(self.api('POST', f'/api/sessions/{sid}/interrupt')['requested'])
-        status = self.wait_finished(sid)['status']
-        self.assertEqual((status['phase'], status['last_operation']['outcome']), ('Idle','Completed'))
-        self.assertEqual(endings(), before)
-
-    def test_failed_standby_summary_is_streamed_and_does_not_suspend_session(self):
-        self.upstream.fail_standby_summary = True
-        created = self.api("POST", "/api/sessions", {
-            "provider": "mock", "cwd": str(self.root), "metadata": {},
-            "config": {"model": "test", "stream": True, "tools": [],
-                       "run": {"tools": "Serial"},
-                       "compaction": {"trigger_tokens": 100000, "target_tokens": 50000,
-                                      "segment_tokens": 1}},
-        }, 201)
-        sid = created["session"]["id"]
-        self.api("POST", f"/api/sessions/{sid}/messages", {
-            "User": {"content": [{"Text": {"text": "prepare enough history for standby"}}]}
-        }, 201)
-        # Only the previous call's observed input is eligible, not its output.
-        self.api("POST", f"/api/sessions/{sid}/run", expected=202)
-        self.assertEqual(self.wait_finished(sid)["status"]["phase"], "Idle")
-        self.api("POST", f"/api/sessions/{sid}/messages", {
-            "User": {"content": [{"Text": {"text": "close the first unit"}}]}
-        }, 201)
-        self.api("POST", f"/api/sessions/{sid}/run", expected=202)
-        self.assertEqual(self.wait_finished(sid)["status"]["phase"], "Idle")
-        self.api("POST", f"/api/sessions/{sid}/messages", {
-            "User": {"content": [{"Text": {"text": "continue after the first boundary"}}]}
-        }, 201)
-        self.api("POST", f"/api/sessions/{sid}/run", expected=202)
-        # Model calls now allow five retries with 75–90 seconds of total backoff.
-        outcome = self.wait_finished(sid, timeout=120)
-
-        # The foreground answer completed; speculative maintenance may fail without changing that.
-        self.assertEqual(outcome["status"]["phase"], "Idle")
-        self.assertEqual(outcome["status"]["last_operation"]["outcome"], "Completed")
-        self.assertFalse(outcome["status"]["standby_preparing"])
-
-        summary_requests = [request for request in self.upstream.requests
-                            if "Produce compact replacement context for one span" in json.dumps(request.get("messages", []))]
-        # One logical standby call is retried by the model caller after HTTP 500 responses.
-        self.assertGreaterEqual(len(summary_requests), 1)
-        self.assertTrue(all(request["stream"] is True for request in summary_requests))
-        # The summary repeats the latest completed conversation call's prompt, tools included, and
-        # appends its instruction, but disables new tools while retaining the replay schemas.
-        source = [request for request in self.upstream.requests
-                  if request not in summary_requests and request.get("model") == "test"][-2]
-        self.assertTrue(source.get("tools"))
-        for request in summary_requests:
-            self.assertEqual(request["messages"][:-1], source["messages"])
-            self.assertEqual(request.get("tools"), source.get("tools"))
-            self.assertEqual(request.get("tool_choice"), "none")
-            self.assertIn("prepare enough history for standby", request["messages"][-1]["content"])
-        failures = self.api("POST", f"/api/sessions/{sid}/history/query", {
-            "filter": {"kind": "event", "event_types": ["CompactionSummaryFailed"]},
-            "page": {"limit": 100, "order": "oldest_first"},
-        })["items"]
-        self.assertEqual(len(failures), 1)
-        failure = self.api("GET", f"/api/sessions/{sid}/history/{failures[0]['record']['sequence']}")
-        self.assertIn("standby summary failure fixture", json.dumps(failure))
+    def test_failure_retains_only_ordered_prefix_and_retry_resumes(self):
+        sid = self.local_history(7)
+        path = f'/api/sessions/{sid}'
+        before = self.active_messages(sid)
+        self.upstream.fail_standby_summary = 'turn-1'
+        self.api('POST', path+'/compact', expected=202)
+        operation = self.wait_finished(sid)['status']['last_operation']
+        self.assertEqual(operation['outcome']['Failed']['details']['status'], 400)
+        self.assertEqual(before, self.active_messages(sid))
+        events = self.compaction_events(sid)
+        self.assertEqual(events.count('CompactionSummary'), 1)
+        self.assertEqual(events[-1], 'CompactionSummaryFailed')
+        self.assertNotIn('ContextCompacted', events)
+        for request in self.upstream.requests[7:]:
+            self.assertTrue(request['stream'])
+            self.assertEqual(request['messages'][:-1], self.upstream.requests[6]['messages'])
+            self.assertEqual(request['tools'], self.upstream.requests[6]['tools'])
+            self.assertEqual(request['tool_choice'], 'none')
+        self.upstream.fail_standby_summary = None
+        self.stop()
+        self.start()
+        index = len(self.upstream.requests)
+        self.api('POST', path+'/compact', expected=202)
+        operation = self.wait_finished(sid)['status']['last_operation']
+        self.assertEqual(operation['outcome'], 'Completed', operation)
+        self.assertEqual(len(self.upstream.requests)-index, 5)
+        self.assertNotIn('turn-0', json.dumps([r['messages'][-1] for r in self.upstream.requests[index:]]))
+        self.assertEqual(self.compaction_events(sid).count('CompactionSummary'), 6)
 
     def test_count_and_upstream_compaction(self):
         request = {"model": "test", "stream": False, "tools": [], "conversation": [{"User": {"content": [{"Text": {"text": "alpha"}}]}}]}
@@ -326,10 +231,12 @@ class CompactionTests(ServerTestCase):
         self.assertTrue(any(call["purpose"] == "CompactionTranslation" and call["model"] == "test"
                             and call["stream"] is True
                             for call in calls))
-        # The handoff generation has to have a completed call before standby is eligible.
+        # Only an actual local cutover builds a new summary on the handoff generation.
         self.enqueue(sid)
         self.api("POST", f"/api/sessions/{sid}/run", expected=202)
         self.assertEqual(self.wait_finished(sid)["status"]["last_operation"]["outcome"], "Completed")
+        self.api('POST', f'/api/sessions/{sid}/compact', expected=202)
+        self.assertEqual(self.wait_finished(sid)['status']['last_operation']['outcome'], 'Completed')
         generations = self.api("GET", f"/api/sessions/{sid}/generations")["items"]
         standby = next(g for g in generations if g["status"] == "Standby")
         ids = self.api("GET", f"/api/sessions/{sid}/generations/{standby['id']}/entries")["items"]

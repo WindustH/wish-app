@@ -123,14 +123,15 @@ class CompactionInstructionsTests(ServerTestCase):
                          len(fixed) + 1)
         self.assertEqual(calls[-1]['input_entry_count'], len(translated) - 1)
 
-    def test_standby_replays_observed_prefix_and_reports_stored_span(self):
+    def test_cutover_replays_observed_prefix_and_reports_stored_span(self):
         sid, _ = self.new_session('mock', segment=1)
         start = len(self.active_messages(sid))
         self.turn(sid, FIRST)
         self.assertEqual(self.events(sid, 'CompactionSummary'), [])
         self.assertEqual(self.calls(sid)[-1]['input_entry_count'], start + 1)
         self.turn(sid, LATEST)
-        self.compact(sid)  # Do not depend on when speculative summaries are scheduled.
+        self.assertEqual(self.events(sid, 'CompactionSummaryStarted'), [])
+        self.compact(sid)
         chats = self.provider_posts('/chat/completions')
         [summary] = [r for r in chats if 'Produce compact replacement context' in json.dumps(r)]
         [latest] = [r for r in chats if r is not summary and LATEST in json.dumps(r)]

@@ -11,6 +11,6 @@ pub async fn run(
   observe: impl FnMut(&SessionEvent) + Send,
 ) -> Result<RunOutcome, SessionError> {
   compaction::run_with_boundary(
-    caller, session, executor, control, observe, NoBoundary, &compaction::FailedSpans::default(),
+    caller, session, executor, control, observe, NoBoundary,
   ).await
 }

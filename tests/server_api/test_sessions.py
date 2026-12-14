@@ -575,32 +575,37 @@ class SessionsTests(ServerTestCase):
     def test_cutover_summarizes_remaining_spans_with_bounded_parallelism(self):
         sid = self.api("POST", "/api/sessions", {
             "provider": "mock", "cwd": str(self.root), "metadata": {},
-            # No span reaches this size, so nothing is summarized in the background.
             "config": {"model": "test", "stream": True, "tools": [], "run": {"tools": "Serial"},
                        "compaction": {"trigger_tokens": 100000, "target_tokens": 50000,
-                                      "segment_tokens": 1000000}},
+                                      "segment_tokens": 1}},
         }, 201)["session"]["id"]
-        for text in ["first turn", "second turn", "third turn", "fourth turn"]:
+        for text in [f"seed-{n}" for n in range(12)]:
             self.api("POST", f"/api/sessions/{sid}/messages",
                      {"User": {"content": [{"Text": {"text": text}}]}}, 201)
             self.api("POST", f"/api/sessions/{sid}/run", expected=202)
             self.assertEqual(self.wait_finished(sid)["status"]["last_operation"]["outcome"], "Completed")
         self.assertFalse(any("Produce compact replacement context for one span" in json.dumps(request)
                              for request in self.upstream.requests))
-        config = self.api("GET", f"/api/sessions/{sid}")["status"]["config"]
-        config["compaction"]["segment_tokens"] = 1
-        self.api("PATCH", f"/api/sessions/{sid}", {"config": config})
-        # The three closed turns before the last input are still raw. Hold the first batch
-        # to prove the third request cannot start until one of the two slots is released.
+        # Eleven full spans coalesce into eight. Four start concurrently. Delay
+        # the oldest span: the others should keep filling slots without publishing a gap.
         self.upstream.hold_standby_summary = True
+        self.upstream.hold_first_span = "seed-0"
         self.api("POST", f"/api/sessions/{sid}/compact", expected=202)
         for _ in range(200):
-            if self.upstream.standby_summary_requests >= 2:
+            if self.upstream.standby_summary_requests >= 4:
                 break
             time.sleep(.025)
         time.sleep(.15)
-        self.assertEqual(self.upstream.standby_summary_requests, 2)
+        self.assertEqual(self.upstream.standby_summary_requests, 4)
         self.assertFalse(self.upstream.standby_summary_release.is_set())
+        self.upstream.standby_others_release.set()
+        for _ in range(200):
+            if self.upstream.standby_summary_requests == 8:
+                break
+            time.sleep(.025)
+        self.assertEqual(self.upstream.standby_summary_requests, 8)
+        self.assertFalse(any(call['purpose']=='CompactionSummary'
+                             for call in self.api('GET', f'/api/sessions/{sid}/calls')['items']))
         self.upstream.standby_summary_release.set()
         operation = self.wait_finished(sid)["status"]["last_operation"]
         self.assertEqual(operation.get("outcome"), "Completed", operation)
@@ -610,16 +615,20 @@ class SessionsTests(ServerTestCase):
             "page": {"limit": 100, "order": "oldest_first"},
         })["items"]
         self.assertEqual([item["event_type"] for item in events],
-                         ["CompactionSummaryStarted"] * 2 + ["CompactionSummary"] * 2 + ["CompactionSummaryStarted", "CompactionSummary", "ContextCompacted"])
+                         ["CompactionSummaryStarted"] * 8 + ["CompactionSummary"] * 8 + ["ContextCompacted"])
         # They commit in order, each continuing where the one before it ended.
         spans = []
-        self.assertEqual(self.upstream.standby_summary_requests, 3)
+        self.assertEqual(self.upstream.standby_summary_requests, 8)
         for item in (item for item in events if item["event_type"] == "CompactionSummary"):
             value = self.api("GET", f"/api/sessions/{sid}/history/{item['record']['sequence']}")[0]
             summary = value["content"]["value"]
             summary = summary.get("event", summary)["CompactionSummary"]
             spans.append((summary["source_start"], summary["source_end"]))
         self.assertEqual([start for start, _ in spans[1:]], [end for _, end in spans[:-1]])
+        self.assertEqual(spans[-1][1] - spans[0][0], 22)
+        active = json.dumps(self.active_messages(sid))
+        self.assertIn('seed-11', active)
+        self.assertNotIn('seed-10', active)
         # A fork keeps the summaries as context: they stay out of its history, and its later
         # summaries start after them.
         clone = self.api("POST", f"/api/sessions/{sid}/fork", expected=201)["session"]["id"]
@@ -628,7 +637,7 @@ class SessionsTests(ServerTestCase):
         ids = self.api("GET", f"/api/sessions/{clone}/generations/{active['id']}/entries")["items"]
         entries = self.api("GET", f"/api/sessions/{clone}/entries")["items"]
         summaries = [index for index in ids if entries[index]["origin"] == "Summary"]
-        self.assertEqual(len(summaries), 3)
+        self.assertEqual(len(summaries), 8)
         self.assertEqual(active["compaction_cursor"], ids.index(summaries[-1]) + 1)
         history = self.api("GET", f"/api/sessions/{clone}/history?limit=100")["items"]
         in_history = {item["content"]["value"]["id"] for item in history if item["content"]["kind"] == "message"}

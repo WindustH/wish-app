@@ -20,7 +20,7 @@ pub(super) async fn replace_with_upstream(
   observe: &mut (impl FnMut(&SessionEvent) + Send),
   plan: CutoverPlan,
 ) -> Result<(), Failure> {
-  let CutoverPlan { reason, active, context, config, calibration } = plan;
+  let CutoverPlan { reason, active, context, config, calibration, .. } = plan;
   let base = context;
   let fixed = base.fixed_prefix_len();
   let context = base.projection();
