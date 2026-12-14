@@ -92,6 +92,11 @@ return next.commit();
   and atomically switches generation. A no-op does not switch. Only one nontrivial
   plan per tool batch can be staged. A stale plan is rejected rather than blindly
   rebased. The normal compaction policy remains available.
+- When Wish uses local summaries, a successful edit preserves completed background
+  summaries of the unchanged prefix. Reuse stops at the first changed or unverifiable
+  span and never cuts a replay unit. The summaries stay on standby until compaction;
+  the next summary starts at the first uncovered entry. This does not preserve a
+  provider's incremental continuation across a generation switch.
 
 ## Measurement and provider calls
 

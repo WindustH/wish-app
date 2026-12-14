@@ -181,10 +181,13 @@ impl Edits {
     }) {
       return Err("unsettled context tool");
     }
-    let candidate = plan.view.build(&base, end).map_err(|_| "invalid replay unit")?;
+    let mut candidate = plan.view.build(&base, end).map_err(|_| "invalid replay unit")?;
     model.validate_request(&candidate.request()).await.map_err(|_| "invalid provider replay")?;
     if control.is_cancelled() || slot.get_descriptor().pending_selection.is_some() {
       return Err("cancelled or selection pending");
+    }
+    if !model.supports_upstream_compaction() && session.get_config().compaction.is_some() {
+      candidate.retain_standby_prefix();
     }
     session
       .commit_context(candidate, CommitMode::Exact)

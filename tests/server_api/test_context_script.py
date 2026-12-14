@@ -135,6 +135,57 @@ class ContextScriptTests(ServerTestCase):
         self.invoke(sid, 'await context.snapshot().compact()', 'unavailable')
         self.assertEqual(self.invoke(sid, 'return [state.value,context.capabilities().generation]'), [7, 0])
 
+    def test_edit_preserves_only_closed_unchanged_standby_prefix(self):
+        sid = self.api('POST', '/api/sessions', {
+            'provider': 'mock', 'cwd': str(self.root), 'tools': {'context': True},
+            'config': {'model': 'preempt-tools', 'stream': False, 'tools': [], 'run': {'tools': 'Serial'},
+                       'compaction': {'trigger_tokens': 100000, 'target_tokens': 50000, 'segment_tokens': 1}},
+        }, 201)['session']['id']
+        path = f'/api/sessions/{sid}'
+
+        def generation(status):
+            rows = self.api('GET', path+'/generations?view=summary')['items']
+            row, = [g for g in rows if g['status'] == status]
+            return row, self.api('GET', path+f"/generations/{row['id']}/entries")['items']
+
+        def finish():
+            op = self.wait_finished(sid, drain_queue=True, timeout=12)['status']['last_operation']
+            self.assertEqual(op['outcome'], 'Completed', op)
+
+        for i in range(6):
+            self.api('POST', path+'/input', {'text': f'turn-{i}'}, 202)
+            finish()
+        _, old = generation('Standby')
+        entries = self.api('GET', path+'/entries')['items']
+        summaries = [i for i in old if entries[i]['origin'] == 'Summary']
+        self.assertGreaterEqual(len(summaries), 3)
+        self.preempt_calls(sid, [{'name': 'context', 'arguments': {'code': '''
+            const c=context.snapshot();
+            return c.without(c.findUnique(e=>e.text==='turn-2')).commit();
+        '''}}])
+        finish()
+        active, raw = generation('Active')
+        standby, reused = generation('Standby')
+        self.assertEqual(reused, old[:old.index(summaries[2])])
+        self.assertFalse(set(summaries) & set(raw))
+        entries = self.api('GET', path+'/entries')['items']
+        tail = next(n for n, i in enumerate(raw) if 'turn-3' in json.dumps(entries[i]))
+        self.assertEqual(standby['source'], [active['id'], tail])
+        self.assertEqual(standby['compaction_cursor'], len(reused))
+        # The next summary must cover the edited tail, not re-request turns 0/1.
+        self.stop()
+        self.start()
+        self.api('POST', path+'/input', {'text': 'continue'}, 202)
+        finish()
+        next_standby, extended = generation('Standby')
+        self.assertEqual(extended[:len(reused)], reused)
+        self.assertGreater(next_standby['source'][1], tail)
+        self.api('POST', path+'/compact', expected=202)
+        finish()
+        _, compacted = generation('Active')
+        self.assertEqual(compacted[:len(reused)], reused)
+        self.assertFalse(set(summaries[2:]) & set(compacted))
+
     def test_steer_during_measurement_survives_edit(self):
         sid = self.create(provider='responses')
         path = f'/api/sessions/{sid}'
