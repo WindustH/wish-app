@@ -317,7 +317,7 @@ class RuntimeAccess(ServerTestCase):
         for extra in [dict(attachments=[]), dict(references=[]), dict(mode=None),
                       dict(role='system'), dict(mode='immediate')]:
             self.app(path+'input', dict(payload('rejected'), **extra), 400)
-        self.assertEqual(self.api('GET', '/api/'+path)['status']['queue_count'], 0)
+        self.assertEqual(self.api('GET', f'/api/sessions/{sid}')['status']['queue_count'], 0)
         body = payload('same user metadata is not the same principal', 'queue')
         unscoped = dict(body, metadata={'origin': {'type': 'application', 'name': 'test'}, 'data': None})
         self.api('POST', '/api/'+path+'input', unscoped, 202)
