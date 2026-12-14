@@ -2,7 +2,7 @@
 //! actually consumed. Delivery's claim and a successful POST aren't consumption.
 use super::SessionSlot;
 use crate::{
-  application::runtime_access::{self, Caller},
+  application::runtime_access::{Binding, Caller},
   session::InputMode,
   task::RunSteers,
 };
@@ -47,29 +47,22 @@ impl SessionSlot {
   /// Disk reads are outside those locks. A cancelled operation has no authority.
   pub(in crate::application) fn run_view(&self, caller: Option<&Caller>) -> Value {
     let guard = self.control.lock().unwrap();
-    let mut run = guard.as_ref().filter(|c| !c.is_cancelled()).and_then(|c| c.run);
+    let run = guard.as_ref().filter(|c| !c.is_cancelled()).and_then(|c| c.run);
     let Some(caller) = caller else {
       return json!({"run":run});
     };
-    let bindings = self.bindings.lock().unwrap();
-    if let Some(run) = run.as_mut() {
-      run.input_request_id = run.input_request_id.filter(|id| {
-        bindings.queued.as_ref().is_some_and(|(who, claimed)| who == &caller.scope && claimed == id)
-      });
-    }
-    let mut result = json!({"run":run});
-    if caller.steer {
-      result["steer"] = json!(true);
-      if run.is_some() {
-        let ids: Vec<_> = bindings
-          .steers
-          .iter()
-          .filter_map(|(who, id)| (who == &caller.scope).then_some(*id))
-          .collect();
-        result["steer_request_ids"] = json!(ids);
-      }
-    }
-    result
+    let current = run.map(|run| {
+      let bindings = self.bindings.lock().unwrap();
+      let queued =
+        bindings.queued.as_ref().filter(|(who, _)| who == &caller.scope).map(|(_, id)| id);
+      let steers: Vec<_> = bindings
+        .steers
+        .iter()
+        .filter_map(|(who, id)| (caller.steer && who == &caller.scope).then_some(*id))
+        .collect();
+      json!({"run_id":run.run_id, "input_request_id":queued,"steer_request_ids":steers})
+    });
+    json!({"steer":caller.steer,"run":current})
   }
   pub(super) fn observe_inputs(&self, start: u64, end: u64) {
     let Some(expected) = self.current_run() else { return };
@@ -87,7 +80,7 @@ impl SessionSlot {
       for id in page.items {
         let Ok(Some(entry)) = self.reader.get_entry(*id) else { continue };
         if let Some(mode) = entry.input_mode
-          && let Some((scope, id)) = runtime_access::verified(&self.sender, &entry)
+          && let Some((scope, id)) = Binding::verify(&self.sender, &entry)
         {
           found.push((mode, scope, id));
         }

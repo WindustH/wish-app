@@ -2,7 +2,6 @@
 use crate::application::{
   app::App,
   attachments::{self, Blob, BlobMetadata},
-  input::Input,
   session_commands,
 };
 use crate::server::error::ApiError;
@@ -225,11 +224,9 @@ pub async fn metadata(
 pub(super) async fn input(
   State(app): State<Arc<App>>,
   Path(id): Path<String>,
-  caller: Option<axum::Extension<super::app_access::Caller>>,
-  Json(input): Json<Input>,
+  super::app_access::InputBody(submission): super::app_access::InputBody,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
-  let receipt =
-    session_commands::submit_input(app, id, input, caller.map(|axum::Extension(c)| c)).await?;
+  let receipt = session_commands::submit_input(app, id, submission).await?;
   Ok((StatusCode::ACCEPTED, Json(receipt)))
 }
 

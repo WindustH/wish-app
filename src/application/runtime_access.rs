@@ -1,11 +1,12 @@
-//! Correlation for session-scoped application input. A display name, an input
-//! string, or a request UUID alone never proves that an application submitted it.
+//! Application grants submit typed text input, never a subset of the operator's
+//! attachment/editor schema. The two sources meet only at durable admission.
 use super::{error::ApplicationError, input::Input};
 use crate::{
   protocol::Message,
-  session::{Entry, InputMode, SessionError, SessionSender},
+  session::{Entry, InputMode, SessionSender},
 };
-use serde_json::json;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -27,60 +28,95 @@ impl Caller {
     );
     Self { name, scope, steer }
   }
-  pub(super) fn prepare(&self, input: &mut Input) -> Result<String, ApplicationError> {
-    let mode = input.mode.get_or_insert(InputMode::Queue);
-    if (mode.is_steer() && !self.steer)
-      || input.request_id.is_none()
-      || !input.attachments.is_empty()
-      || !input.references.is_empty()
-    {
-      return Err(ApplicationError::invalid(
-        "application inputs require permitted text mode and a UUID request_id",
-      ));
-    }
-    // Fingerprint the normalized payload before adding the human-readable label.
-    // Renaming the grant must not break retries; changing the credential must.
-    let mut hash = Sha256::new().chain_update(self.scope.as_bytes());
-    serde_json::to_writer(crate::utils::DigestWriter(&mut hash), input)
-      .map_err(ApplicationError::internal)?;
-    input.metadata =
-      json!({"origin":{"type":"application","name":self.name},"data":input.metadata});
-    Ok(hex::encode(hash.finalize()))
-  }
-  pub(super) fn mark(&self, message: &mut Message, digest: &str) {
-    // The marker is outside the untrusted metadata.custom object. Check it
-    // against the atomic Core receipt *and entry ID* before granting a binding.
-    if let Message::User { metadata, .. } = message {
-      metadata["application_receipt"] = json!({"scope":self.scope,"digest":digest});
+}
+fn queue() -> InputMode {
+  InputMode::Queue
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ApplicationInput {
+  request_id: Uuid,
+  #[serde(default = "queue")]
+  mode: InputMode,
+  text: String,
+  #[serde(default)]
+  metadata: Value,
+}
+
+/// The HTTP adapter constructs the variant from verified authority, not body fields.
+pub(crate) enum Submission {
+  Operator(Input),
+  Application(Caller, ApplicationInput),
+}
+pub(super) struct Prepared {
+  pub input: Input,
+  pub receipt: Option<(Uuid, String)>,
+  pub binding: Option<Binding>,
+}
+impl Submission {
+  pub(super) fn prepare(self) -> Result<Prepared, ApplicationError> {
+    match self {
+      Self::Operator(input) => {
+        let receipt = if let Some(raw) = &input.request_id {
+          let id = Uuid::parse_str(raw)
+            .map_err(|_| ApplicationError::invalid("request_id must be a UUID"))?;
+          let digest = crate::storage::blobs::blob_id(
+            &serde_json::to_vec(&input).map_err(ApplicationError::internal)?,
+          );
+          Some((id, digest))
+        } else {
+          None
+        };
+        Ok(Prepared { input, receipt, binding: None })
+      }
+      Self::Application(caller, body) => {
+        if body.mode.is_steer() && !caller.steer {
+          return Err(ApplicationError::invalid("application lacks steer permission"));
+        }
+        // A label change must not break retries. A credential change must not
+        // transfer ownership of a request, even with an identical body and name.
+        let mut hash = Sha256::new().chain_update(caller.scope.as_bytes());
+        serde_json::to_writer(crate::utils::DigestWriter(&mut hash), &body)
+          .map_err(ApplicationError::internal)?;
+        let digest = hex::encode(hash.finalize());
+        let input = Input {
+          text: body.text,
+          request_id: Some(body.request_id.to_string()),
+          mode: body.mode,
+          attachments: Vec::new(),
+          references: Vec::new(),
+          metadata: json!({"origin":{"type":"application","name":caller.name},"data":body.metadata}),
+        };
+        Ok(Prepared {
+          input,
+          receipt: Some((body.request_id, digest.clone())),
+          binding: Some(Binding { scope: caller.scope, digest }),
+        })
+      }
     }
   }
 }
-
-/// Legacy receipts remain idempotent on an exact retry. Never promote a legacy
-/// name-only record to an authenticated live association after token rotation.
-pub(super) fn lookup(
-  sender: &SessionSender,
-  request: Uuid,
+#[derive(Serialize, Deserialize)]
+pub(super) struct Binding {
+  scope: String,
   digest: String,
-  legacy: Option<String>,
-) -> Result<Option<crate::session::EntryId>, SessionError> {
-  match sender.input_receipt(request, digest) {
-    Err(SessionError::InputRequestConflict) => match legacy {
-      Some(legacy) => sender.input_receipt(request, legacy),
-      None => Err(SessionError::InputRequestConflict),
-    },
-    other => other,
-  }
 }
-
-pub(super) fn verified(sender: &SessionSender, entry: &Entry) -> Option<(String, Uuid)> {
-  let Message::User { metadata, .. } = &entry.message else { return None };
-  let marker = metadata.get("application_receipt")?;
-  let scope = marker["scope"].as_str()?;
-  let digest = marker["digest"].as_str()?;
-  if scope.len() != 64 || digest.len() != 64 {
-    return None;
+impl Binding {
+  pub(super) fn mark(self, message: &mut Message) {
+    if let Message::User { metadata, .. } = message {
+      metadata["application_receipt"] = json!(self);
+    }
   }
-  let id = metadata["input_request_id"].as_str()?.parse().ok()?;
-  (sender.input_receipt(id, digest.to_owned()).ok()?? == entry.id).then(|| (scope.to_owned(), id))
+  /// Client metadata or a copied marker cannot establish a binding. Only
+  /// Core's receipt for this exact queued entry is authoritative.
+  pub(super) fn verify(sender: &SessionSender, entry: &Entry) -> Option<(String, Uuid)> {
+    let Message::User { metadata, .. } = &entry.message else { return None };
+    let Self { scope, digest } =
+      serde_json::from_value(metadata.get("application_receipt")?.clone()).ok()?;
+    if scope.len() != 64 || digest.len() != 64 {
+      return None;
+    }
+    let id = metadata["input_request_id"].as_str()?.parse().ok()?;
+    (sender.input_receipt(id, digest).ok()?? == entry.id).then_some((scope, id))
+  }
 }

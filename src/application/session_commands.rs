@@ -1,6 +1,9 @@
 //! Session creation, configuration, input, execution and history mutations.
-use super::input::{self, Input};
 use super::{config::ShellSettings, session::Operation};
+use super::{
+  input,
+  runtime_access::{Prepared, Submission},
+};
 use crate::application::error::{ApplicationError, blocking};
 use crate::application::session_edit;
 use crate::application::{
@@ -439,41 +442,25 @@ pub async fn interrupt(app: Arc<App>, id: String) -> Result<Value, ApplicationEr
 pub async fn submit_input(
   app: Arc<App>,
   id: String,
-  mut input: Input,
-  caller: Option<super::runtime_access::Caller>,
+  submission: Submission,
 ) -> Result<Value, ApplicationError> {
   app.lifecycle.require_open()?;
-  let application_digest = caller.as_ref().map(|c| c.prepare(&mut input)).transpose()?;
+  let Prepared { input, receipt, binding } = submission.prepare()?;
   let slot = app.get_session(&id).await?;
   let publication = slot.publication().await?;
   slot.require_live()?;
-  let mode = input.mode.unwrap_or_default();
+  let mode = input.mode;
   let request_id = input.request_id.clone();
-  let request = if let Some(raw) = &request_id {
-    let id = uuid::Uuid::parse_str(raw)
-      .map_err(|_| ApplicationError::invalid("request_id must be a UUID"))?;
-    let digest = crate::storage::blobs::blob_id(
-      &serde_json::to_vec(&input).map_err(ApplicationError::internal)?,
-    );
-    let (digest, legacy) = match application_digest {
-      Some(scoped) => (scoped, Some(digest)),
-      None => (digest, None),
-    };
+  if let Some((id, digest)) = receipt.clone() {
     let sender = slot.sender.clone();
-    let lookup = digest.clone();
-    if let Some(entry) =
-      blocking(move || Ok(super::runtime_access::lookup(&sender, id, lookup, legacy)?)).await?
-    {
+    if let Some(entry) = blocking(move || Ok(sender.input_receipt(id, digest)?)).await? {
       if mode.is_steer() {
         slot.schedule_input(&app, entry);
       }
       drop(publication);
       return Ok(input_reply(entry, is_first_input(&slot, entry).await, request_id.as_deref()));
     }
-    Some((id, digest))
-  } else {
-    None
-  };
+  }
   // Preserve steer admission checks. Deferred input isn't part of the current selection.
   if mode.is_steer() {
     slot.execution_provider(&app)?;
@@ -493,11 +480,11 @@ pub async fn submit_input(
   };
   let mut message =
     input::message(&app.management, &id, &app.data_dir.blobs(&id), input, policy.as_ref()).await?;
-  if let (Some(caller), Some((_, digest))) = (&caller, &request) {
-    caller.mark(&mut message, digest);
+  if let Some(binding) = binding {
+    binding.mark(&mut message);
   }
   // Queue the message before releasing the foreground wait, so the next model step sees it.
-  let (entry, appended) = slot.enqueue_input(message, mode, request, publication, true).await?;
+  let (entry, appended) = slot.enqueue_input(message, mode, receipt, publication, true).await?;
   if !appended {
     return Ok(input_reply(entry, is_first_input(&slot, entry).await, request_id.as_deref()));
   }

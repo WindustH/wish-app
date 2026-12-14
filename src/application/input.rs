@@ -89,10 +89,9 @@ pub struct Attachment {
 pub struct Input {
   #[serde(default, skip_serializing)]
   pub request_id: Option<String>,
-  // An absent mode is resolved by the authenticated caller, never by client
-  // metadata. Explicit null is still invalid. Preserve old steer fingerprints.
-  #[serde(default, deserialize_with = "explicit_mode", skip_serializing_if = "omit_steer")]
-  pub mode: Option<InputMode>,
+  // Omitted and explicit steer share the same request fingerprint as older clients.
+  #[serde(default, skip_serializing_if = "InputMode::is_steer")]
+  pub mode: InputMode,
   pub text: String,
   #[serde(default)]
   pub attachments: Vec<Attachment>,
@@ -100,12 +99,6 @@ pub struct Input {
   pub references: Vec<InputReference>,
   #[serde(default)]
   pub metadata: Value,
-}
-fn explicit_mode<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<InputMode>, D::Error> {
-  InputMode::deserialize(d).map(Some)
-}
-fn omit_steer(mode: &Option<InputMode>) -> bool {
-  mode.is_none_or(|m| m.is_steer())
 }
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -639,7 +632,7 @@ impl InitialInput {
       directory,
       Input {
         request_id: Some(self.request_id),
-        mode: Some(InputMode::Steer),
+        mode: InputMode::Steer,
         text: self.text,
         attachments,
         references: Vec::new(),
