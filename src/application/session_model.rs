@@ -8,6 +8,7 @@ use super::model_images::{ImageDelivery, InputKinds, InputProjection, MediaStore
 use super::model_media::MediaKinds;
 use crate::application::{
   compaction_item,
+  context::budget::{Reminder, Reminders},
   provider::{ModelClient, Provider},
 };
 use crate::{
@@ -51,6 +52,8 @@ pub struct SessionModel {
   rejected_images: AtomicBool,
   rejected_media: Arc<Mutex<Option<MediaRejection>>>,
   history: TurnHistory,
+  reminders: Reminders,
+  pending_reminder: Mutex<Option<Reminder>>,
   pending: Mutex<Option<turns::Pending>>,
   instruction_observer: Option<super::model_observation::InstructionObserver>,
 }
@@ -76,9 +79,15 @@ impl SessionModel {
       rejected_images: AtomicBool::new(false),
       rejected_media: Default::default(),
       history: Default::default(),
+      reminders: Default::default(),
+      pending_reminder: Default::default(),
       pending: Default::default(),
       instruction_observer: None,
     }
+  }
+  pub(super) fn with_reminders(mut self, reminders: Reminders) -> Self {
+    self.reminders = reminders;
+    self
   }
   pub(super) fn with_media_rejection(mut self, state: Arc<Mutex<Option<MediaRejection>>>) -> Self {
     self.rejected_media = state;
@@ -127,7 +136,11 @@ impl SessionModel {
     }
     Ok(())
   }
-  async fn prepare(&self, request: &Request) -> Result<(Request, InputKinds), Error> {
+  async fn prepare(
+    &self,
+    request: &Request,
+    notice: Option<&Message>,
+  ) -> Result<(Request, InputKinds), Error> {
     let (mut request, included, deliveries) =
       Box::pin(self.prepare_projection(request, InputProjection::Send)).await?;
     // Sending is a durable lifecycle action. The pure projection below never invents
@@ -135,6 +148,7 @@ impl SessionModel {
     if let Some(observer) = &self.instruction_observer {
       request.conversation.extend(Box::pin(observer.record_images(deliveries)).await?);
     }
+    request.conversation.extend(notice.cloned());
     Ok((request, included))
   }
   async fn prepare_projection(
@@ -205,13 +219,14 @@ impl SessionModel {
     &self,
     original: &Request,
     client: &ModelClient,
+    notice: Option<&Message>,
   ) -> Result<CallResponse<<ModelClient as ModelCaller>::Stream>, Error> {
-    let (request, included) = Box::pin(self.prepare(original)).await?;
+    let (request, included) = Box::pin(self.prepare(original, notice)).await?;
     Box::pin(self.record_instructions(original, &request)).await?;
     let result = match Box::pin(client.call(&request)).await {
       // Client has not handed out any event; partial stream failures never enter this branch.
       Err(error) if self.record_rejection(&error, &request.model, included) => {
-        let (request, _) = Box::pin(self.prepare(original)).await?;
+        let (request, _) = Box::pin(self.prepare(original, notice)).await?;
         Box::pin(self.record_instructions(original, &request)).await?;
         Box::pin(client.call(&request)).await
       }
@@ -319,7 +334,7 @@ impl ModelCaller for SessionModel {
       cache: None,
     };
     projected.conversation = request.conversation.clone();
-    let (projected, _) = self.prepare(&projected).await?;
+    let (projected, _) = self.prepare(&projected, None).await?;
     let projected = UpstreamCompactionRequest {
       model: request.model.clone(),
       conversation: projected.conversation,
@@ -349,15 +364,51 @@ impl ModelCaller for SessionModel {
     request: &Request,
     generation: usize,
   ) -> Result<CallResponse<Self::Stream>, Error> {
-    self
+    // This turn only. Side calls, estimates and tool snapshots never get the reminder.
+    let reminder = if let Some(observer) = &self.instruction_observer {
+      self
+        .reminders
+        .prepare(
+          &observer.reader,
+          &self.provider,
+          request,
+          crate::session::GenerationId(generation),
+        )
+        .await
+    } else {
+      None
+    };
+    let response = self
       .provider
       .route(Some(&request.model), &self.sticky_account, |i, a| {
-        self.continue_turn(request, generation, i, self.client(i, a))
+        self.continue_turn(
+          request,
+          generation,
+          i,
+          self.client(i, a),
+          reminder.as_ref().map(|r| &r.message),
+        )
       })
-      .await
+      .await?;
+    *self.pending_reminder.lock().unwrap() = reminder;
+    Ok(response)
   }
   fn checkpoint(&self, messages: &[Message]) -> Option<Box<dyn FnOnce() + Send>> {
-    self.pending.lock().unwrap().take()?.commit(messages, self.history.clone())
+    let checkpoint = self
+      .pending
+      .lock()
+      .unwrap()
+      .take()
+      .and_then(|turn| turn.commit(messages, self.history.clone()));
+    let Some(reminder) = self.pending_reminder.lock().unwrap().take() else {
+      return checkpoint;
+    };
+    Some(Box::new(move || {
+      if let Some(commit) = checkpoint {
+        commit();
+      }
+      reminder.accepted();
+    }))
   }
   async fn call(&self, original: &Request) -> Result<CallResponse<Self::Stream>, Error> {
     self
@@ -365,7 +416,7 @@ impl ModelCaller for SessionModel {
       .route(Some(&original.model), &self.sticky_account, |i, a| {
         let mut client = self.client(i, a);
         client.resources = None;
-        async move { self.call_full(original, &client).await }
+        async move { self.call_full(original, &client, None).await }
       })
       .await
   }

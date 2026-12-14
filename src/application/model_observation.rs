@@ -12,7 +12,7 @@ use std::{
 pub struct InstructionObserver {
   sender: SessionSender,
   events: tokio::sync::broadcast::Sender<Value>,
-  reader: SessionReader,
+  pub(super) reader: SessionReader,
   state: Arc<Mutex<InstructionState>>,
 }
 /// Shared across model wrappers and generation changes in one open session. The cursor

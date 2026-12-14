@@ -77,11 +77,12 @@ impl SessionModel {
     generation: usize,
     slot: usize,
     mut client: ModelClient,
+    notice: Option<&Message>,
   ) -> Result<CallResponse<<Self as ModelCaller>::Stream>, Error> {
     self.pending.lock().unwrap().take();
     let Some(protocol) = self.incremental_protocol(original.stream) else {
       client.turn = None;
-      return self.call_full(original, &client).await;
+      return self.call_full(original, &client, notice).await;
     };
     let (mut logical, _, deliveries) =
       self.prepare_projection(original, InputProjection::Inspect).await?;
@@ -89,7 +90,7 @@ impl SessionModel {
     if deliveries.iter().any(|d| d.reason.is_some()) {
       self.history.0.lock().unwrap().take();
       client.turn = None;
-      return self.call_full(original, &client).await;
+      return self.call_full(original, &client, notice).await;
     }
     let messages = std::mem::take(&mut logical.conversation);
     let controls = digest(&logical);
@@ -133,7 +134,11 @@ impl SessionModel {
         .previous
         .as_ref()
         .map_or(InputProjection::Send, |(_, n)| InputProjection::SendSuffix(*n));
-      let (request, included, deliveries) = self.prepare_projection(original, projection).await?;
+      let (mut request, included, deliveries) =
+        self.prepare_projection(original, projection).await?;
+      // A snapshot advisory goes only on the wire. A successful cursor already
+      // contains it; local prefix hashes and suffix offsets count stored messages.
+      request.conversation.extend(notice.cloned());
       if let Some(observer) = &self.instruction_observer {
         observer.record_images(deliveries).await?;
       }
@@ -158,7 +163,7 @@ impl SessionModel {
             && code.as_deref() == Some("thread_unsupported_request") =>
         {
           client.turn = None;
-          return self.call_full(original, &client).await;
+          return self.call_full(original, &client, notice).await;
         }
         Err(err) if attempt.previous.is_some() && protocol.stale(&err) => {
           attempt.previous = None;
@@ -183,11 +188,11 @@ impl SessionModel {
             tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
           }
           client.turn = None;
-          return self.call_full(original, &client).await;
+          return self.call_full(original, &client, notice).await;
         }
         Err(error) if self.record_rejection(&error, &request.model, included) => {
           client.turn = None;
-          return self.call_full(original, &client).await;
+          return self.call_full(original, &client, notice).await;
         }
         Err(error) => return Err(self.with_model_context(error, &request.model)),
       }

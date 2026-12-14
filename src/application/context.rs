@@ -1,5 +1,6 @@
 //! Host policy for model-authored context views. No worker can supply a role,
 //! provider, storage key, raw message or authority to publish a generation.
+pub(super) mod budget;
 mod edit;
 mod state;
 use super::{session::SessionSlot, session_model::SessionModel};
@@ -145,7 +146,14 @@ impl Workspace {
         break;
       }
     }
+    let budget = budget::Budget::read(
+      &slot.reader,
+      &provider,
+      &base.projection().settings.model,
+      base.generation(),
+    );
     let capability = json!({
+        "budget":budget,
         "upstreamCompaction":model.supports_upstream_compaction(),
         "upstreamTokenCount":provider.client.get_token_count_protocol().is_some(),
         "incremental":model.incremental_protocol(base.projection().settings.stream).is_some(),

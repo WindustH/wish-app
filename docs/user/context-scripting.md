@@ -6,6 +6,8 @@ new sessions. An operator can also send `{"context":true}` to the session's `PUT
 /api/sessions/{id}/tools` endpoint while idle. The tool is available on Linux x86-64
 and arm64, with the same worker requirements as `script`.
 
+Call `context` directly, not through the CLI or `wish.call`. For example,
+`{"code":"return context.capabilities().budget"}` reads the model's context budget.
 The tool accepts an async JavaScript function body in `code`. Every invocation has
 its own isolated worker with `context`, `state`, `assert` and `console.log`, but **no**
 `fs`, `wish`, shell, Node, network, module loader or environment access. Only returned
@@ -96,6 +98,22 @@ return next.commit();
   never start summary work. If an earlier cutover left completed summaries on standby,
   only contiguous, verified spans of the unchanged prefix can be reused. This does not
   preserve a provider's incremental continuation across a generation switch.
+
+## Context budget reminders
+
+When `context` is available, Wish appends a brief reminder to the next conversation
+request at 85% and 95% of the earlier of the automatic compaction trigger and the model
+window. A jump into the higher band sends just one reminder. These are request-only
+notices, not new user messages, edits, or instructions to compact automatically. Each
+band is announced at most once for the current generation, model and limits in an open
+session. Compaction and context edits start a new generation.
+
+`context.capabilities().budget` reports `windowTokens` (configured model window or
+catalog value), `triggerTokens` and `lastInputTokens`. Unknown or disabled fields
+are `null`. Input is the last completed physical request in the active generation for
+this model, not a sum across calls or a count of the next prompt. Without reported
+usage, the reminder labels a local estimate. Without either limit, there is no reminder.
+This feature never calls a provider count endpoint or changes compaction thresholds.
 
 ## Measurement and provider calls
 

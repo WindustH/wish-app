@@ -188,6 +188,7 @@ impl SessionSlot {
       decorate,
     )
     .with_media_rejection(self.rejected_media.clone())
+    .with_reminders(self.reminders.clone())
     .with_history(
       self.sender.clone(),
       self.reader.clone(),

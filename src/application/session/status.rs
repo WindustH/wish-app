@@ -7,7 +7,7 @@ use crate::{
   session::{
     GenerationId, LastRun, RunOutcome, Session, SessionConfig, SessionEvent, SessionPhase,
     SessionState,
-    statistics::{ModelCallPurpose, ModelCallStatus},
+    statistics::{ModelCallPurpose, ModelCallRecord, ModelCallStatus},
   },
 };
 use serde::Serialize;
@@ -372,10 +372,17 @@ fn context_tokens(session: &Session) -> Option<u64> {
   latest_context_tokens(&session.reader().get_model_calls(), active, model)
 }
 fn latest_context_tokens(
-  calls: &crate::storage::ReadList<crate::session::statistics::ModelCallRecord>,
+  calls: &crate::storage::ReadList<ModelCallRecord>,
   active: GenerationId,
   model: &str,
 ) -> Option<u64> {
+  latest_context_call(calls, active, model)?.last_request_input_tokens
+}
+pub(in crate::application) fn latest_context_call(
+  calls: &crate::storage::ReadList<ModelCallRecord>,
+  active: GenerationId,
+  model: &str,
+) -> Option<std::sync::Arc<ModelCallRecord>> {
   for position in (0..calls.len().ok()?).rev() {
     let Some(call) = calls.get(position).ok()? else { continue };
     if call.generation != active {
@@ -385,7 +392,7 @@ fn latest_context_tokens(
       && call.purpose == ModelCallPurpose::Conversation
       && matches!(call.status, ModelCallStatus::Completed)
     {
-      return call.last_request_input_tokens;
+      return Some(call);
     }
   }
   None

@@ -26,7 +26,9 @@ class ContextWire(Upstream):
         else:
             item = {'type': 'message', 'role': 'assistant',
                     'content': [{'type': 'output_text', 'text': 'next'}]}
-        self.reply({'id': f'resp-{index}', 'status': 'completed', 'store': True, 'output': [item]})
+        used = getattr(self.server, 'reported_input', None)
+        usage = {} if used is None else {'usage': {'input_tokens': used, 'output_tokens': 2}}
+        self.reply({'id': f'resp-{index}', 'status': 'completed', 'store': True, 'output': [item], **usage})
 
 
 @unittest.skipUnless(platform.system() == 'Linux' and platform.machine() in ('x86_64', 'aarch64'),
@@ -71,6 +73,97 @@ class ContextScriptTests(ServerTestCase):
             '''), 1)
             self.api('PUT', path, {'context': False})
             self.assertNotIn('context', names())
+
+    def budget_session(self, *, window=None, trigger=None, enabled=True, incremental=False):
+        cfg = self.api('GET', '/api/config')
+        provider = cfg['config']['providers']['responses']
+        if incremental:
+            provider['incremental'] = 'responses'
+        if window:
+            provider['models'] = {'test': window}
+        self.api('PUT', '/api/config', cfg)
+        config = {'model': 'test', 'stream': False, 'tools': [], 'run': {'tools': 'Serial'}}
+        if trigger:
+            config['compaction'] = {'trigger_tokens': trigger, 'target_tokens': trigger//2, 'segment_tokens': 5000}
+        return self.api('POST', '/api/sessions', {'provider': 'responses', 'cwd': str(self.root),
+                        'config': config, 'tools': {'context': enabled}}, 201)['session']['id']
+
+    def budget_turn(self, sid, tokens, text='next', code=None):
+        self.upstream.reported_input = tokens
+        self.upstream.context_code = code
+        self.api('POST', f'/api/sessions/{sid}/input', {'text': text}, 202)
+        result = self.wait_finished(sid, drain_queue=True, timeout=12)
+        self.assertEqual(result['status']['last_operation']['outcome'], 'Completed')
+        return self.upstream.requests[-1]
+
+    def test_budget_advisory_is_a_one_turn_suffix_and_does_not_break_incremental(self):
+        sid = self.budget_session(window={'context_window_tokens': 200000, 'context_window': 300000},
+                                  trigger=100000, incremental=True)
+        marker = 'Context budget at this turn'
+        first = self.budget_turn(sid, 84999)
+        self.assertNotIn(marker, json.dumps(first))
+        self.assertIn('return context.capabilities().budget', json.dumps(first['input']))
+        self.assertNotIn(marker, json.dumps(self.budget_turn(sid, 85000)))
+        warned = self.budget_turn(sid, 90000)
+        self.assertEqual(warned['previous_response_id'], 'resp-2')
+        self.assertEqual([item['role'] for item in warned['input']], ['user', 'developer'])
+        note = json.dumps(warned['input'][-1])
+        for part in [marker, '85000', 'model window 200000', 'trigger 100000', 'limit 15000']:
+            self.assertIn(part, note)
+        regular = self.budget_turn(sid, 95000)
+        self.assertEqual(regular['previous_response_id'], 'resp-3')
+        self.assertEqual(len(regular['input']), 1)
+        self.assertNotIn(marker, json.dumps(regular))
+        warned_again = self.budget_turn(sid, 97000)
+        self.assertIn('95000', json.dumps(warned_again['input'][-1]))
+        self.assertNotIn(marker, json.dumps(self.budget_turn(sid, 98000)))
+        self.assertNotIn(marker, json.dumps(self.active_messages(sid)))
+        self.assertNotIn(marker, json.dumps(self.api('GET', f'/api/sessions/{sid}/entries')))
+        self.assertEqual(len(self.upstream.requests), 6, 'no provider counting or extra model calls')
+
+    def test_budget_limits_visible_from_tool_and_warning_rearms_after_edit(self):
+        sid = self.budget_session(window={'context_window': 100000})
+        self.budget_turn(sid, 90000, 'old')
+        follow = self.budget_turn(sid, 92000, 'check', 'return context.capabilities().budget')
+        warned = self.upstream.requests[-2]['input'][-1]
+        self.assertIn('trigger off', json.dumps(warned))
+        self.assertIn('model window 100000', json.dumps(warned))
+        output = next(p['output'] for p in follow['input'] if p.get('type') == 'function_call_output')
+        self.assertEqual(json.loads(output)['result'], {'windowTokens': 100000, 'triggerTokens': None,
+                                                       'lastInputTokens': 92000})
+        self.assertNotIn('Context budget at this turn', json.dumps(follow))
+        self.budget_turn(sid, 90000, 'edit', 'const c=context.snapshot();return c.without(c.findUnique(e=>e.text==="old")).commit()')
+        self.assertNotIn('Context budget at this turn', json.dumps(self.upstream.requests[-1]))
+        self.assertIn('Context budget at this turn', json.dumps(self.budget_turn(sid, 91000)))
+
+    def test_budget_uses_smaller_window_and_waits_for_complete_tool_result(self):
+        sid = self.budget_session(window={'context_window': 100000}, trigger=150000, incremental=True)
+        follow = self.budget_turn(sid, 96000, 'inspect', 'return context.capabilities().budget')
+        self.assertEqual(follow['previous_response_id'], 'resp-1')
+        result, advisory = follow['input']
+        self.assertEqual(result['type'], 'function_call_output')
+        self.assertEqual(json.loads(result['output'])['result']['lastInputTokens'], 96000)
+        self.assertEqual(advisory['role'], 'developer')
+        self.assertIn('limit 4000', json.dumps(advisory))
+        self.assertNotIn('Context budget at this turn', json.dumps(self.budget_turn(sid, 97000)))
+        self.assertEqual(len(self.upstream.requests), 3)
+
+    def test_no_budget_advisory_without_grant_or_limit(self):
+        for sid in [self.budget_session(), self.budget_session(trigger=100000, enabled=False)]:
+            self.budget_turn(sid, 96000)
+            follow = self.budget_turn(sid, 96000)
+            self.assertNotIn('Context budget at this turn', json.dumps(follow))
+
+    def test_budget_warning_distinguishes_missing_window_and_usage(self):
+        sid = self.budget_session(trigger=100000)
+        self.budget_turn(sid, 86000)
+        warned = self.budget_turn(sid, 87000)
+        self.assertIn('model window unknown', json.dumps(warned))
+        self.assertIn('trigger 100000', json.dumps(warned))
+        other = self.budget_session(window={'context_window_tokens': 20000})
+        estimated = self.budget_turn(other, None, 'x' * 90000)
+        self.assertIn('estimated current input', json.dumps(estimated['input'][-1]))
+        self.assertNotIn('provider-reported', json.dumps(estimated['input'][-1]))
 
     def test_anchors_diff_publication_and_restart(self):
         sid = self.enabled()
