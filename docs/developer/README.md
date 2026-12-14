@@ -21,10 +21,14 @@ cargo clippy --all-targets
 cargo build --release
 ```
 
-`wish-app` keeps no inline unit tests inside `src/`; integration tests, protocol conformance checks, and import-boundary validation live in the sibling `wish-test` repository:
+App tests, mocks, temporary-crate fixtures and import checks live in the isolated
+[`tests/`](../../tests/README.md) module, not in `src/`. The runtime source for
+white-box checks is located from the locked Cargo graph.
 
 ```sh
-python3 ../wish-test/tools/check_architecture.py
+python3 -B tests/run.py --list
+python3 -B tests/run.py server_api -k compaction
+python3 -B tests/tools/check_architecture.py
 ```
 
 Serialized types under Core’s `src/session/` and `protocol/src/protocol/` are part of the on-disk database format. Any breaking change to stored fields, enum variants, or SQLite schemas requires a matching step under `src/migration/`.

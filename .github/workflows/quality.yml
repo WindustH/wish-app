@@ -3,22 +3,16 @@ on:
   push:
   pull_request:
   workflow_dispatch:
-    inputs:
-      test_repository:
-        description: Optional repository containing the external wish-test suite
-        type: string
-      test_ref:
-        description: Compatible wish-test revision
-        type: string
-        default: main
 permissions:
   contents: read
 jobs:
   backend:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 55
     env:
       CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CHROME: /usr/bin/google-chrome
     steps:
       - uses: actions/checkout@v7
         with:
@@ -38,36 +32,19 @@ jobs:
       - name: Build
         working-directory: wish-app
         run: cargo build --locked
-      - uses: actions/checkout@v7
-        if: ${{ inputs.test_repository != '' || vars.WISH_TEST_REPOSITORY != '' }}
+      - uses: actions/setup-node@v7
         with:
-          repository: ${{ inputs.test_repository || vars.WISH_TEST_REPOSITORY }}
-          ref: ${{ inputs.test_ref || vars.WISH_TEST_REF || 'main' }}
-          path: wish-test
+          node-version: '22.19.0'
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-      - name: Local media fixture dependencies
-        if: ${{ inputs.test_repository != '' || vars.WISH_TEST_REPOSITORY != '' }}
+      - name: Install local test dependencies
+        working-directory: wish-app
         run: |
           python3 -m pip install Pillow
           sudo apt-get update
-          sudo apt-get install -y ffmpeg poppler-utils
-      - name: Locate the runtime for external source-level tests
-        if: ${{ inputs.test_repository != '' || vars.WISH_TEST_REPOSITORY != '' }}
+          sudo apt-get install -y ffmpeg poppler-utils zsh tmux
+          cargo fetch --locked --manifest-path tests/tools/core_dsm/Cargo.toml
+      - name: Engine, architecture, HTTP, extension and media regressions
         working-directory: wish-app
-        run: |
-          manifest=$(cargo metadata --format-version 1 --locked | jq -er '.packages[] | select(.name=="wish-core") | .manifest_path')
-          echo "WISH_CORE_REPO=$(dirname "$manifest")" >> "$GITHUB_ENV"
-      - name: Architecture boundaries
-        if: ${{ inputs.test_repository != '' || vars.WISH_TEST_REPOSITORY != '' }}
-        working-directory: wish-test
-        env:
-          WISH_APP_REPO: ${{ github.workspace }}/wish-app
-        run: python3 tools/check_architecture.py
-      - name: External integration and black-box checks
-        if: ${{ inputs.test_repository != '' || vars.WISH_TEST_REPOSITORY != '' }}
-        working-directory: wish-test
-        env:
-          WISH_APP_REPO: ${{ github.workspace }}/wish-app
-        run: python3 run_tests.py core_engine server_api extensions library_media -q
+        run: python3 -B tests/run.py -q

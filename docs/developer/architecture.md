@@ -30,7 +30,7 @@ Before touching configuration or databases, `server::run` handles `--help`, `--v
 
 ## Module layering
 
-`wish-test/wish_test/architecture.py` parses imports across `src/` so higher orchestration never leaks into lower layers and HTTP handlers never bypass application services:
+`tests/wish_test/architecture.py` parses imports across `src/` so higher orchestration never leaks into lower layers and HTTP handlers never bypass application services:
 
 ```text
 HTTP / SSE / CLI
