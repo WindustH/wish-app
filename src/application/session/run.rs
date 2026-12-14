@@ -309,6 +309,7 @@ impl SessionSlot {
     self.schedule_epoch.fetch_add(1, Ordering::SeqCst);
     if let Some(control) = self.control.lock().unwrap().as_ref() {
       control.cancel();
+      self.bindings.lock().unwrap().clear();
       true
     } else {
       false
@@ -500,6 +501,7 @@ impl SessionSlot {
     result: Result<RunOutcome, SessionError>,
   ) -> bool {
     let run = self.control.lock().unwrap().take().and_then(|c| c.run);
+    self.bindings.lock().unwrap().clear();
     if result.is_err()
       && !session.get_state().is_stable()
       && let Err(error) = session.settle_interrupted()

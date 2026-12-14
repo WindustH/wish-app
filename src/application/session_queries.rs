@@ -117,8 +117,12 @@ pub async fn get(app: Arc<App>, id: String) -> Result<Value, ApplicationError> {
   let slot = app.get_session(&id).await?;
   blocking(move || slot.describe_relationships()).await
 }
-pub async fn current_run(app: Arc<App>, id: String) -> Result<Value, ApplicationError> {
-  Ok(json!({"run": app.get_session(&id).await?.current_run()}))
+pub async fn current_run(
+  app: Arc<App>,
+  id: String,
+  caller: Option<super::runtime_access::Caller>,
+) -> Result<Value, ApplicationError> {
+  Ok(app.get_session(&id).await?.run_view(caller.as_ref()))
 }
 pub async fn environment(app: Arc<App>, id: String) -> Result<Value, ApplicationError> {
   Ok(json!(app.get_session(&id).await?.aliases.snapshot()))

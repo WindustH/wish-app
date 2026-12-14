@@ -34,6 +34,7 @@ pub(crate) mod peer_commands;
 pub(crate) mod presets;
 pub(crate) mod provider;
 pub(crate) mod provider_operations;
+pub(crate) mod runtime_access;
 pub(crate) mod runtime_status;
 pub(crate) mod sampling;
 pub(crate) mod script;

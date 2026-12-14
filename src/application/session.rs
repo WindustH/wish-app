@@ -7,6 +7,7 @@
 //! - `status` keeps the status the API reports, and turns engine events into web events;
 //! - `selection` changes provider and model, now or at an operation's next boundary;
 //! - `tools` holds the built-in tools and the switches that decide which a session has.
+mod bindings;
 mod live;
 mod run;
 pub mod selection;
@@ -225,6 +226,7 @@ pub struct SessionSlot {
   observation: Mutex<status::ObservationState>,
   /// The running operation's, while one runs.
   control: Mutex<Option<ExecutionControl>>,
+  bindings: Mutex<bindings::Bindings>,
   // Serializes admission, new app input, cancellation, stop, and real operation settlement.
   delivery: Mutex<run::DeferredDelivery>,
 }
@@ -289,6 +291,7 @@ impl SessionSlot {
     let status = Mutex::new(status);
     let delivery = run::DeferredDelivery::reopened(&session)?;
     let (events, _) = broadcast::channel(256);
+    let bindings = Mutex::new(bindings::Bindings::new(shell_config.run_steers.clone()));
     let slot = Arc::new_cyclic(|slot| Self {
       tools: SessionTools::new(slot.clone(), shell_config, &session, &descriptor.id),
       descriptor: Arc::new(RwLock::new(descriptor)),
@@ -318,6 +321,7 @@ impl SessionSlot {
       status,
       observation: Default::default(),
       control: Mutex::new(None),
+      bindings,
       delivery: Mutex::new(delivery),
     });
     if acquired_temp_dir || alias_notice {

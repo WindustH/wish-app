@@ -183,6 +183,9 @@ impl SessionSlot {
   /// Follows an engine event: the status, the live preview, and the event's web form to live
   /// clients. A phase change is saved to the index.
   pub fn observe(self: &std::sync::Arc<Self>, event: &SessionEvent) {
+    if let SessionEvent::InputsConsumed { queue_start, queue_end } = event {
+      self.observe_inputs(*queue_start, *queue_end);
+    }
     if let SessionEvent::ModelStream(StreamEvent::Recovering { attempt, .. }) = event {
       let descriptor = self.get_descriptor();
       let _ = self.global_events.send(json!({

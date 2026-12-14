@@ -737,9 +737,17 @@ impl TaskManager {
       .kill_on_drop(true);
     builder
       .envs(self.inner.config.live_env.read().unwrap_or_else(|error| error.into_inner()).iter());
-    builder.env_remove("WISH_RUN_ID").env_remove("WISH_INPUT_REQUEST_ID");
+    builder
+      .env_remove("WISH_RUN_ID")
+      .env_remove("WISH_INPUT_REQUEST_ID")
+      .env_remove("WISH_STEER_REQUEST_IDS");
     if let Some(run) = control.run {
       builder.env("WISH_RUN_ID", run.run_id.to_string());
+      if let Some(snapshot) = self.inner.config.run_steers.read().unwrap().as_ref()
+        && snapshot.run_id == run.run_id
+      {
+        builder.env("WISH_STEER_REQUEST_IDS", &snapshot.ids);
+      }
       if let Some(input) = run.input_request_id {
         builder.env("WISH_INPUT_REQUEST_ID", input.to_string());
       }

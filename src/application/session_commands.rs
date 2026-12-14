@@ -439,13 +439,15 @@ pub async fn interrupt(app: Arc<App>, id: String) -> Result<Value, ApplicationEr
 pub async fn submit_input(
   app: Arc<App>,
   id: String,
-  input: Input,
+  mut input: Input,
+  caller: Option<super::runtime_access::Caller>,
 ) -> Result<Value, ApplicationError> {
   app.lifecycle.require_open()?;
+  let application_digest = caller.as_ref().map(|c| c.prepare(&mut input)).transpose()?;
   let slot = app.get_session(&id).await?;
   let publication = slot.publication().await?;
   slot.require_live()?;
-  let mode = input.mode;
+  let mode = input.mode.unwrap_or_default();
   let request_id = input.request_id.clone();
   let request = if let Some(raw) = &request_id {
     let id = uuid::Uuid::parse_str(raw)
@@ -453,9 +455,15 @@ pub async fn submit_input(
     let digest = crate::storage::blobs::blob_id(
       &serde_json::to_vec(&input).map_err(ApplicationError::internal)?,
     );
+    let (digest, legacy) = match application_digest {
+      Some(scoped) => (scoped, Some(digest)),
+      None => (digest, None),
+    };
     let sender = slot.sender.clone();
     let lookup = digest.clone();
-    if let Some(entry) = blocking(move || Ok(sender.input_receipt(id, lookup)?)).await? {
+    if let Some(entry) =
+      blocking(move || Ok(super::runtime_access::lookup(&sender, id, lookup, legacy)?)).await?
+    {
       if mode.is_steer() {
         slot.schedule_input(&app, entry);
       }
@@ -483,8 +491,11 @@ pub async fn submit_input(
   } else {
     None
   };
-  let message =
+  let mut message =
     input::message(&app.management, &id, &app.data_dir.blobs(&id), input, policy.as_ref()).await?;
+  if let (Some(caller), Some((_, digest))) = (&caller, &request) {
+    caller.mark(&mut message, digest);
+  }
   // Queue the message before releasing the foreground wait, so the next model step sees it.
   let (entry, appended) = slot.enqueue_input(message, mode, request, publication, true).await?;
   if !appended {

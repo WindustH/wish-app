@@ -278,7 +278,9 @@ impl Terminal {
     for (key, value) in config.live_env.read().map_err(io_error)?.iter() {
       command.env(key, value);
     }
-    command.env_remove("WISH_TASK_ID");
+    for key in ["WISH_TASK_ID", "WISH_RUN_ID", "WISH_INPUT_REQUEST_ID", "WISH_STEER_REQUEST_IDS"] {
+      command.env_remove(key);
+    }
     command.env_remove("TMUX");
     command.env_remove("TMUX_PANE");
     command.env_remove("ZELLIJ");

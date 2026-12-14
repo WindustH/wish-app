@@ -50,6 +50,14 @@ pub fn is_runnable(path: &Path) -> bool {
   platform::is_executable_file(path)
 }
 
+/// Only session commands belonging to this chat run inherit its consumed steer IDs.
+/// Unlike aliases these must not be passed to interactive terminals or unrelated tasks.
+#[derive(Debug)]
+pub(crate) struct RunSteers {
+  pub run_id: uuid::Uuid,
+  pub ids: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct TaskConfig {
   /// Read at each start, so replacing it reaches the next command of every tool sharing it.
@@ -58,6 +66,7 @@ pub struct TaskConfig {
   pub capture_dir: PathBuf,
   /// Overrides on top of the application's inherited environment.
   pub env: BTreeMap<String, String>,
+  pub(crate) run_steers: Arc<RwLock<Option<RunSteers>>>,
   pub live_env: Arc<RwLock<BTreeMap<String, String>>>,
   pub soft_timeout: Duration,
   pub inline_bytes: usize,
@@ -73,6 +82,7 @@ impl TaskConfig {
       capture_dir: capture_dir.into(),
       env: BTreeMap::new(),
       live_env: Default::default(),
+      run_steers: Default::default(),
       soft_timeout: Duration::from_secs(10),
       inline_bytes: 64 * 1024,
       poll_bytes: 64 * 1024,

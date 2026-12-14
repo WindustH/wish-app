@@ -43,11 +43,32 @@ Generate a bearer with `wish_app_` followed by 32 cryptographically random bytes
 
 Only the listed actions on that exact `/api/sessions/{id}` are allowed:
 
-- `input`: `POST /input`, text only, `mode:"queue"` and UUID `request_id` required. Repeat exactly the same payload and ID after an uncertain response. The server stores application origin in `metadata.custom.origin` and client metadata in `metadata.custom.data` without adding text. Metadata alone is not authorization.
-- `current_run`: `GET /runs/current` returns `{"run":null}` or `{"run":{"run_id":"…","input_request_id":"…"}}`. Only a claimed queued input with a request ID has a non-null input ID. Shell commands receive `WISH_RUN_ID` and, when present, `WISH_INPUT_REQUEST_ID`. A background process can outlive a run: compare both with the live query before acting.
-- `run`: `POST /run`; `events`: `GET /events` (session SSE); `history`: `GET /history`. Grant reads separately: these may expose the entire conversation.
+- `input`: `POST /input`, text only. Send a UUID `request_id`. **An application defaults to `mode:"queue"`**, even with steer permission. A queued input waits for its own FIFO run. A new input can start an idle session; already paused deferred work stays subject to the normal resume rules.
+- `steer`: modifier for `input`, never a standalone permission. Only an explicit `mode:"steer"` with both grants requests insertion at the next eligible boundary. It can start an idle session. It does not kill a model call, split a tool/result pair, clear the queue or replace the run's claimed input. A long tool can yield to the background under the session's normal `background_tools_on_input` policy; otherwise steering waits for the tool batch. Several arrivals may be consumed together. If the run settles first, a pending steer can start a subsequent run.
+- `current_run`: `GET /runs/current` returns `{"run":null}` or `{"run":{"run_id":"…","input_request_id":"…"}}`. For an application, `input_request_id` is null until the engine consumes **that credential's** claimed queued entry. It stays null for a steer-only run. A grant with **all three** actions also gets `steer:true` (even when idle) and, only while running, `steer_request_ids` in consumption order. An empty array means no retained binding for this credential. This is a bounded live view (latest 128 per credential, 512 total per run), not a delivery log or a promise of a response per message.
+- `run`: `POST /run`; `events`: `GET /events` (session SSE); `history`: `GET /history`. Grant reads separately: these may expose the entire conversation, including other applications' IDs. Neither is required to send or correlate input.
 
-Session SSE `run_started` and operation endings include the same `run` object. IDs correlate live operations, not a durable delivery log. Reconcile missed output with history and the current run rather than assuming an SSE replay. Compaction is not a chat run.
+#### Steering and correlating a live run
+
+Use one grant per credential/session pair. For a bidirectional client use `"allow":["input","steer","current_run"]`; for send-only queue delivery use just `input`. The nonblank `name` (up to 256 UTF-8 bytes) is a display label, not a principal. Use distinct credentials even for clients sharing a session. Matching grants are not merged; ambiguous duplicate action grants fail closed. Example with the same bearer and `X-Wish-Api-Contract: 5` on both calls:
+
+```http
+POST /api/sessions/{id}/input
+Content-Type: application/json
+
+{"text":"Include the latest measurements.","mode":"steer","request_id":"a89ba6b7-1645-4752-8549-4cec562d4611"}
+```
+
+`202 {"entry":42,"request_id":"…","first_user_message":false}` acknowledges durable admission, **not consumption**. Only after the input enters the active context might `GET /api/sessions/{id}/runs/current` return:
+
+```json
+{"run":{"run_id":"da1347d3-68e9-4365-9db6-f93dc58344e0","input_request_id":null},"steer":true,"steer_request_ids":["a89ba6b7-1645-4752-8549-4cec562d4611"]}
+```
+
+- Use a fresh UUID per input across the session. After an uncertain response, retry with the **same credential, UUID, mode and payload**. An identical retry returns the original entry; reusing the UUID with different content, delivery mode or credential conflicts (`409`). A pending steer can be reawakened by an exact retry; consumed or cancelled receipts do not grant a new run. Do not retry with a new UUID merely because no live binding was observed. An old pre-upgrade receipt can still be replayed with its original label and explicit mode, but a legacy name-only input does not establish a trusted application binding.
+- The server writes `metadata.custom.origin` and puts client metadata under `metadata.custom.data` without adding text. Metadata alone confers no authority. The session, credential and durable receipt identify the submitted entry. Changing a label does not transfer ownership. Removing a grant denies subsequent requests; a new credential cannot claim the old one's IDs. Revocation does not retract already admitted input or stop an open stream.
+- A model shell command receives a **spawn-time snapshot**: `WISH_RUN_ID`, optional `WISH_INPUT_REQUEST_ID` for the claimed queue item, and optional comma-separated `WISH_STEER_REQUEST_IDS` for consumed application steers in this run. Shell is session-wide, not application-scoped. Before acting, compare `WISH_RUN_ID` with the live run and match your own submitted UUID in **both** the appropriate environment value and the scoped response. Do not rely on text, labels or the environment alone. Lose the match on cancellation, settlement, restart, eviction or missing authority; never guess a recipient. Interactive terminals do not inherit run bindings.
+- A process can outlive its run. A restart loses live bindings, not durable receipts. Already admitted steering may be consumed in a later run after interruption. Session SSE `run_started` and operation endings report the session-wide run identity. Compaction is not a chat run.
 
 ## Basics
 
@@ -203,7 +224,7 @@ To create a session and send an initial prompt atomically—especially with larg
 
 Retrying with the same `request_id` is idempotent (`409` if reused with different content).
 
-For subsequent turns, `POST /api/sessions/{id}/input` queues input and starts execution when idle (`202 {"entry", "first_user_message"}`). Use `mode: "queue"` for delivery after the current run; steering and foreground shell policy are handled by Core. Send the same `request_id` and body for a safe retry.
+For subsequent operator turns (omitted `mode` still means `steer`, unlike [application access](#scoped-application-access)), `POST /api/sessions/{id}/input` queues input and starts execution when idle (`202 {"entry", "first_user_message"}`). Use `mode: "queue"` for delivery after the current run; steering and foreground shell policy are handled by Core. Send the same `request_id` and body for a safe retry.
 
 While a session runs, `PATCH /api/sessions/{id}` (with `If-Match: <revision>`) still accepts renames or model/reasoning/output-cap changes, queuing model updates as `pending_selection` for the next model turn.
 

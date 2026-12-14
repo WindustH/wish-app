@@ -226,22 +226,11 @@ pub(super) async fn input(
   State(app): State<Arc<App>>,
   Path(id): Path<String>,
   caller: Option<axum::Extension<super::app_access::Caller>>,
-  Json(mut input): Json<Input>,
+  Json(input): Json<Input>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
-  if let Some(axum::Extension(caller)) = caller {
-    if input.mode.is_steer()
-      || input.request_id.is_none()
-      || !input.attachments.is_empty()
-      || !input.references.is_empty()
-    {
-      return Err(crate::application::error::ApplicationError::invalid(
-        "application inputs require queued text and a request_id",
-      ));
-    }
-    input.metadata =
-      serde_json::json!({"origin":{"type":"application","name":caller.0},"data":input.metadata});
-  }
-  Ok((StatusCode::ACCEPTED, Json(session_commands::submit_input(app, id, input).await?)))
+  let receipt =
+    session_commands::submit_input(app, id, input, caller.map(|axum::Extension(c)| c)).await?;
+  Ok((StatusCode::ACCEPTED, Json(receipt)))
 }
 
 pub async fn upload_draft(
