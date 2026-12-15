@@ -9,6 +9,7 @@ from pathlib import Path
 import shlex
 import shutil
 import string
+import socket
 import sqlite3
 import time
 import urllib.error
@@ -18,6 +19,25 @@ import urllib.request
 from wish_test.server import ServerTestCase, paired_operator
 
 class SessionsTests(ServerTestCase):
+    def test_storage_counts_regular_files_around_workspace_sockets(self):
+        if not hasattr(socket, "AF_UNIX") or not hasattr(os, "mkfifo"):
+            self.skipTest("requires Unix sockets and pipes")
+        sid = self.create()
+        folder = self.root / "data" / "workspaces" / sid / "runtime"
+        folder.mkdir()
+        (folder / "data").write_bytes(b"abc")
+        (folder / "link").symlink_to(folder / "data")
+        os.mkfifo(folder / "pipe")
+        # Bind at a short path: the full work directory may exceed sun_path.
+        with socket.socket(socket.AF_UNIX) as sock:
+            path = self.root / "test.sock"
+            sock.bind(str(path))
+            path.rename(folder / "service.sock")
+            self.assertEqual(self.api("GET", "/api/storage")["bytes"]["workspaces"], 3)
+            row = self.api("GET", "/api/storage/sessions")["sessions"][0]
+            self.assertEqual(row["bytes"]["workspace"], 3)
+            self.assertTrue((folder / "service.sock").is_socket())
+
     def test_storage_session_preview_is_bounded_and_read_only(self):
         sid = self.create()
         for i in range(4):

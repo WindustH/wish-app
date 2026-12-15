@@ -10,18 +10,21 @@ pub fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 /// The bytes under a path: a file's length, or everything a directory holds without following
 /// links. A path that does not exist holds none.
 pub fn size(path: &Path) -> std::io::Result<u64> {
-  if !path.exists() {
-    return Ok(0);
+  let metadata = match path.symlink_metadata() {
+    Ok(metadata) => metadata,
+    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+    Err(error) => return Err(error),
+  };
+  if metadata.is_file() {
+    return Ok(metadata.len());
   }
-  if path.is_file() {
-    return Ok(path.metadata()?.len());
+  // Workspaces can also contain sockets, pipes and links. Never open those.
+  if !metadata.is_dir() {
+    return Ok(0);
   }
   let mut total = 0;
   for entry in std::fs::read_dir(path)? {
-    let entry = entry?;
-    if !entry.file_type()?.is_symlink() {
-      total += size(&entry.path())?;
-    }
+    total += size(&entry?.path())?;
   }
   Ok(total)
 }
