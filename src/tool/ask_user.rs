@@ -297,6 +297,8 @@ impl AskUserTool {
       }
       None if form.timed_out => {
         let questions = json!(forms.remove(call_id).map(|form| form.questions));
+        drop(forms);
+        (self.changed)();
         Ok(match reply {
           Reply::Answered(answers) => Delivery::Later { questions, answers },
           Reply::Skipped => Delivery::Dropped,

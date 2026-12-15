@@ -72,10 +72,10 @@ pub async fn execute(
     .then(|| slot.admit())
     .transpose()?;
   slot.tools.resolve_command(&mut call).map_err(ApplicationError::invalid)?;
-  super::command_trace::record_use(&slot, &call.name, call.arguments.clone()).await?;
   let control = ExecutionControl::new();
   let _cancel = control.cancel_on_drop();
-  let outcome = app.lifecycle.until_shutdown(slot.tools.execute(&call, &control)).await?;
+  let traced = super::command_trace::trace(&slot, &call, slot.tools.execute(&call, &control));
+  let outcome = app.lifecycle.until_shutdown(traced).await??;
   match outcome {
     ToolOutcome::Report { mut output, failed: false, .. } => {
       slot.aliases.shorten_value(&mut output);

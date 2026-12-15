@@ -246,7 +246,7 @@ impl From<crate::tool::ask_user::AnswerError> for ApplicationError {
   fn from(error: crate::tool::ask_user::AnswerError) -> Self {
     use crate::tool::ask_user::AnswerError;
     match error {
-      AnswerError::NotFound => Self::not_found(),
+      AnswerError::NotFound => Self::not_found().with_code("question.closed"),
       AnswerError::Invalid(_) => {
         Self::invalid(error.to_string()).with_code("question.invalid_answer")
       }

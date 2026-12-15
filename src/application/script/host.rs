@@ -60,15 +60,20 @@ async fn invoke(
     arguments: a[2].clone(),
   };
   slot.tools.resolve_command(&mut call)?;
-  crate::application::command_trace::record_use(slot, &call.name, call.arguments.clone())
-    .await
-    .map_err(err)?;
   let mut value = if matches!(call.name.as_str(), "mcp" | "skill") {
+    crate::application::command_trace::record_use(slot, &call.name, call.arguments.clone())
+      .await
+      .map_err(err)?;
     Box::pin(services::invoke(slot, &call.name, call.arguments))
       .await
       .map_err(|e| e.public_message().to_owned())?
   } else {
-    match Box::pin(slot.tools.execute_command(&call, control)).await {
+    let traced = crate::application::command_trace::trace(
+      slot,
+      &call,
+      slot.tools.execute_command(&call, control),
+    );
+    match Box::pin(traced).await.map_err(err)? {
       ToolOutcome::Report { output, failed: false, .. }
       | ToolOutcome::Success(output)
       | ToolOutcome::SuccessWithMetadata { output, .. }

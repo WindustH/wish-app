@@ -282,6 +282,8 @@ impl SessionTools {
 fn questions_changed(slot: Weak<SessionSlot>) -> impl Fn() + Send + Sync + 'static {
   move || {
     let Some(slot) = slot.upgrade() else { return };
+    // A command trace may have reached the client before the form was registered.
+    let _ = slot.events.send(json!({"type":"history_changed"}));
     let tasks = slot.tasks.clone();
     tasks.spawn(async move {
       if let Err(error) = blocking(move || slot.persist_index()).await {

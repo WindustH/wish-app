@@ -607,6 +607,26 @@ class HistoryTests(ServerTestCase):
         self.stop(); self.start()
         self.assertTrue(history_tools <= names(self.api("GET", path)))
 
+    def test_command_question_timeout_accepts_only_the_recorded_form_id(self):
+        sid = self.create(model="simple-command", shell=True)
+        url = f"/api/sessions/{sid}"
+        form = {"questions":[{"type":"choice", "question":"Where?", "options":["Here", "There"]}], "timeout_seconds":1}
+        self.api("POST", url+"/input", {"text":"wish ask_user --json "+shlex.quote(json.dumps(form))}, expected=202)
+        done = self.wait_finished(sid, drain_queue=True)
+        [pending] = done["status"]["pending_questions"]
+        self.assertTrue(pending["timed_out"])
+        events = self.application_events(sid)
+        [question] = [e for e in events if e.get("name") == "ask_user"]
+        [decision] = [e for e in events if e.get("type") == "command_question_finished"]
+        key = question["question_id"]
+        self.assertEqual((key,decision["question_id"],decision["status"]), (pending["call_id"],key,"timed_out"))
+        stale = self.api("POST", url+"/answer", {"call_id":"cmd-123", "skip":True}, 404)
+        self.assertEqual(stale["error"]["code"], "question.closed")
+        result = self.api("POST", url+"/answer", {"call_id":key, "answers":[{"selected":["Here"]}]})
+        self.assertEqual(result, {"delivered":"later"})
+        self.assertEqual(self.wait_finished(sid, drain_queue=True)["status"]["pending_questions"], [])
+        self.api("POST", url+"/answer", {"call_id":key,"skip":True}, 404)
+
     def test_command_capabilities_and_timeline_observations(self):
         settings = self.api("GET", "/api/config")
         base = f"http://127.0.0.1:{self.upstream.server_port}"
@@ -646,6 +666,12 @@ class HistoryTests(ServerTestCase):
         self.assertEqual({item["name"] for item in uses}, {"deepseek_fetch", "zai_search", "ask_user"})
         self.assertEqual(results, [])
         self.assertTrue(all("call_id" not in item for item in uses))
+        [question] = [item for item in uses if item["name"] == "ask_user"]
+        self.assertEqual(question["question_id"], form["call_id"])
+        self.assertFalse(any("question_id" in item for item in uses if item["name"] != "ask_user"))
+        [decision] = [item for item in observations if item.get("type") == "command_question_finished"]
+        self.assertEqual((decision["question_id"],decision["status"]), (form["call_id"],"answered"))
+        self.assertEqual(decision["answers"][0]["text"], "Chosen")
         # Disabling shell restores direct tools, so command-only configuration never strands them.
         view = self.api("PUT", f"/api/sessions/{sid}/tools", {"shell":False})
         self.assertTrue({"extension_tools","ask_user"} <= {tool["name"] for tool in view["status"]["config"]["tools"]})
