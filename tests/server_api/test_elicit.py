@@ -31,6 +31,7 @@ class ElicitTests(ServerTestCase):
         op('plan',409,id=key,revision=1,nodes=[NODES[0]])
         op('plan',400,id=key,revision=5,nodes=[NODES[0]])
         self.assertEqual(op('read',id=key)['answered'],4)
+        self.stop(); self.start()  # a cold open must not lose pending choices
         self.api('POST',base+'/input',{'text':'Discuss.'},202)
         self.wait_finished(sid,drain_queue=True)
         first=self.upstream.requests[-1]

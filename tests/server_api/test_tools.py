@@ -108,6 +108,8 @@ class ToolsTests(ServerTestCase):
 
     def test_optional_tools_switch_per_session(self):
         delivery = {key: "command" for key in ("task_delivery", "web_fetch_delivery", "web_search_delivery", "ask_user_delivery", "history_search_delivery", "sessions_delivery")}
+        delivery["elicit"] = True
+        delivery["elicit_delivery"] = "command"
         delivery["history_search"] = True
         delivery["blob"] = True
         delivery["blob_delivery"] = "command"
