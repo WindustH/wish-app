@@ -27,10 +27,32 @@ const SEMANTICS: &str = "A preference means only closer among these alternatives
 fn invalid(s: impl Into<String>) -> Error {
   Error::invalid(s)
 }
+// A small delivery cursor, not part of the portable document. Persist the earliest
+// unreported base across cold session opens. Duplicate notices are preferable to
+// dropping a change if the process exits between queue commit and cursor update.
 #[derive(Default)]
 pub(super) struct State {
-  // Serializes read/check/replace within this session. Never held across await.
-  pending: Mutex<BTreeMap<Uuid, u64>>,
+  pending: Mutex<std::sync::OnceLock<BTreeMap<Uuid, u64>>>,
+}
+const CURSOR: &str = ".elicit-pending.json";
+fn cursors<'a>(
+  cache: &'a mut std::sync::OnceLock<BTreeMap<Uuid, u64>>,
+  dir: &Path,
+) -> &'a mut BTreeMap<Uuid, u64> {
+  cache.get_or_init(|| {
+    let path = dir.join(CURSOR);
+    if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= 1024 * 1024) {
+      return BTreeMap::new();
+    }
+    fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+  });
+  cache.get_mut().unwrap()
+}
+fn store_cursors(dir: &Path, cursors: &BTreeMap<Uuid, u64>) {
+  if let Err(e) = blobs::atomic_write_sync(&dir.join(CURSOR), &serde_json::to_vec(cursors).unwrap())
+  {
+    eprintln!("saving elicit notification cursor: {e}")
+  }
 }
 
 pub fn specification() -> Tool {
@@ -292,13 +314,18 @@ pub(super) async fn deliver(slot: &Arc<SessionSlot>) {
   }
   let slot = slot.clone();
   if let Err(e) = blocking(move || {
-    let mut pending = slot.elicit.pending.lock().unwrap();
+    let mut cache = slot.elicit.pending.lock().unwrap();
+    let pending = cursors(&mut cache, &slot.blob_dir);
+    if pending.is_empty() {
+      return Ok(());
+    }
     for (id, since) in pending.clone().into_iter().take(4) {
       if let Ok(doc) = read(&slot.blob_dir, id) {
         slot.sender.enqueue_message(notice(&doc, since, false))?;
       }
       pending.remove(&id);
     }
+    store_cursors(&slot.blob_dir, pending);
     Ok(())
   })
   .await
@@ -319,6 +346,11 @@ pub async fn execute(slot: Arc<SessionSlot>, raw: Value, operator: bool) -> Resu
   if !operator && !matches!(raw["action"].as_str(), Some("create" | "plan" | "read" | "list")) {
     return Err(invalid("only the user can decide, import, restore or request questions"));
   }
+  let raw = if operator {
+    raw
+  } else {
+    crate::tool::arguments::normalize(&raw, &specification().input_schema).map_err(invalid)?
+  };
   let action: Action = serde_json::from_value(raw).map_err(|e| invalid(e.to_string()))?;
   let publication = slot.publication().await?;
   blocking(move || {
@@ -327,7 +359,8 @@ pub async fn execute(slot: Arc<SessionSlot>, raw: Value, operator: bool) -> Resu
     if !slot.get_descriptor().tools.elicit {
       return Err(Error::conflict("elicit is disabled for this session"));
     }
-    let mut pending = slot.elicit.pending.lock().unwrap();
+    let mut cache = slot.elicit.pending.lock().unwrap();
+    let pending = cursors(&mut cache, &slot.blob_dir);
     let dir = &slot.blob_dir;
     let base = match &action {
       Action::Decide { revision, .. } | Action::Restore { revision, .. } => Some(*revision),
@@ -386,14 +419,18 @@ pub async fn execute(slot: Arc<SessionSlot>, raw: Value, operator: bool) -> Resu
         )?;
         pending.remove(&id);
         drop(guard);
-        drop(pending);
+        store_cursors(dir, pending);
+        drop(cache);
         let _ = slot.touch();
         return Ok(json!({"entry":entry}));
       }
     };
     let blob = save(&slot, &doc, new)?;
     if let Some(rev) = base {
-      pending.entry(doc.id).or_insert(rev);
+      if let std::collections::btree_map::Entry::Vacant(e) = pending.entry(doc.id) {
+        e.insert(rev);
+        store_cursors(dir, pending);
+      }
     }
     if operator {
       return Ok(json!(doc));

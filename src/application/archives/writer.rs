@@ -211,7 +211,9 @@ impl Writer {
           && (name.ends_with(".tmp")
             || name.starts_with("terminal-login-") && name.ends_with(".sh")
             || (relative.as_os_str().is_empty()
-              && (name == ".restore-owner" || (prefix == "shell" && name == ".restore-workdir"))))
+              && (name == ".restore-owner"
+                || (prefix == "blobs" && name == ".elicit-pending.json")
+                || (prefix == "shell" && name == ".restore-workdir"))))
         {
           continue;
         }
