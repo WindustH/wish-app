@@ -52,7 +52,7 @@ impl SwitchingModel {
   }
 }
 impl ModelCaller for SwitchingModel {
-  type Stream = <SessionModel as ModelCaller>::Stream;
+  type Stream = super::overload::TurnStream;
   fn get_model_use_protocol(&self) -> Option<ModelUseProtocol> {
     self.current().get_model_use_protocol()
   }
@@ -76,13 +76,13 @@ impl ModelCaller for SwitchingModel {
     request: &Request,
     generation: usize,
   ) -> Result<CallResponse<Self::Stream>, Error> {
-    self.current().call_turn(request, generation).await
+    Box::pin(Self::Stream::open(self.current(), request, generation)).await
   }
   fn checkpoint(&self, messages: &[Message]) -> Option<Box<dyn FnOnce() + Send>> {
     self.current().checkpoint(messages)
   }
   async fn call(&self, request: &Request) -> Result<CallResponse<Self::Stream>, Error> {
-    self.current().call(request).await
+    self.current().call(request).await.map(Self::Stream::plain)
   }
 }
 

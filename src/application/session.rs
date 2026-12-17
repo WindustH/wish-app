@@ -9,6 +9,7 @@
 //! - `tools` holds the built-in tools and the switches that decide which a session has.
 mod bindings;
 mod live;
+mod overload;
 mod run;
 pub mod selection;
 pub(super) mod status;
