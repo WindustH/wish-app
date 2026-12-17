@@ -41,7 +41,7 @@ pub async fn register(
   Ok(blob)
 }
 
-pub(super) fn id_for_path(canonical: &str) -> String {
+pub(crate) fn id_for_path(canonical: &str) -> String {
   blob_id(format!("wish-local-file\0{canonical}").as_bytes())
 }
 

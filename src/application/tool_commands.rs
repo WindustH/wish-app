@@ -32,6 +32,7 @@ pub async fn execute(
           | Capability::WebFetch
           | Capability::WebSearch
           | Capability::AskUser
+          | Capability::Elicit
           | Capability::ImageGenerate
       )
     })

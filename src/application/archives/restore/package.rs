@@ -902,6 +902,11 @@ fn member_files(
             return Err(invalid());
           }
           sidecars.insert(id.to_owned(), sidecar);
+        } else if crate::application::elicit::owned_name(filename)
+          && entry.1 <= crate::application::elicit::MAX_BYTES
+        {
+          stream(zip, entry, &mut io::sink(), || app.lifecycle.stop.is_cancelled())?;
+          result.files.push(OwnedFile { name: short.into(), data: FileData::Verified(entry.0) });
         } else if filename.starts_with(".media-jobs/") {
           let job: Value = read_meta(zip, entry, metadata_bytes, 2 << 20)?;
           let job_id = filename

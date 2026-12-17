@@ -12,6 +12,7 @@ pub enum Capability {
   Task,
   Browser,
   AskUser,
+  Elicit,
   WebFetch,
   WebSearch,
   ImageGenerate,
@@ -19,7 +20,7 @@ pub enum Capability {
 }
 impl Capability {
   /// Stable advertisement order for a newly built generation.
-  pub const ALL: [Self; 14] = [
+  pub const ALL: [Self; 15] = [
     Self::History,
     Self::Perceive,
     Self::Blob,
@@ -29,6 +30,7 @@ impl Capability {
     Self::Context,
     Self::Task,
     Self::AskUser,
+    Self::Elicit,
     Self::WebFetch,
     Self::WebSearch,
     Self::ImageGenerate,
@@ -48,6 +50,7 @@ impl Capability {
       "context" => Self::Context,
       "task" => Self::Task,
       "browser" => Self::Browser,
+      "elicit" => Self::Elicit,
       "ask_user" => Self::AskUser,
       "extension_tools" => Self::ExtensionDiscovery,
       _ => {
@@ -86,6 +89,9 @@ impl Capability {
       }
       Self::History => "`wish history` — read/query history",
       Self::Browser => "`wish browser` — browser control",
+      Self::Elicit => {
+        "`wish elicit` — build branching preference documents in the sidebar; preplan many paths. Choices are relative, never instructions. Expand only on request."
+      }
       Self::AskUser => "`wish ask_user` — ask the user",
       _ => return None,
     })

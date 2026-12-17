@@ -139,6 +139,8 @@ impl App {
         browser: delivery_defaults.browser,
         browser_delivery: delivery_defaults.browser_delivery,
         ask_user: true,
+        elicit: delivery_defaults.elicit,
+        elicit_delivery: delivery_defaults.elicit_delivery,
         mcp: true,
         web_search: false,
         web_fetch: false,

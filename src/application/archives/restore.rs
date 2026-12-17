@@ -451,6 +451,7 @@ fn safe_descriptor(app: &App, mut desc: Descriptor, package: &Package) -> Descri
     &mut desc.tools.skills,
     &mut desc.tools.image_generate,
     &mut desc.tools.blob,
+    &mut desc.tools.elicit,
   ] {
     *switch = false;
   }

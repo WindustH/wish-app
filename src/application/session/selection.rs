@@ -101,6 +101,12 @@ impl RunBoundary for SelectionBoundary<'_> {
     if control.is_cancelled() {
       return Ok(BoundaryResult::Interrupted);
     }
+    // The session was going to call its main model anyway. Never schedule a turn just
+    // because a user clicked a preference, nor disturb an in-flight batch of tools.
+    if matches!(session.get_state(), crate::session::SessionState::Ready { needs_model: true, .. })
+    {
+      crate::application::elicit::deliver(self.slot).await;
+    }
     let edited =
       Box::pin(self.slot.tools.context.apply(self.slot, session, self.model, control)).await?;
     if edited {

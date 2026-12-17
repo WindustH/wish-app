@@ -24,6 +24,8 @@ async fn execute(command: &str, name: &str, mut args: Vec<String>) -> Result<(),
       "{}",
       if name == "browser" {
         include_str!("help/browser.txt")
+      } else if name == "elicit" {
+        include_str!("help/elicit.txt")
       } else if name == "blob" {
         include_str!("help/blob.txt")
       } else if name.starts_with("history_") {
@@ -53,7 +55,9 @@ async fn execute(command: &str, name: &str, mut args: Vec<String>) -> Result<(),
         "history_read" if args.len() == 1 => {
           json!({"sequence":value.parse::<u64>().map_err(|_| (2, "sequence must be a non-negative integer; use wish history --help".into()))?})
         }
-        "ask_user" if args.len() == 1 => {
+        "elicit" if args.len() == 1 && value == "list" => json!({"action":"list"}),
+        "elicit" if args.len() == 2 && value == "read" => json!({"action":"read","id":args[1]}),
+        "ask_user" | "elicit" if args.len() == 1 => {
           serde_json::from_str(value).map_err(|e| (2, e.to_string()))?
         }
         _ => return Err((2, "use --json for additional options".into())),

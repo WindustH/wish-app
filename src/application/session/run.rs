@@ -150,7 +150,7 @@ impl SessionSlot {
       })
       .unwrap_or_else(|| Err(ApplicationError::shutting_down()))
   }
-  pub(super) fn enqueue_and_schedule(
+  pub(in crate::application) fn enqueue_and_schedule(
     self: &Arc<Self>,
     app: &Arc<App>,
     message: Message,

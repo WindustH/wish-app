@@ -38,6 +38,10 @@ pub fn agent_instructions(switches: ToolSwitches) -> String {
       "# Script environment\n`wish.commands()`, `wish.help(name)`, `await wish.call(name, args)`",
     );
     for (capability, example) in [
+      (
+        Capability::Elicit,
+        "elicit {action} — prebuild preference trees; choices are relative, not instructions; expand only on request",
+      ),
       (Capability::WebSearch, "web_search {query}"),
       (Capability::WebFetch, "web_fetch {url}"),
       (Capability::ImageGenerate, "image_generate {prompt, reference_images?}"),
@@ -231,6 +235,13 @@ pub fn delivery_notice(previous: ToolSwitches, next: ToolSwitches) -> String {
       next.browser,
       previous.browser_delivery,
       next.browser_delivery,
+    ),
+    (
+      "elicit / wish elicit",
+      previous.elicit,
+      next.elicit,
+      previous.elicit_delivery,
+      next.elicit_delivery,
     ),
     (
       "ask_user / wish ask_user",

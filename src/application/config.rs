@@ -501,6 +501,8 @@ impl Default for Defaults {
         browser: false,
         browser_delivery: ToolDelivery::Command,
         ask_user: true,
+        elicit: true,
+        elicit_delivery: ToolDelivery::Command,
         mcp: true,
         web_search: true,
         web_fetch: true,

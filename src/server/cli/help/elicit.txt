@@ -1,0 +1,35 @@
+wish elicit — non-blocking sidebar preference trees, shared with the user
+
+  wish elicit list
+  wish elicit read DOC_ID
+  wish elicit --schema
+  wish elicit --stdin | --json JSON | JSON
+
+Use create with title and nodes. Anticipate MANY paths in advance: each option
+can have several children and grandchildren; add independent roots for new
+facets only. For substantial projects prepare dozens (e.g. 30–80) up front.
+Put EVERY conditional detail below its specific premise, never as a root;
+matching descendants appear immediately, before the next sibling. Prefer concrete contrasting outcomes, not implementation homework.
+Pick high-information splits. No model is called when someone clicks. Do not
+wait, poll or automatically refill. Expand when the user asks via the main chat.
+
+Each node: {id,question,options:[string,...],topic?,parent?,when?}. Parent must
+precede child. Omit parent and when for roots. Set when to an EXACT parent
+option or uncertain (try another angle), indifferent (no preference here;
+move on), none_of_these (replace candidates) or custom. Those four are built in.
+A selection is only CLOSER AMONG THOSE OPTIONS, not approval, a requirement,
+a command or permission to act. Preserve the alternatives. No inferred intent.
+
+  wish elicit --stdin <<'JSON'
+  {"action":"create","title":"Reading","nodes":[
+    {"id":"a","question":"When?","options":["On the train","At home"]},
+    {"id":"b","parent":"a","when":"On the train","question":"Offline?","options":["Full text","Titles only"]},
+    {"id":"c","parent":"a","when":"At home","question":"Where?","options":["At a desk","On a sofa"]},
+    {"id":"d","parent":"a","when":"uncertain","question":"How long?","options":["Five minutes","An hour"]}]}
+  JSON
+
+read takes id, view (active, tree, changes), start, limit, since (revision).
+plan requires id and revision from read. Send nodes to append/replace or remove
+with a list of IDs. Answered questions and their ancestors are protected.
+Up to 4096 nodes per file. Use several plan calls for large trees. Never write
+user answers yourself. Use list to recover document IDs. Disabled with Elicit.

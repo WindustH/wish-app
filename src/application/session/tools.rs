@@ -86,6 +86,7 @@ impl SessionTools {
         self.shell_on.load(Ordering::Acquire).then(ShellTool::specifications).unwrap_or_default()
       }
       Capability::Browser => vec![crate::application::browser::specification()],
+      Capability::Elicit => vec![crate::application::elicit::specification()],
       Capability::AskUser => vec![self.ask_user.get_specification()],
       Capability::ExtensionDiscovery => vec![extensions::specification(delivery)],
       Capability::WebFetch | Capability::WebSearch | Capability::ImageGenerate => Vec::new(),
@@ -459,6 +460,17 @@ impl SessionTools {
           Some(Ok(out)) => out,
           Some(Err(err)) => ToolOutcome::Failed(err.to_string()),
           None => ToolOutcome::Cancelled,
+        }
+      }
+      Some(Capability::Elicit) => {
+        let Some(slot) = self.slot.upgrade() else {
+          return ToolOutcome::Failed("session is closed".into());
+        };
+        match Box::pin(crate::application::elicit::execute(slot, call.arguments.clone(), false))
+          .await
+        {
+          Ok(output) => ToolOutcome::Success(output),
+          Err(e) => ToolOutcome::Failed(e.public_message().to_owned()),
         }
       }
       Some(Capability::AskUser) => {

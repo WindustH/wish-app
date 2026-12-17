@@ -19,6 +19,7 @@ pub(crate) mod context;
 pub(crate) mod copilot_login;
 pub(crate) mod directory_queries;
 mod draft_uploads;
+pub(crate) mod elicit;
 pub(crate) mod error;
 pub(crate) mod events;
 pub(crate) mod fetch;

@@ -103,6 +103,8 @@ tool_settings! {
   #[serde(default = "command_delivery")] pub browser_delivery: ToolDelivery,
   /// Questions to the user: `ask_user`.
   pub ask_user: bool,
+  #[serde(default = "enabled_by_default")] pub elicit: bool,
+  #[serde(default = "command_delivery")] pub elicit_delivery: ToolDelivery,
   /// Whether `wish mcp` in the session's shell may reach the MCP servers. The model's request is
   /// the same either way, so switching it keeps the prompt cache.
   pub mcp: bool,
@@ -142,6 +144,7 @@ impl ToolSwitches {
       Capability::Sessions => self.sessions,
       Capability::Browser => self.browser,
       Capability::AskUser => self.ask_user,
+      Capability::Elicit => self.elicit,
       Capability::WebFetch => self.web_fetch,
       Capability::ImageGenerate => self.image_generate,
       Capability::WebSearch => self.web_search,
@@ -165,6 +168,7 @@ impl ToolSwitches {
       Capability::Blob => self.blob_delivery,
       Capability::Browser => self.browser_delivery,
       Capability::AskUser => self.ask_user_delivery,
+      Capability::Elicit => self.elicit_delivery,
       Capability::WebFetch => self.web_fetch_delivery,
       Capability::ImageGenerate => self.image_generate_delivery,
       Capability::WebSearch => self.web_search_delivery,

@@ -15,6 +15,7 @@ pub(super) fn operator() -> Router<Arc<App>> {
     .route("/sessions/{id}/messages", post(sessions::enqueue))
     .route("/sessions/{id}/input", post(content::input))
     .route("/sessions/{id}/queue/{entry}", delete(manage::cancel_input).patch(manage::move_input))
+    .route("/sessions/{id}/elicit", post(sessions::elicit))
     .route("/sessions/{id}/answer", post(sessions::answer))
     .route("/sessions/{id}/ask", post(ask::ask))
     .route("/sessions/{id}/run", post(sessions::run))

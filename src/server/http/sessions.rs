@@ -90,6 +90,15 @@ pub async fn set_tools(
 ) -> Result<Json<Value>, ApiError> {
   Ok(Json(session_commands::set_tools(app, id, changes).await?))
 }
+pub async fn elicit(
+  State(app): State<Arc<App>>,
+  Path(id): Path<String>,
+  Json(input): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+  app.lifecycle.require_open()?;
+  let slot = app.get_session(&id).await?;
+  Ok(Json(crate::application::elicit::execute(slot, input, true).await?))
+}
 pub async fn answer(
   State(app): State<Arc<App>>,
   Path(id): Path<String>,
