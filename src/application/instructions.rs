@@ -283,6 +283,14 @@ pub fn delivery_notice(previous: ToolSwitches, next: ToolSwitches) -> String {
       changes.push(format!("{name}: {}", if enabled { "enabled" } else { "disabled" }));
     }
   }
+  if next.shell
+    && next.blob
+    && next.blob_delivery == ToolDelivery::Command
+    && (!previous.shell || !previous.blob || previous.blob_delivery != next.blob_delivery)
+    && let Some(help) = Capability::Blob.command_instruction()
+  {
+    changes.push(help.into());
+  }
   if !previous.context && next.context {
     changes.push(CONTEXT_HELP.into());
   }

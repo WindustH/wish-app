@@ -81,7 +81,9 @@ impl Capability {
     Some(match self {
       Self::Sessions => "`wish session` — manage sessions",
       Self::Task => "`wish task` — background jobs and stdin",
-      Self::Blob => "`wish blob` — session files",
+      Self::Blob => {
+        "`wish blob` — this session’s Wish Library (库): files, links and local websites. To add a site to the Library: `wish blob website 'http://localhost:PORT/' --name 'NAME'` (use its actual loopback URL; saves the address, not the server)."
+      }
       Self::WebSearch => "`wish web_search 'query'`",
       Self::WebFetch => "`wish web_fetch 'URL'`",
       Self::ImageGenerate => {

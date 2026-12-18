@@ -247,6 +247,11 @@ class ToolsTests(ServerTestCase):
                 self.assertEqual("blob" in names(view), enabled and delivery == "tool")
                 self.assertEqual("`wish blob`" in json.dumps(self.active_messages(sid)), enabled and shell and delivery == "command")
                 instructions = json.dumps(self.active_messages(sid))
+                self.assertEqual("wish blob website" in instructions, enabled and shell and delivery == "command")
+                if enabled and shell:
+                    source = instructions if delivery == "command" else next(t["description"] for t in view["status"]["config"]["tools"] if t["name"] == "blob")
+                    self.assertIn("Wish Library", source)
+                    self.assertIn("website", source)
                 self.assertEqual("[label](/absolute/path/file)" in instructions, enabled and shell)
                 self.assertEqual("[label]($WISH_WORKSPACE/file)" in instructions, enabled and not shell)
                 self.assertEqual("#line=42" in instructions, enabled)
@@ -257,6 +262,11 @@ class ToolsTests(ServerTestCase):
                 if not enabled:
                     self.assertIn("disabled", json.dumps(result))
         command = self.create(model="simple-command", shell=True)
+        code, output = self.run_command(command, "wish blob website 'http://localhost:5173/demo' --name 'Listening Room'")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(json.loads(output)["url"], "http://localhost:5173/demo")
+        [entry] = self.api("GET", f"/api/sessions/{command}/blobs")["items"]
+        self.assertEqual(entry["mime_type"], "application/vnd.wish.website")
         self.api("PUT", f"/api/sessions/{command}/tools", {"blob": False})
         code, output = self.run_command(command, "wish blob list")
         self.assertNotEqual(code, 0, output)

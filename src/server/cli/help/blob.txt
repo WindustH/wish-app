@@ -1,4 +1,4 @@
-wish blob — session files and user-facing references
+wish blob — Wish Library: session files, links, local websites and user-facing references
 
   wish blob list [--all | --displayed] [--start N] [--limit N]
   wish blob show ID
@@ -16,6 +16,8 @@ wish blob — session files and user-facing references
 list returns compact tabular JSON {columns,items,next,total} and includes hidden files by default.
 show returns full metadata for one blob ID (local_path, modified_at, available, folder, etc.).
 add copies bytes; symlink/link registers a local path without copying. add/link appear in the displayed Library unless hidden.
+website adds a local HTTP(S) address (localhost or loopback IP) to this session’s Library.
+It does not copy the site or start its server. The server must be running for previews.
 mention silently links local paths, and returns a clickable reference plus Markdown
 to include in your answer. Mentioning alone does not add to the displayed Library.
 You may instead write [label](/absolute/path/file) directly in your Markdown answer,
