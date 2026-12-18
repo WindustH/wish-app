@@ -247,7 +247,8 @@ class ToolsTests(ServerTestCase):
                 self.assertEqual("blob" in names(view), enabled and delivery == "tool")
                 self.assertEqual("`wish blob`" in json.dumps(self.active_messages(sid)), enabled and shell and delivery == "command")
                 instructions = json.dumps(self.active_messages(sid))
-                self.assertEqual("wish blob website" in instructions, enabled and shell and delivery == "command")
+                self.assertNotIn("wish blob website", instructions)
+                self.assertNotIn("(库)", json.dumps(self.active_messages(sid), ensure_ascii=False))
                 if enabled and shell:
                     source = instructions if delivery == "command" else next(t["description"] for t in view["status"]["config"]["tools"] if t["name"] == "blob")
                     self.assertIn("Wish Library", source)

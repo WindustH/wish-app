@@ -102,7 +102,9 @@ class ContextScriptTests(ServerTestCase):
         marker = 'Context budget at this turn'
         first = self.budget_turn(sid, 84999)
         self.assertNotIn(marker, json.dumps(first))
-        self.assertIn('return context.capabilities().budget', json.dumps(first['input']))
+        self.assertNotIn('# Context', json.dumps(first['input']))
+        tool = next(t for t in first['tools'] if t['name'] == 'context')
+        self.assertIn('context.capabilities()', tool['description'])
         self.assertNotIn(marker, json.dumps(self.budget_turn(sid, 85000)))
         warned = self.budget_turn(sid, 90000)
         self.assertEqual(warned['previous_response_id'], 'resp-2')
