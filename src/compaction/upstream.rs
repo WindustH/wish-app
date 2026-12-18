@@ -121,7 +121,7 @@ fn continuation_notice(conversation: &[Message]) -> Message {
     .map(|text| serde_json::to_string(text).expect("string serialization"))
     .unwrap_or_else(|| "No previous user message is available in this context.".into());
   Message::Developer {
-    metadata: serde_json::json!({"source":"wish_compaction_continuation", "last_user_message":latest}),
+    metadata: serde_json::json!({"source":"wish_compaction_continuation", "last_user_message":latest, "encrypted_boundary":true}),
     fixed: Some(false),
     content: vec![ContentBlock::Text {
       text: format!(

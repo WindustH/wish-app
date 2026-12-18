@@ -4,8 +4,11 @@ use super::{
   ContextSnapshot, ExecutionControl, HashMap, Memory, Message, ModelCaller, SessionSlot, Value,
   err, json,
 };
-use crate::session::{CommitMode, Context, Session, SessionError};
-use std::{collections::HashSet, sync::Mutex};
+use crate::session::{CommitMode, Context, Entry, Session, SessionError};
+use std::{
+  collections::HashSet,
+  sync::{Arc, Mutex},
+};
 use uuid::Uuid;
 
 pub(super) fn inline(items: &[Message], id: i64) -> Option<&Message> {
@@ -16,24 +19,46 @@ pub(super) fn inline(items: &[Message], id: i64) -> Option<&Message> {
 }
 enum Part {
   Original(usize),
+  Historical(Arc<Entry>),
   New(Box<Message>),
 }
 pub(super) struct View(Vec<Part>);
 impl View {
   pub(super) fn new(
-    base: &ContextSnapshot,
-    positions: &HashMap<i64, usize>,
-    items: &[Message],
-    rows: &[Value],
+    workspace: &super::Workspace,
+    historical: HashMap<i64, Arc<Entry>>,
     ids: &[i64],
     publish: bool,
+    dropped: &[i64],
   ) -> Result<Self, String> {
-    if ids.len() > rows.len() + items.len() {
-      return Err("too many entries".into());
+    let super::Workspace { base, positions, inline: items, rows, .. } = workspace;
+    let mut allowed = HashSet::new();
+    for key in dropped {
+      let &i = positions.get(key).ok_or("expected an active compaction id")?;
+      if !matches!(base.messages()[i], Message::UpstreamCompaction { .. })
+        || rows[i]["unitId"] == rows.last().unwrap()["unitId"]
+      {
+        return Err("expected a completed compaction unit".into());
+      }
+      allowed.insert(*key);
+    }
+    // An ordinary filter never grants permission to discard opaque history, even
+    // after compact(). Only the intact provider replacement can cover it.
+    if let Some((end, items)) = &workspace.replacement {
+      let fixed = base.fixed_prefix_len();
+      if ids.iter().any(|id| items.contains(id)) {
+        if ids.get(fixed..fixed + items.len()) != Some(items.as_slice())
+          || ids.iter().any(|k| positions.get(k).is_some_and(|p| (fixed..*end).contains(p)))
+        {
+          return Err("keep the complete compaction replacement at its original boundary".into());
+        }
+        allowed.extend(base.entries()[fixed..*end].iter().map(|id| id.0 as i64));
+      }
     }
     let mut seen = HashSet::new();
     let mut parts = Vec::new();
     let mut previous = None;
+    let current_request = super::protected(base.messages());
     for &id in ids {
       if !seen.insert(id) {
         return Err("duplicate entry".into());
@@ -44,15 +69,25 @@ impl View {
         }
         previous = Some(pos);
         parts.push(Part::Original(pos));
+      } else if let Some(entry) = historical.get(&id) {
+        if publish && previous.is_some_and(|p| p >= current_request) {
+          return Err(
+            "keep the current turn last; insert history before the current user request".into(),
+          );
+        }
+        parts.push(Part::Historical(entry.clone()));
       } else {
-        let message = inline(items, id).ok_or("not an active entry; old anchors are read-only")?;
+        let message = inline(items, id).ok_or("unknown entry")?;
         parts.push(Part::New(Box::new(message.clone())));
       }
     }
     if publish {
       for (pos, id) in base.entries().iter().enumerate() {
         let key = id.0 as i64;
-        if rows[pos]["locked"] == true && !seen.contains(&key) {
+        if rows[pos]["locked"] == true
+          && !seen.contains(&key)
+          && !allowed.contains(&rows[pos]["unitId"].as_i64().unwrap())
+        {
           return Err(format!("protected unit includes entry {key}"));
         }
         if pos < base.fixed_prefix_len() && ids.get(pos) != Some(&key) {
@@ -67,12 +102,20 @@ impl View {
     }
     Ok(Self(parts))
   }
+  fn has_history(&self) -> bool {
+    self.0.iter().any(|part| matches!(part, Part::Historical(_)))
+  }
   pub(super) fn build(&self, base: &ContextSnapshot, end: usize) -> Result<Context, String> {
     let mut candidate = base.slice(0..0).map_err(err)?;
     for part in &self.0 {
       match part {
         Part::Original(i) => {
           candidate.extend(*i..i + 1).map_err(err)?;
+        }
+        Part::Historical(entry) => {
+          // Core's atomic Exact path only extends active ranges. Materialize the
+          // selected message server-side as a context-only entry, never new input.
+          candidate.push(entry.message.clone());
         }
         Part::New(m) => {
           candidate.push((**m).clone());
@@ -83,6 +126,38 @@ impl View {
       candidate.extend(end..base.entries().len()).map_err(err)?;
     }
     candidate.validate().map_err(|_| "invalid replay boundary: keep complete units together")?;
+    if self.has_history() {
+      // Some wires reuse call IDs across turns. Reject collisions involving a
+      // restored call, not unrelated repeats in the already active conversation.
+      let restored: HashSet<_> = self
+        .0
+        .iter()
+        .filter_map(|part| match part {
+          Part::Historical(entry) => match &entry.message {
+            Message::ToolUse { call_id, .. } => Some(call_id),
+            _ => None,
+          },
+          _ => None,
+        })
+        .collect();
+      let mut calls = HashSet::new();
+      let mut opaque = HashSet::new();
+      for m in candidate.messages() {
+        match m {
+          Message::ToolUse { call_id, .. }
+            if restored.contains(call_id) && !calls.insert(call_id) =>
+          {
+            return Err("duplicate tool call id".into());
+          }
+          Message::UpstreamCompaction { encrypted_content, .. }
+            if !opaque.insert(encrypted_content) =>
+          {
+            return Err("duplicate encrypted history".into());
+          }
+          _ => {}
+        }
+      }
+    }
     Ok(candidate)
   }
 }
@@ -166,6 +241,7 @@ impl Edits {
     if control.run.is_none_or(|r| r.run_id != plan.run)
       || control.is_cancelled()
       || !d.tools.context
+      || (plan.view.has_history() && !d.tools.history_search)
       || d.pending_selection.is_some()
     {
       return Err("run or model changed");
@@ -183,7 +259,13 @@ impl Edits {
     }
     let mut candidate = plan.view.build(&base, end).map_err(|_| "invalid replay unit")?;
     model.validate_request(&candidate.request()).await.map_err(|_| "invalid provider replay")?;
-    if control.is_cancelled() || slot.get_descriptor().pending_selection.is_some() {
+    let latest = slot.get_descriptor();
+    if control.is_cancelled()
+      || latest.pending_selection.is_some()
+      || !latest.tools.context
+      || latest.provider != d.provider
+      || (plan.view.has_history() && !latest.tools.history_search)
+    {
       return Err("cancelled or selection pending");
     }
     if !model.supports_upstream_compaction() && session.get_config().compaction.is_some() {

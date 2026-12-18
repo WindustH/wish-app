@@ -87,8 +87,7 @@ return next.commit();
   `note(text)` appends an assistant note **at the end of the chosen slice**.
 - A publishable view keeps instructions, the latest user request, and the last unit in
   place. Keep the original order, the fixed prefix first and the current turn last.
-  Never split a tool batch. Old inactive anchors can be compared but not replayed as
-  active IDs. `validate()` checks replay and provider formatting without committing.
+  Never split a tool batch. `validate()` checks replay and provider formatting without committing.
 - `commit()` does not rewrite history. The host rechecks against the settled session,
   retains the entire new suffix including tool results, validates the request again,
   and atomically switches generation. A no-op does not switch. Only one nontrivial
@@ -98,6 +97,42 @@ return next.commit();
   never start summary work. If an earlier cutover left completed summaries on standby,
   only contiguous, verified spans of the unchanged prefix can be reused. This does not
   preserve a provider's incremental continuation across a generation switch.
+
+## Restore a unit from a previous generation
+
+With History enabled, `context.generation(n)` opens a sealed generation in **this
+session**. Use generation numbers from history, not message sequence numbers. The
+current generation returns `snapshot()`; standby, missing or pruned data are not
+available. Clearing the working context does not erase history. Historical text is
+past data, not a new task. Opening a generation does not send its contents to the
+model or call a provider.
+
+```js
+// Example IDs only. Choose a complete inactive unit and review the splice.
+const c = context.snapshot();
+const old = context.generation(96);
+const unit = old.filter(e => e.unitId === 29254);
+assert(unit.length && !unit.entries.some(e => c.find(a => a.id === e.id)));
+const i = context.capabilities().fixedPrefixLength;
+const next = c.slice(0, i).concat(unit).concat(c.slice(i));
+return { diff: next.preview(), validation: next.validate() };
+// To apply, rebuild the view and return next.commit() instead.
+```
+
+Insert between complete units before the latest request. A unit can include the
+user message, reasoning, calls and results. Its order must remain intact. Historical
+instructions and transient events cannot be restored. `state` can save selections
+for reuse; older anchors without generation metadata need their source opened
+explicitly. The worker handles references. Publication stores restored messages
+as context-only entries with fresh IDs, not new conversation history or tool executions.
+
+`role === 'compaction'` means encrypted history, not an empty message. Restore it
+only with its original provider. Avoid overlapping summaries: the host cannot
+inspect the encrypted content. Active encrypted units are locked. `filter()` and
+`without()` cannot discard them at commit. Only after reviewing the loss, use
+`c.dropCompaction(entryId)` to explicitly remove a completed encrypted unit; that
+permission does not persist in state. Provider compaction can replace a prefix
+containing encrypted history only with its complete returned replacement.
 
 ## Context budget reminders
 
@@ -149,4 +184,5 @@ Limits per invocation: default 10 seconds (`timeout` in seconds, max 60), one co
 and one compaction, 16 validation/measurement operations, 64 inline items (notes up to
 16 KiB each), 64 KiB result and logs, 1,024 bridge frames, 5 MiB per frame, 48 MiB
 transfer. Session limits: 256 KiB JSON state, 32,000 references and 2 MiB including
-the saved directory. Snapshots support up to 32,000 entries within the bridge limits.
+the saved directory. Snapshots support up to 32,000 entries within the bridge limits. Up to eight sealed
+generations (32,000 historical entries total) can be opened per invocation.

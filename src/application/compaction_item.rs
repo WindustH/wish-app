@@ -53,7 +53,30 @@ pub(crate) fn with_handoff(item: &Message, content: &[ContentBlock], translated:
 /// The conversation as `provider` receives it: each item it cannot read and that has a handoff
 /// becomes that handoff, as an instruction in the item's place. An item without one stays, and
 /// the wire refuses it rather than sending history it cannot read.
-pub(crate) fn project(conversation: &mut [Message], provider: &str) {
+pub(crate) fn project(conversation: &mut Vec<Message>, provider: &str) {
+  // Scripted compactions and restored items may have no continuation notice.
+  // Mark the boundary on the wire, not as a second independently editable entry.
+  for i in (0..conversation.len()).rev() {
+    if matches!(conversation[i], Message::UpstreamCompaction { .. })
+      && can_read(&conversation[i], provider)
+      && !conversation.get(i + 1).is_some_and(|next| {
+        matches!(next, Message::UpstreamCompaction { .. })
+          || (next.get_metadata()["source"] == "wish_compaction_continuation"
+            && next.get_metadata()["encrypted_boundary"] == true)
+      })
+    {
+      let text =
+        "[End of encrypted compaction. The preceding block carries earlier conversation history.]";
+      conversation.insert(
+        i + 1,
+        Message::Developer {
+          metadata: json!({"source":"wish_encrypted_boundary"}),
+          fixed: Some(false),
+          content: vec![ContentBlock::Text { text: text.into() }],
+        },
+      );
+    }
+  }
   for message in conversation {
     if !matches!(message, Message::UpstreamCompaction { .. }) || can_read(message, provider) {
       continue;

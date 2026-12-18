@@ -33,12 +33,18 @@ impl Memory {
   pub(super) fn anchors(&self) -> Vec<&Value> {
     self.saved.anchors.values().collect()
   }
+  pub(super) fn source(&self, id: i64) -> Option<u64> {
+    self.saved.anchors.get(&id)?["generation"].as_u64()
+  }
   pub(super) async fn historical_detail(
     &self,
     slot: &SessionSlot,
     id: i64,
+    history: &super::history::History,
   ) -> Result<Value, String> {
-    if !self.saved.anchors.contains_key(&id) || !slot.get_descriptor().tools.history_search {
+    if (!self.saved.anchors.contains_key(&id) && history.row(id).is_none())
+      || !slot.get_descriptor().tools.history_search
+    {
       return Err("inactive entry: a saved anchor and History permission are required".into());
     }
     let reader = slot.reader.clone();
@@ -55,6 +61,7 @@ impl Memory {
     data: &Value,
     rows: &[Value],
     positions: &HashMap<i64, usize>,
+    history: &super::history::History,
   ) -> Result<Value, String> {
     if !data.is_object() || data.to_string().len() > 256 << 10 {
       return Err("state must be a JSON object up to 256 KiB".into());
@@ -78,6 +85,7 @@ impl Memory {
             let row = positions
               .get(&id)
               .map(|&i| &rows[i])
+              .or_else(|| history.row(id))
               .or_else(|| self.saved.anchors.get(&id))
               .ok_or("only stored entries can be anchored; save notes as strings")?;
             next.anchors.entry(id).or_insert_with(|| row.clone());

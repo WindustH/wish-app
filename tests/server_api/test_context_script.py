@@ -364,3 +364,111 @@ class ContextScriptTests(ServerTestCase):
             return false;
         """)
         self.assertTrue(json.loads(checked['input'][0]['output'])['result'])
+
+    def test_restore_sealed_units_and_saved_references(self):
+        sid = self.enabled()
+        self.invoke(sid, 'return "unique payload"')
+        cut = self.invoke(sid, '''
+            const c=context.snapshot();
+            const unit=c.findUnique(e=>e.role==='tool_call').unitId;
+            state.batch=c.filter(e=>e.unitId===unit);
+            return [context.capabilities().generation, c.without(unit).commit()];
+        ''')
+        self.assertTrue(cut[1]['staged'])
+        self.assertEqual(cut[0], 0)
+        self.assertNotIn('unique payload', json.dumps(self.active_messages(sid)))
+        # This mock derives call IDs from message count. Avoid reusing a previous
+        # ID after shortening the context by a tool batch.
+        self.api('POST', f'/api/sessions/{sid}/input', {'text':'intervening turn'}, 202)
+        self.wait_finished(sid, drain_queue=True)
+        self.invoke(sid, 'return context.generation(-1)', 'invalid generation')
+        self.invoke(sid, 'return context.generation(123456)', 'unknown generation')
+        self.invoke(sid, 'return context.generation(2)', 'sealed generation')
+        self.assertTrue(self.invoke(sid, '''
+            const c=context.snapshot(), old=context.generation(0);
+            assert(c===context.generation(context.capabilities().generation));
+            assert(old.entries.filter(e=>e.fixed).every(e=>!e.text));
+            const call=old.findUnique(e=>e.role==='tool_call' && e.arguments.code.startsWith('return "unique'));
+            const batch=old.filter(e=>e.unitId===call.unitId);
+            assert(batch.findUnique(e=>e.role==='tool_result').text.includes('unique payload'));
+            assert(!batch.diff(state.batch).added.entries);
+            const i=c.entries.findIndex(e=>!e.locked);
+            const add=v=>c.slice(0,i).concat(v).concat(c.slice(i));
+            for (const [view, reason] of [[add(batch.slice(1)), 'complete historical'],
+                [add(batch.slice(0,-1)), 'complete historical'], [batch.concat(c),'fixed prefix'],
+                [add(batch.concat(batch)), 'duplicate'], [c.concat(batch),'current turn']]) {
+              let error=''; try {view.validate()} catch(e){error=String(e)}
+              assert(error.includes(reason), error+' expected '+reason);
+            }
+            state.recovered=batch;
+            return add(batch).preview().added.tokens>0 && add(batch).validate().valid;
+        '''))
+        self.stop()
+        self.start()
+        self.api('PUT', f'/api/sessions/{sid}/tools', {'history_search': False})
+        self.invoke(sid, 'return context.generation(0)', 'History permission')
+        self.invoke(sid, 'return state.batch.concat(context.snapshot()).validate()', 'History permission')
+        self.api('PUT', f'/api/sessions/{sid}/tools', {'history_search': True})
+        self.assertTrue(self.invoke(sid, '''
+            const c=context.snapshot(),i=c.entries.findIndex(e=>!e.locked);
+            return c.slice(0,i).concat(state.recovered).concat(c.slice(i)).commit();
+        ''')['staged'])
+        self.assertEqual(self.invoke(sid, '''
+            const c=context.snapshot();
+            const restored=c.findUnique(e=>e.role==='tool_call' && e.arguments.code.startsWith('return "unique'));
+            const result=c.findUnique(e=>e.role==='tool_result' && e.callId===restored.callId);
+            return [context.capabilities().lastEdit.status, JSON.parse(result.text).result];
+        '''), ['applied', 'unique payload'])
+
+    def test_reassemble_encrypted_history_and_recompact(self):
+        sid = self.budget_session(incremental=True)
+        def turn(text, code=None):
+            return self.budget_turn(sid, 100, text, code)
+        turn('early')
+        turn('first compact', 'return (await context.snapshot().compact()).commit()')
+        old = next(m for m in self.active_messages(sid) if 'UpstreamCompaction' in m)
+        removed = turn('explicit removal', '''
+            const c=context.snapshot(),e=c.findUnique(e=>e.role==='compaction');
+            state.g=context.capabilities().generation;
+            return c.dropCompaction(e.id).commit();
+        ''')
+        self.assertFalse(any(m.get('type')=='compaction' for m in removed['input']))
+        self.assertNotIn('previous_response_id', removed)
+        restored = turn('restore', '''
+            const c=context.snapshot(),old=context.generation(state.g);
+            const encrypted=old.filter(e=>e.role==='compaction');
+            assert(encrypted.length===1 && !encrypted.entries[0].text);
+            const i=context.capabilities().fixedPrefixLength;
+            const next=c.slice(0,i).concat(encrypted).concat(c.slice(i));
+            assert(next.preview().added.entries===1 && next.validate().valid);
+            return next.commit();
+        ''')
+        self.assertNotIn('previous_response_id', restored, str(restored)[:500])
+        self.assertEqual([m for m in self.active_messages(sid) if 'UpstreamCompaction' in m], [old])
+        items = restored['input']
+        pos = next(i for i,m in enumerate(items) if m.get('type')=='compaction')
+        self.assertEqual(items[pos]['encrypted_content'], 'opaque-context')
+        self.assertIn('End of encrypted compaction', json.dumps(items[pos+1]))
+        self.assertNotIn('opaque-context', json.dumps([m for m in items if m.get('type')=='function_call_output']))
+        again = turn('compact again', '''
+            const next=await context.snapshot().compact();
+            let failed=false;
+            try { next.filter(e=>e.role!=='compaction').commit(); } catch(e) {failed=true;}
+            assert(failed);
+            return next.commit();
+        ''')
+        self.assertNotIn('previous_response_id', again)
+        self.assertEqual(sum(m.get('type')=='compaction' for m in again['input']), 1)
+
+    def test_cannot_restore_old_instructions(self):
+        sid = self.enabled()
+        path = f'/api/sessions/{sid}'
+        self.api('POST', path+'/messages', {'Developer':{'content':[{'Text':{'text':'retired instruction'}}]}}, 201)
+        self.invoke(sid, 'state.g=context.capabilities().generation;return true')
+        self.api('POST', path+'/context/clear')
+        self.invoke(sid, '''
+            const c=context.snapshot(), old=context.generation(state.g);
+            const d=old.filter(e=>e.role==='developer');
+            assert(d.length && d.entries.every(e=>!e.text && e.locked));
+            return d.concat(c).commit();
+        ''', 'historical instructions')

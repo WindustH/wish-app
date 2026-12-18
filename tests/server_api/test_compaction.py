@@ -180,6 +180,7 @@ class CompactionTests(ServerTestCase):
         self.assertFalse(notice["fixed"])
         self.assertEqual(notice["metadata"]["source"], "wish_compaction_continuation")
         self.assertIn("NOT a newly submitted message", json.dumps(notice["content"]))
+        self.assertIn("preceding encrypted compaction block", json.dumps(notice["content"]))
         original_users = [entry for entry in entries if "User" in entry["message"]]
         self.assertTrue(original_users, "original user history must remain intact")
         self.assertEqual(notice["metadata"]["last_user_message"],

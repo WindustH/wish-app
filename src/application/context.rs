@@ -2,6 +2,7 @@
 //! provider, storage key, raw message or authority to publish a generation.
 pub(super) mod budget;
 mod edit;
+mod history;
 mod state;
 use super::{session::SessionSlot, session_model::SessionModel};
 use crate::{
@@ -94,6 +95,7 @@ pub(crate) struct Workspace {
   rows: Vec<Value>,
   capability: Value,
   memory: Memory,
+  history: history::History,
   model: SessionModel,
   // Negative keys are strictly local to this one worker. This is the only
   // source of inline messages accepted by the publisher.
@@ -101,6 +103,8 @@ pub(crate) struct Workspace {
   pending: Option<View>,
   used_count: bool,
   used_compact: bool,
+  compact_end: usize,
+  replacement: Option<(usize, Vec<i64>)>,
   checks: usize,
 }
 impl Workspace {
@@ -120,21 +124,28 @@ impl Workspace {
     let cuts = base.context().replay_boundaries().map_err(err)?;
     let last = protected(base.messages());
     let mut positions = HashMap::new();
+    let mut compact_end = base.entries().len();
     let mut rows = Vec::with_capacity(base.entries().len());
     for pair in cuts.windows(2) {
       let unit = base.entries()[pair[0]].0 as i64;
-      let protected_unit = base.messages()[pair[0]..pair[1]].iter().any(|m| {
-        matches!(
-          m,
-          Message::System { .. } | Message::Developer { .. } | Message::UpstreamCompaction { .. }
-        )
-      });
+      let start = pair[0];
+      let protected_unit =
+        matches!(base.messages()[start], Message::System { .. } | Message::Developer { .. })
+          || (start..pair[1]).contains(&last)
+          || pair[1] == base.entries().len();
+      // Explicit upstream compaction may cover an old encrypted block; an
+      // ordinary edit must retain it unless explicitly reviewed for removal.
+      if protected_unit && start >= base.fixed_prefix_len() {
+        compact_end = compact_end.min(start);
+      }
       let locked =
-        protected_unit || (pair[0]..pair[1]).contains(&last) || pair[1] == base.entries().len();
+        protected_unit || matches!(base.messages()[start], Message::UpstreamCompaction { .. });
       for i in pair[0]..pair[1] {
         let id = base.entries()[i].0 as i64;
         positions.insert(id, i);
-        rows.push(description(id, unit, &base.messages()[i], locked));
+        let mut row = description(id, unit, &base.messages()[i], locked);
+        row["generation"] = base.generation().0.into();
+        rows.push(row);
       }
     }
     let calls = slot.reader.get_model_calls();
@@ -168,11 +179,14 @@ impl Workspace {
       rows,
       capability,
       memory,
+      history: Default::default(),
       model,
       inline: vec![],
       pending: None,
       used_count: false,
       used_compact: false,
+      compact_end,
+      replacement: None,
       checks: 0,
     })
   }
@@ -194,6 +208,16 @@ impl Workspace {
       "open" => Ok(
         json!({"capabilities":self.capability,"rows":self.rows,"state":self.memory.data(),"anchors":self.memory.anchors()}),
       ),
+      "generation" => {
+        let n = a[1]
+          .as_u64()
+          .filter(|n| *n <= 9_007_199_254_740_991)
+          .ok_or("invalid generation number")?;
+        if n == self.base.generation().0 as u64 {
+          return Ok(Value::Array(self.rows.clone()));
+        }
+        self.history.open(slot, n).await
+      }
       "detail" => {
         let id = a[1].as_i64().ok_or("invalid id")?;
         if let Some(&pos) = self.positions.get(&id) {
@@ -202,9 +226,9 @@ impl Workspace {
         if let Some(m) = edit::inline(&self.inline, id) {
           return Ok(detail(m));
         }
-        self.memory.historical_detail(slot, id).await
+        self.memory.historical_detail(slot, id, &self.history).await
       }
-      "save" => self.memory.stage(&a[1], &self.rows, &self.positions),
+      "save" => self.memory.stage(&a[1], &self.rows, &self.positions, &self.history),
       "note" => {
         let text = a[1]
           .as_str()
@@ -226,7 +250,12 @@ impl Workspace {
           return self.compact(ids).await;
         }
         let publish = op != "count";
-        let view = View::new(&self.base, &self.positions, &self.inline, &self.rows, &ids, publish)?;
+        if ids.len() > 32000 {
+          return Err("context directory exceeds 32000 entries".into());
+        }
+        let historical = self.history.resolve(slot, &ids, &self.positions, &self.memory).await?;
+        let dropped: Vec<i64> = serde_json::from_value(a[2].clone()).map_err(err)?;
+        let view = View::new(self, historical, &ids, publish, &dropped)?;
         let candidate = view.build(&self.base, self.base.entries().len())?;
         let request = candidate.request();
         self.model.validate_request(&request).await.map_err(|_| "provider rejects this context")?;
@@ -266,7 +295,7 @@ impl Workspace {
       return Err("compact expects an unchanged active prefix".into());
     }
     let fixed = self.base.fixed_prefix_len();
-    let end = (fixed..ids.len()).find(|&i| self.rows[i]["locked"] == true).unwrap_or(ids.len());
+    let end = self.compact_end.min(ids.len());
     if end <= fixed {
       return Err("no completed prefix before the protected tail".into());
     }
@@ -296,6 +325,7 @@ impl Workspace {
     if items.is_empty() {
       return Err("no opaque compaction returned".into());
     }
+    self.replacement = Some((end, items.iter().map(|row| row["id"].as_i64().unwrap()).collect()));
     Ok(json!({"start":fixed,"end":end,"items":items,"usage":response.usage}))
   }
   pub(crate) fn finish(

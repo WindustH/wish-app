@@ -31,17 +31,18 @@
     return v;
   }
   class View {
-    constructor(entries, usage) {
+    constructor(entries, usage, dropped = []) {
+      Object.defineProperty(this, "dropped", { value: Object.freeze(dropped) });
       this.entries = Object.freeze(entries);
       this.length = entries.length;
       if (usage) this.usage = usage;
       Object.freeze(this);
     }
     slice(start, end) {
-      return new View(this.entries.slice(start, end));
+      return new View(this.entries.slice(start, end), null, this.dropped);
     }
     filter(fn) {
-      return new View(this.entries.filter(fn));
+      return new View(this.entries.filter(fn), null, this.dropped);
     }
     find(fn) {
       return this.entries.find(fn);
@@ -53,13 +54,17 @@
       return matches[0];
     }
     concat(other) {
-      return new View(this.entries.concat(checkView(other).entries));
+      return new View(
+        this.entries.concat(checkView(other).entries),
+        null,
+        [...new Set(this.dropped.concat(other.dropped))],
+      );
     }
     extend(start, end) {
       return this.concat(current.slice(start, end));
     }
     note(text) {
-      return new View(this.entries.concat(entry(send("note", text))));
+      return new View(this.entries.concat(entry(send("note", text))), null, this.dropped);
     }
     estimate() {
       return measure(this.entries).tokens;
@@ -83,6 +88,10 @@
       const next = this.filter((e) => e.unitId !== id);
       if (next.length === this.length) throw new Error("unit not found");
       return next;
+    }
+    dropCompaction(id) {
+      const e = this.findUnique(e => e.id === id && e.role === "compaction");
+      return new View(this.without(e).entries, null, this.dropped.concat(id));
     }
     diff(other) {
       const a = this.entries,
@@ -119,13 +128,13 @@
       };
     }
     validate() {
-      return send("validate", ids(this.entries));
+      return send("validate", ids(this.entries), this.dropped);
     }
     commit() {
-      return send("commit", ids(this.entries));
+      return send("commit", ids(this.entries), this.dropped);
     }
     async countTokens() {
-      return send("count", ids(this.entries));
+      return send("count", ids(this.entries), this.dropped);
     }
     async compact() {
       const result = send("compact", ids(this.entries));
@@ -140,6 +149,12 @@
   for (const row of anchors) entry(row);
   unpack(state);
   const current = new View(rows.map(entry));
+  const generations = new Map([[capabilities.generation, current]]);
+  function generation(n) {
+    if (!Number.isSafeInteger(n) || n < 0) throw new Error("invalid generation number");
+    if (!generations.has(n)) generations.set(n, new View(send("generation", n).map(entry)));
+    return generations.get(n);
+  }
   function unpack(value) {
     if (!value || typeof value !== "object") return value;
     if (Object.prototype.hasOwnProperty.call(value, "$wishView"))
@@ -176,6 +191,7 @@
     context: {
       value: Object.freeze({
         snapshot: () => current,
+        generation,
         capabilities: () => capabilities,
         analyze: (view) => checkView(view).preview(),
       }),
