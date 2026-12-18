@@ -1,11 +1,12 @@
 //! Public-key-only SSH ingress. Each accepted channel can reach this Wish instance only.
 use crate::application::config::SshSettings;
 use russh::{
-  Channel, ChannelOpenFailure, MethodKind,
+  Channel, ChannelId, ChannelOpenFailure, MethodKind,
   keys::{Algorithm, HashAlg, PublicKey, load_secret_key},
   server::{self, Auth, Msg},
 };
 use std::{
+  collections::HashMap,
   io,
   net::SocketAddr,
   path::{Path, PathBuf},
@@ -115,6 +116,7 @@ impl Endpoint {
         authenticated: Some(authenticated),
         offered: None,
         channels: Arc::new(Semaphore::new(32)),
+        relays: HashMap::new(),
         forwards: forwards.clone(),
         tasks: tasks.clone(),
         stop: stop.clone(),
@@ -159,6 +161,8 @@ struct Client {
   authenticated: Option<oneshot::Sender<()>>,
   offered: Option<Vec<PublicKey>>,
   channels: Arc<Semaphore>,
+  // Dropping a sender ends its relay, including when the SSH session itself dies.
+  relays: HashMap<ChannelId, oneshot::Sender<()>>,
   forwards: Arc<Semaphore>,
   tasks: TaskTracker,
   stop: CancellationToken,
@@ -205,6 +209,16 @@ impl server::Handler for Client {
     }
     Ok(())
   }
+  async fn channel_close(
+    &mut self,
+    id: ChannelId,
+    _: &mut server::Session,
+  ) -> Result<(), Self::Error> {
+    // A full CLOSE, unlike EOF, means no more receive-window updates can arrive.
+    // copy_bidirectional alone can wait forever trying to flush a cancelled reply.
+    self.relays.remove(&id);
+    Ok(())
+  }
   async fn channel_open_direct_tcpip(
     &mut self,
     channel: Channel<Msg>,
@@ -234,6 +248,10 @@ impl server::Handler for Client {
       return Ok(());
     };
     tcp.set_nodelay(true)?;
+    // Local completion need not receive a matching remote close callback.
+    self.relays.retain(|_, relay| !relay.is_closed());
+    let (relay, closed) = oneshot::channel();
+    self.relays.insert(channel.id(), relay);
     reply.accept().await;
     let stop = self.stop.clone();
     self.tasks.spawn(async move {
@@ -241,9 +259,14 @@ impl server::Handler for Client {
       let mut stream = channel.into_stream();
       tokio::select! {
         _ = stop.cancelled() => {}
+        _ = closed => {}
         _ = tokio::io::copy_bidirectional(&mut tcp,&mut stream) => {}
       }
     });
     Ok(())
   }
 }
+
+#[cfg(test)]
+#[path = "../../tests/rust/ssh.rs"]
+mod tests;
