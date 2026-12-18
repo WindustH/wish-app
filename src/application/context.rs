@@ -123,11 +123,14 @@ impl Workspace {
     let mut rows = Vec::with_capacity(base.entries().len());
     for pair in cuts.windows(2) {
       let unit = base.entries()[pair[0]].0 as i64;
-      let instructions = base.messages()[pair[0]..pair[1]]
-        .iter()
-        .any(|m| matches!(m, Message::System { .. } | Message::Developer { .. }));
+      let protected_unit = base.messages()[pair[0]..pair[1]].iter().any(|m| {
+        matches!(
+          m,
+          Message::System { .. } | Message::Developer { .. } | Message::UpstreamCompaction { .. }
+        )
+      });
       let locked =
-        instructions || (pair[0]..pair[1]).contains(&last) || pair[1] == base.entries().len();
+        protected_unit || (pair[0]..pair[1]).contains(&last) || pair[1] == base.entries().len();
       for i in pair[0]..pair[1] {
         let id = base.entries()[i].0 as i64;
         positions.insert(id, i);

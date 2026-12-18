@@ -354,3 +354,13 @@ class ContextScriptTests(ServerTestCase):
         follow = turn('after')
         self.assertIn('previous_response_id', follow)
         self.assertEqual(len(follow['input']), 1)
+
+        checked = turn('protect history', """
+            const c=context.snapshot();
+            const item=c.findUnique(e=>e.role==='compaction');
+            assert(item.locked);
+            try { c.filter(e=>e.role!=='compaction').commit(); }
+            catch(e) { return String(e).includes('protected unit'); }
+            return false;
+        """)
+        self.assertTrue(json.loads(checked['input'][0]['output'])['result'])
