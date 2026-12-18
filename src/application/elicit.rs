@@ -456,11 +456,11 @@ pub async fn execute(slot: Arc<SessionSlot>, raw: Value, operator: bool) -> Resu
       }
     };
     let blob = save(&slot, &doc, new)?;
-    if let Some(rev) = base {
-      if let std::collections::btree_map::Entry::Vacant(e) = pending.entry(doc.id) {
-        e.insert(rev);
-        store_cursors(dir, pending);
-      }
+    if let Some(rev) = base
+      && let std::collections::btree_map::Entry::Vacant(e) = pending.entry(doc.id)
+    {
+      e.insert(rev);
+      store_cursors(dir, pending);
     }
     if operator {
       return Ok(json!(doc));
