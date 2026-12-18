@@ -30,6 +30,10 @@ class ElicitTests(ServerTestCase):
         linked=self.api('POST',base+'/blobs/link',{'path':file['local_path'],'temporary':True})
         self.assertEqual(linked['mime_type'],meta['mime_type'])
         op('create',400,title='bad tree',nodes=[NODES[-1]])
+        for retired in ('indifferent','none_of_these'):
+            child={**NODES[2],'when':retired,'id':'legacy'}
+            op('create',400,title='unreachable',nodes=[NODES[0],child])
+            op('plan',400,id=key,revision=1,nodes=[child])
         op('decide',400,id=key,revision=1,decisions=[answer('offline','text')])
         before=len(self.upstream.requests)
         train=op('decide',id=key,revision=1,decisions=[answer('place','train'),answer('offline','text'),answer('amount','recent'),{'id':'timing','answer':{'kind':'indifferent'}}])
@@ -54,7 +58,9 @@ class ElicitTests(ServerTestCase):
         self.assertIn('offline',str(self.upstream.requests[-1]['messages'][-1]))
         op('restore',id=key,revision=6,at=5)
         self.assertEqual(op('read',id=key)['answered'],4)
-        self.assertNotEqual(op('import',document=train)['id'],key)
+        legacy=op('import',document={**train,'nodes':[*NODES,{**NODES[2],'id':'legacy','parent':'timing','when':'indifferent'}]})
+        self.assertNotEqual(legacy['id'],key)
+        self.assertIn('legacy',[item['node']['id'] for item in op('read',id=legacy['id'])['items']])
         self.assertEqual(len(op('list')),2)
         op('more',id=key,revision=7,request=str(uuid.uuid4()))
         self.wait_finished(sid,drain_queue=True)
