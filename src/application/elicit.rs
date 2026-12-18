@@ -59,7 +59,7 @@ pub fn specification() -> Tool {
   Tool {
     name: "elicit".into(),
     description: format!(
-      "Manage nonblocking sidebar decision trees. On create, precompute MANY concrete contrasting scenarios with high-information splits, independent topic roots and multiple levels for different answers. For substantial projects prepare dozens of nodes (e.g. 30–80) up front. Put EVERY conditional detail under its specific premise via parent + when, never as a root; branch several levels deep BEFORE the first answer. The UI follows matching children before the next sibling. Do the thinking for the user. No summaries or inferred intent. Use plan in chunks for large initial trees. Never poll or wait. Extend later only on user request. {}",
+      "Manage nonblocking sidebar decision trees. On create, precompute MANY concrete contrasting scenarios with high-information splits, independent topic roots and multiple levels for different answers. For substantial projects prepare dozens of nodes (e.g. 30–80) up front. Put EVERY conditional detail under its specific premise via parent + when, never as a root; branch several levels deep BEFORE the first answer. The UI follows matching children before the next sibling. Do the thinking for the user. No summaries or inferred intent. Use plan in chunks for large initial trees. Never poll or wait. Extend only on request: read the current file, then plan follow-up branches, not implementation. {}",
       SEMANTICS
     ),
     input_schema: json!({
@@ -277,10 +277,24 @@ fn inspect(
   let next = start.saturating_add(items.len());
   out["next"] = json!((next < count).then_some(next));
   out["items"] = Value::Array(items);
-  out["semantics"] = json!(SEMANTICS);
   Ok(out)
 }
-fn notice(doc: &Document, since: u64, more: bool) -> Message {
+// Only the tool definition/help carries the rules. A refill references the file
+// rather than replaying all answers; ordinary turns get the unreported delta.
+fn notice(doc: &Document, more: bool, text: String) -> Message {
+  Message::User {
+    metadata: json!({"source":"elicit_update","id":doc.id,"revision":doc.revision,"more":more}),
+    content: vec![ContentBlock::Text { text }],
+  }
+}
+fn refill(doc: &Document) -> Message {
+  notice(
+    doc,
+    true,
+    format!("Elicit: read {} (v{}) and add follow-up questions.", doc.id, doc.revision),
+  )
+}
+fn update(doc: &Document, since: u64) -> Message {
   let old = doc.active(since);
   let active = doc.active(doc.revision);
   let current: HashSet<_> =
@@ -304,20 +318,15 @@ fn notice(doc: &Document, since: u64, more: bool) -> Message {
     size += row.to_string().len();
     if size <= 6000 { changed.push(row) } else { omitted += 1 }
   }
-  let payload = json!({"id":doc.id,"title":doc.title,"revision":doc.revision,"since":since,"changed":changed,"omitted":omitted,"inactive_count":retired.len(),"inactive":retired.iter().take(32).collect::<Vec<_>>()});
-  let purpose = if more {
-    "The user explicitly requests questions now. Read the elicit document and use elicit plan (id, revision, nodes) in this main conversation. Prepare dozens of questions in advance across distinct branches; put every conditional detail under its specific parent and when, several levels deep. Do not start implementation."
-  } else {
-    "Latest user judgments; inactive answers no longer apply. No refill requested: do not expand on this notice. Continue the conversation normally."
-  };
-  Message::User {
-    metadata: json!({"source":"elicit_update","id":doc.id,"revision":doc.revision,"more":more}),
-    content: vec![ContentBlock::Text {
-      text: format!(
-        "Elicit. {purpose} {SEMANTICS} Use elicit read (active, tree, changes) for full details.\n{payload}"
-      ),
-    }],
+  let mut payload = json!({"id":doc.id,"revision":doc.revision,"since":since,"changed":changed});
+  if omitted > 0 {
+    payload["omitted"] = json!(omitted);
   }
+  if !retired.is_empty() {
+    payload["inactive_count"] = json!(retired.len());
+    payload["inactive"] = json!(retired.iter().take(32).collect::<Vec<_>>());
+  }
+  notice(doc, false, format!("Elicit preference changes: {payload}"))
 }
 // Coalesce changes until an ordinary turn. An idle session stays idle.
 pub(super) async fn deliver(slot: &Arc<SessionSlot>) {
@@ -333,7 +342,7 @@ pub(super) async fn deliver(slot: &Arc<SessionSlot>) {
     }
     for (id, since) in pending.clone().into_iter().take(4) {
       if let Ok(doc) = read(&slot.blob_dir, id) {
-        slot.sender.enqueue_message(notice(&doc, since, false))?;
+        slot.sender.enqueue_message(update(&doc, since))?;
       }
       pending.remove(&id);
     }
@@ -425,7 +434,7 @@ pub async fn execute(slot: Arc<SessionSlot>, raw: Value, operator: bool) -> Resu
         let guard = slot.admit()?;
         let (entry, _) = slot.enqueue_and_schedule(
           &app,
-          notice(&doc, 0, true),
+          refill(&doc),
           crate::session::InputMode::Steer,
           Some((request, blobs::blob_id(format!("elicit:{id}:{revision}").as_bytes()))),
         )?;

@@ -44,6 +44,8 @@ class ElicitTests(ServerTestCase):
         self.assertIn('elicit',[t['function']['name'] for t in first['tools']])
         self.assertIn('indifferent',json.dumps(first['messages']))
         self.assertIn('recent',json.dumps(first['messages']))
+        self.assertNotIn('A preference means',str(first['messages'][-1]))
+        self.assertNotIn('semantics',op('read',id=key))
         op('decide',id=key,revision=5,decisions=[answer('place','home')])
         self.assertEqual([x['node']['id'] for x in op('read',id=key)['items']],['place','timing','room'])
         self.api('POST',base+'/input',{'text':'Again.'},202)
@@ -56,7 +58,12 @@ class ElicitTests(ServerTestCase):
         self.assertEqual(len(op('list')),2)
         op('more',id=key,revision=7,request=str(uuid.uuid4()))
         self.wait_finished(sid,drain_queue=True)
-        self.assertIn('explicitly requests',str(self.upstream.requests[-1]['messages'][-1]))
+        # The actual upstream message should not replay the tree, preferences or help.
+        refill=self.upstream.requests[-1]['messages'][-1]['content']
+        self.assertEqual(refill,f'Elicit: read {key} (v7) and add follow-up questions.')
+        op('more',id=key,revision=7,request=str(uuid.uuid4()))
+        self.wait_finished(sid,drain_queue=True)
+        self.assertEqual(self.upstream.requests[-1]['messages'][-1]['content'],refill)
         self.api('PUT',base+'/tools',{'elicit':False})
         op('list',409)
 
