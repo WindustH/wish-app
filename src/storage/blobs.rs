@@ -106,6 +106,7 @@ where
   Ok(Blob { id, mime_type, byte_count: count, path: canonical, linked: false, url: None })
 }
 
+pub(crate) const ELICIT_MIME: &str = "application/vnd.wish.elicit+json";
 pub(crate) const SIDE_CHAT_MIME: &str = "application/vnd.wish.side-chat+json";
 // Prefix is part of the JSON object, not a filename convention. The viewer validates all turns.
 pub(crate) const SIDE_CHAT_PREFIX: &[u8] = br#"{"format":"wish.side-chat/1","#;

@@ -23,6 +23,12 @@ class ElicitTests(ServerTestCase):
             return self.api('POST',base+'/elicit',dict(action=action,**body),expected)
         doc=op('create',title='Reading',nodes=NODES)
         key=doc['id']
+        file=self.api('GET',base+'/blobs')['items'][0]
+        meta=self.api('GET',base+'/blobs/'+file['id']+'/meta')
+        self.assertEqual(meta['elicit_id'],key)
+        self.assertEqual(meta['mime_type'],'application/vnd.wish.elicit+json')
+        linked=self.api('POST',base+'/blobs/link',{'path':file['local_path'],'temporary':True})
+        self.assertEqual(linked['mime_type'],meta['mime_type'])
         op('create',400,title='bad tree',nodes=[NODES[-1]])
         op('decide',400,id=key,revision=1,decisions=[answer('offline','text')])
         before=len(self.upstream.requests)

@@ -36,7 +36,13 @@ pub async fn register(
   let path =
     path.to_str().ok_or_else(|| RepositoryError::invalid("file path must be valid UTF-8"))?;
   let id = id_for_path(path);
-  let blob = describe(&id, path).await?;
+  let mut blob = describe(&id, path).await?;
+  if let Some(record) = management.get_blob(owner, &id)?
+    && record.mime_type == super::ELICIT_MIME
+    && record.source_path.as_deref() == Some(path)
+  {
+    blob.mime_type = record.mime_type;
+  }
   management.upsert_link_blob(owner, &id, path, &blob.mime_type, blob.byte_count as u64)?;
   Ok(blob)
 }

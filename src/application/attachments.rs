@@ -63,6 +63,8 @@ async fn with_library<T: Send + 'static>(
 }
 #[derive(Serialize)]
 pub struct BlobMetadata {
+  #[serde(skip_serializing_if = "Option::is_none")]
+  elicit_id: Option<uuid::Uuid>,
   id: String,
   mime_type: String,
   byte_count: usize,
@@ -511,7 +513,9 @@ pub async fn open(app: &Arc<App>, owner: &str, blob: &str) -> Result<BlobReader,
     .map(|at| at.as_nanos())
     .unwrap_or(0);
   let version = format!("\"{blob}-{length}-{modified}\"");
-  let mime_type = if record.kind == BlobKind::Link {
+  let mime_type = if super::elicit::linked_id(&app.data_dir.blobs(owner), &path, blob).is_some() {
+    super::elicit::MIME.into()
+  } else if record.kind == BlobKind::Link {
     let mut prefix = [0; 512];
     let count = file.read(&mut prefix).await.map_err(ApplicationError::internal)?;
     file.rewind().await.map_err(ApplicationError::internal)?;
@@ -533,6 +537,7 @@ pub async fn metadata(
   })
   .await?;
   Ok(BlobMetadata {
+    elicit_id: super::elicit::linked_id(&app.data_dir.blobs(owner), &item.path, blob),
     id: blob.into(),
     mime_type: item.mime_type,
     byte_count: usize::try_from(item.length).map_err(ApplicationError::internal)?,
