@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub const FORMAT: &str = "wish.elicit/1";
-const SPECIAL: [&str; 4] = ["uncertain", "indifferent", "none_of_these", "custom"];
+const SPECIAL: [&str; 2] = ["uncertain", "custom"];
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Question {

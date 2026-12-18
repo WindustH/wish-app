@@ -396,15 +396,6 @@ pub async fn execute(slot: Arc<SessionSlot>, raw: Value, operator: bool) -> Resu
       Action::Decide { revision, .. } | Action::Restore { revision, .. } => Some(*revision),
       _ => None,
     };
-    // Only the UI can emit special answers. Old files may still contain
-    // branches that were reachable with the former three-button interface.
-    if let Action::Create { nodes, .. } | Action::Plan { nodes, .. } = &action
-      && nodes.iter().any(|q| matches!(q.when.as_deref(), Some("indifferent" | "none_of_these")))
-    {
-      return Err(invalid(
-        "use uncertain for the single fallback; do not ask users to classify uncertainty",
-      ));
-    }
     let (doc, new) = match action {
       Action::List => return list(dir),
       Action::Open { id } => return Ok(json!(read(dir, id)?)),
