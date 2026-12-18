@@ -20,7 +20,8 @@ precede child. Omit parent and when for roots. Set when to an EXACT parent
 option or uncertain (try another angle), indifferent (no preference here;
 move on), none_of_these (replace candidates) or custom. Those four are built in.
 A selection is only CLOSER AMONG THOSE OPTIONS, not approval, a requirement,
-a command or permission to act. Preserve the alternatives. No inferred intent.
+a command or permission to act. selected can be a string or an unordered array;
+each selected option activates its matching branches. Preserve the alternatives. No inferred intent.
 
   wish elicit --stdin <<'JSON'
   {"action":"create","title":"Reading","nodes":[

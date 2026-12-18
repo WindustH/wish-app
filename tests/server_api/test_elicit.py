@@ -67,6 +67,26 @@ class ElicitTests(ServerTestCase):
         self.api('PUT',base+'/tools',{'elicit':False})
         op('list',409)
 
+    def test_elicit_multi_select(self):
+        sid=self.mcp_session()
+        def op(action,expected=200,**body):
+            return self.api('POST',f'/api/sessions/{sid}/elicit',dict(action=action,**body),expected)
+        doc=op('create',title='Reading',nodes=NODES)
+        key=doc['id']
+        self.assertNotIn('supports_multi_select',doc)
+        editor=self.api('POST',f'/api/sessions/{sid}/elicit?editor=1',{'action':'open','id':key})
+        self.assertTrue(editor['supports_multi_select'])
+        for invalid in [[], ['train','train'], ['train','unknown'], ['indifferent','home']]:
+            op('decide',400,id=key,revision=1,decisions=[answer('place',invalid)])
+        op('decide',id=key,revision=1,decisions=[answer('place',['train','home']),answer('offline','text'),answer('room','bed')])
+        self.assertEqual(op('read',id=key)['active'],5)
+        op('decide',id=key,revision=4,decisions=[answer('place','home')])
+        self.assertEqual(op('read',id=key)['answered'],2)
+        op('restore',id=key,revision=5,at=4)
+        restored=op('read',id=key)
+        self.assertEqual(restored['answered'],3)
+        self.assertEqual(restored['items'][0]['answer']['selected'],['train','home'])
+
     def test_elicit_shell(self):
         sid=self.mcp_session()
         code,text=self.run_command(sid,'wish elicit '+shlex.quote(json.dumps({'action':'create','title':'Book','nodes':NODES})))

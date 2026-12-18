@@ -92,12 +92,18 @@ pub async fn set_tools(
 }
 pub async fn elicit(
   State(app): State<Arc<App>>,
+  Query(query): Query<std::collections::HashMap<String, String>>,
   Path(id): Path<String>,
   Json(input): Json<Value>,
 ) -> Result<Json<Value>, ApiError> {
   app.lifecycle.require_open()?;
   let slot = app.get_session(&id).await?;
-  Ok(Json(crate::application::elicit::execute(slot, input, true).await?))
+  let mut output = crate::application::elicit::execute(slot, input, true).await?;
+  // Advertise on editor responses only; not part of the portable file or model output.
+  if query.contains_key("editor") && output.get("format").is_some() {
+    output["supports_multi_select"] = Value::Bool(true);
+  }
+  Ok(Json(output))
 }
 pub async fn answer(
   State(app): State<Arc<App>>,

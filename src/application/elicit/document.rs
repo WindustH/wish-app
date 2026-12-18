@@ -20,12 +20,27 @@ pub struct Question {
   pub question: String,
   pub options: Vec<String>,
 }
+// Keep the original single-choice wire representation for old documents.
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum Selection {
+  One(String),
+  Many(Vec<String>),
+}
+impl Selection {
+  fn choices(&self) -> &[String] {
+    match self {
+      Self::One(choice) => std::slice::from_ref(choice),
+      Self::Many(choices) => choices,
+    }
+  }
+}
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Answer {
   pub kind: String,
   #[serde(default, skip_serializing_if = "Option::is_none")]
-  pub selected: Option<String>,
+  pub selected: Option<Selection>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub question: Option<String>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -92,7 +107,13 @@ impl Question {
   }
   fn check(&self, a: &Answer) -> Result<(), Error> {
     let valid = match a.kind.as_str() {
-      "preference" => a.selected.as_ref().is_some_and(|s| self.options.contains(s)),
+      "preference" => a.selected.as_ref().is_some_and(|s| {
+        let values = s.choices();
+        !values.is_empty()
+          && values.len() <= self.options.len()
+          && values.iter().all(|v| self.options.contains(v))
+          && values.iter().collect::<HashSet<_>>().len() == values.len()
+      }),
       "custom" => a.selected.is_none() && a.note.is_some(),
       kind => SPECIAL.contains(&kind) && a.selected.is_none(),
     };
@@ -163,11 +184,13 @@ impl Document {
   // An edit of the premise makes dependent old branches dormant, never deleted.
   pub fn active(&self, at: u64) -> Vec<(&Question, Option<&Answer>)> {
     let answers = self.answers(at);
-    let mut edges = HashMap::new();
+    let mut edges: HashMap<&str, &[String]> = HashMap::new();
     let mut result = vec![];
     for n in &self.nodes {
       if let Some(p) = &n.parent
-        && edges.get(p.as_str()).copied() != n.when.as_deref()
+        && !edges
+          .get(p.as_str())
+          .is_some_and(|choices| n.when.as_ref().is_some_and(|when| choices.contains(when)))
       {
         continue;
       }
@@ -175,7 +198,13 @@ impl Document {
       if let Some(a) = answer
         && a.question.as_ref().is_none_or(|q| q == &n.question)
       {
-        edges.insert(n.id.as_str(), a.selected.as_deref().unwrap_or(&a.kind));
+        edges.insert(
+          n.id.as_str(),
+          a.selected
+            .as_ref()
+            .map(Selection::choices)
+            .unwrap_or_else(|| std::slice::from_ref(&a.kind)),
+        );
       }
       result.push((n, answer));
     }
