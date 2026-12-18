@@ -68,7 +68,7 @@ pub fn specification() -> Tool {
  "id":{"type":"string","description":"Document UUID from list/create. Required for read and plan."},
  "title":{"type":"string","description":"Required on create"},
  "revision":{"type":"integer","description":"Required current revision on plan. Never change answered questions or ancestors."},
- "view":{"type":"string","enum":["active","tree","changes"]},"since":{"type":"integer"},"start":{"type":"integer"},"limit":{"type":"integer"},
+ "view":{"type":"string","enum":["active","tree","changes"],"description":"changes: chronological decision log with original question and candidates. null clears a choice; active refers to the current path."},"since":{"type":"integer"},"start":{"type":"integer"},"limit":{"type":"integer"},
  "remove":{"type":"array","items":{"type":"string"},"description":"Question IDs to prune on plan"},
  "nodes":{"type":"array","description":"Append questions or replace unanswered nodes by id. Parent before child. Up to 4096 per document.","items":{"type":"object","required":["id","question","options"],"additionalProperties":false,"properties":{
  "id":{"type":"string","description":"Short unique alphanumeric key, _ and - allowed"},"question":{"type":"string"},"topic":{"type":"string"},
@@ -185,7 +185,11 @@ fn list(dir: &Path) -> Result<Value, Error> {
 }
 fn save(slot: &SessionSlot, doc: &Document, new: bool) -> Result<String, Error> {
   doc.validate()?;
-  let bytes = serde_json::to_vec(doc).map_err(Error::internal)?;
+  // Keep the on-disk log legible without reducing the capacity of older files.
+  let mut bytes = serde_json::to_vec_pretty(doc).map_err(Error::internal)?;
+  if bytes.len() as u64 > MAX_BYTES {
+    bytes = serde_json::to_vec(doc).map_err(Error::internal)?;
+  }
   if bytes.len() as u64 > MAX_BYTES {
     return Err(invalid("elicit document exceeds 8 MiB"));
   }
@@ -259,6 +263,9 @@ fn inspect(
       if view == "tree" { doc.nodes.len() } else { active.len() }
     }
     "changes" => {
+      // Referenced nodes and their ancestors are immutable. Resolve them on
+      // read rather than copying the same options into every edit on disk.
+      let nodes: BTreeMap<_, _> = doc.nodes.iter().map(|q| (q.id.as_str(), q)).collect();
       let iter = doc
         .history
         .iter()
@@ -266,7 +273,9 @@ fn inspect(
         .flat_map(|c| c.decisions.iter().map(move |d| (c.revision, d)));
       let total = iter.clone().count();
       for (revision, d) in iter.skip(start) {
-        if !push(json!({"revision":revision,"change":d,"active":ids.contains(d.id.as_str())})) {
+        if !push(
+          json!({"revision":revision,"node":nodes[d.id.as_str()],"change":d,"active":ids.contains(d.id.as_str())}),
+        ) {
           break;
         }
       }

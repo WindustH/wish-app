@@ -56,6 +56,9 @@ async fn execute(command: &str, name: &str, mut args: Vec<String>) -> Result<(),
           json!({"sequence":value.parse::<u64>().map_err(|_| (2, "sequence must be a non-negative integer; use wish history --help".into()))?})
         }
         "elicit" if args.len() == 1 && value == "list" => json!({"action":"list"}),
+        "elicit" if args.len() == 4 && value == "read" && args[2] == "--view" => {
+          json!({"action":"read","id":args[1],"view":args[3]})
+        }
         "elicit" if args.len() == 2 && value == "read" => json!({"action":"read","id":args[1]}),
         "ask_user" | "elicit" if args.len() == 1 => {
           serde_json::from_str(value).map_err(|e| (2, e.to_string()))?

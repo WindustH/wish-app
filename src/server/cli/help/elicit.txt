@@ -1,7 +1,7 @@
 wish elicit — non-blocking sidebar preference trees, shared with the user
 
   wish elicit list
-  wish elicit read DOC_ID
+  wish elicit read DOC_ID [--view active|tree|changes]
   wish elicit --schema
   wish elicit --stdin | --json JSON | JSON
 
@@ -32,6 +32,8 @@ each selected option activates its matching branches. Preserve the alternatives.
   JSON
 
 read takes id, view (active, tree, changes), start, limit, since (revision).
+changes is the chronological decision log, including each original question and
+its options. A null answer clears a choice; active refers to the current path.
 plan requires id and revision from read. Send nodes to append/replace or remove
 with a list of IDs. Answered questions and their ancestors are protected.
 Up to 4096 nodes per file. Use several plan calls for large trees. Never write

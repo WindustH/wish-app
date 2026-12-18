@@ -82,6 +82,13 @@ class ElicitTests(ServerTestCase):
         self.assertEqual(op('read',id=key)['active'],5)
         op('decide',id=key,revision=4,decisions=[answer('place','home')])
         self.assertEqual(op('read',id=key)['answered'],2)
+        code,text=self.run_command(sid,'wish elicit read '+key+' --view changes')
+        self.assertEqual(code,0,text)
+        log=json.loads(text)['items']
+        self.assertEqual([x['revision'] for x in log],[2,3,4,5])
+        self.assertEqual(log[0]['node']['options'],['train','home'])
+        self.assertEqual(log[0]['change']['answer']['selected'],['train','home'])
+        self.assertFalse(log[1]['active'])
         op('restore',id=key,revision=5,at=4)
         restored=op('read',id=key)
         self.assertEqual(restored['answered'],3)
