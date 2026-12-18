@@ -19,6 +19,7 @@ pub struct EventStream<T: Transport> {
   pub(super) recovery: Option<Recovery>,
   transport: std::sync::Arc<T>,
   observer: Option<Box<dyn AttemptObserver>>,
+  account_observer: Option<super::AccountObserver>,
   protocol: ModelUseProtocol,
   records: Option<RecordStream<T::Stream>>,
   decoder: StreamDecoder,
@@ -35,6 +36,7 @@ impl<T: Transport + Send + Sync> EventStream<T> {
     protocol: ModelUseProtocol,
     observer: Option<Box<dyn AttemptObserver>>,
     account_state: Option<AccountState>,
+    account_observer: Option<super::AccountObserver>,
   ) -> Self {
     Self {
       transport,
@@ -42,6 +44,7 @@ impl<T: Transport + Send + Sync> EventStream<T> {
       socket: None,
       turn: None,
       observer,
+      account_observer,
       protocol,
       records,
       decoder: protocol.create_stream_decoder(),
@@ -125,6 +128,11 @@ impl<T: Transport + Send + Sync> EventStream<T> {
             }
           };
           for event in &events {
+            if let StreamEvent::Account(state) = event
+              && let Some(observe) = &self.account_observer
+            {
+              observe(state);
+            }
             if let Some(observer) = &self.observer {
               observer.observe(event);
             }

@@ -186,6 +186,8 @@ pub async fn account(app: Arc<App>, id: String) -> Result<Value, ApplicationErro
   let host = provider.config.account_state_base_url.as_deref();
   if provider.accounts.len() <= 1 {
     let state = app.lifecycle.until_shutdown(provider.client.get_account_state(host)).await??;
+    let account = provider.accounts.first().map_or("", |slot| slot.account_id.as_str());
+    super::quota::record(&app.management, &id, account, &state).await;
     let mut value = json!(state);
     if let Some(slot) = provider.accounts.first() {
       let cooldowns = provider.cooldowns.snapshot_account(&slot.account_id);
@@ -197,13 +199,11 @@ pub async fn account(app: Arc<App>, id: String) -> Result<Value, ApplicationErro
   }
   let readings = app
     .lifecycle
-    .until_shutdown(futures_util::future::join_all(
-      provider
-        .accounts
-        .iter()
-        .map(|slot| slot.client.clone().with_alternate(true))
-        .map(|client| async move { client.get_account_state(host).await }),
-    ))
+    .until_shutdown(futures_util::future::join_all(provider.accounts.iter().map(|slot| async {
+      let state = slot.client.clone().with_alternate(true).get_account_state(host).await?;
+      super::quota::record(&app.management, &id, &slot.account_id, &state).await;
+      Ok::<_, crate::protocol::error::Error>(state)
+    })))
     .await?;
   let mut result =
     readings.iter().find_map(|r| r.as_ref().ok()).map_or_else(|| json!({}), |s| json!(s));

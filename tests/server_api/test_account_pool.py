@@ -32,6 +32,19 @@ class PoolMock(Upstream):
             self.end_headers()
             self.wfile.write(wire)
             return
+        if self.path == '/pool-quota':
+            if key == 'Bearer a':
+                return self.reply({'error': {'code': 'rate_limit_exceeded', 'message': 'limited'}}, 429)
+            from server_api.test_incremental import responses_events
+            events = [{'type': 'codex.rate_limits', 'rate_limits': {
+                'primary': {'used_percent': 26.5, 'window_minutes': 10080}}}, *responses_events('r1')]
+            wire = ''.join(f'data: {json.dumps(event)}\n\n' for event in events).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream')
+            self.send_header('Content-Length', str(len(wire)))
+            self.end_headers()
+            self.wfile.write(wire)
+            return
         if self.path == '/pool-responses':
             self.server.bodies.append(body)
             if len(self.server.bodies) == 2:
@@ -120,6 +133,39 @@ class AccountPoolTests(ServerTestCase):
         self.assertEqual(b['error_code'], 'upstream.failed')
         self.assertEqual(b['error_details'], {'status':403,'retry_after_ms':None})
         self.assertNotIn('ACCOUNT-READ-SECRET',json.dumps(result))
+
+    def test_quota_history_is_global_and_skips_failed_pool_members(self):
+        self.upstream.refuse_balance = True
+        self.api('PUT', '/api/config', self.setup_pool())
+        self.api('GET', '/api/providers/pool/account')
+        [series] = self.api('GET', '/api/usage')['account_quota']
+        self.assertEqual((series['provider'], series['account'], series['account_name']), ('pool', 'a', 'First'))
+        self.assertEqual((series['kind'], series['unit'], series['count']), ('balance', 'CNY', 1))
+        [(at, balance)] = series['points']
+        self.assertEqual(balance, 3.51)
+        self.assertEqual(self.api('GET', f'/api/usage?to_ms={at}')['account_quota'], [])
+        self.assertEqual(self.api('GET', f'/api/usage?from_ms={at}&to_ms={at+1}')['account_quota'], [series])
+        self.stop(); self.start()
+        self.assertEqual(self.api('GET', '/api/usage')['account_quota'], [series])
+        sid = self.create(provider='pool')
+        self.assertNotIn('account_quota', self.api('GET', f'/api/sessions/{sid}/usage'))
+        self.upstream.refuse_balance = False
+        self.api('GET', '/api/providers/pool/account')
+        self.assertEqual({r['account']: r['count'] for r in self.api('GET', '/api/usage')['account_quota']}, {'a': 2, 'b': 1})
+
+    def test_quota_history_uses_the_account_that_served_the_stream(self):
+        self.api('PUT', '/api/config', self.setup_pool(protocol='openai_responses', path='/pool-quota', account_state='openai_codex_usage'))
+        self.assertEqual(self.turn(self.create(provider='pool', stream=True)), 'Completed')
+        for _ in range(40):
+            series = self.api('GET', '/api/usage')['account_quota']
+            if series:
+                break
+            time.sleep(.05)
+        [week] = series
+        self.assertEqual((week['meter'], week['account'], week['kind']), ('primary', 'b', 'percent'))
+        self.assertEqual(week['points'][0][1], 73.5)
+        self.assertEqual(week['label']['duration'], 10080)
+        self.assertEqual(len(self.upstream.requests), 2)
 
     def test_sticky_and_model_cooldown(self):
         self.api('PUT','/api/config',self.setup_pool())

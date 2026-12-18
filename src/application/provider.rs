@@ -454,14 +454,20 @@ pub fn build_all(
   let mut providers = Providers::new();
   for (id, p) in &config.providers {
     let mut provider = Provider::configured(id, p, config, cooldowns.clone())?;
-    let sampled = |c: &ModelClient| {
+    let sampled = |c: &ModelClient, account: &str| {
       sampling::with_stream_sampling(c, management.clone(), tasks.clone(), id.clone(), None)
+        .with_account_observer(super::quota::observer(
+          management.clone(),
+          tasks.clone(),
+          id.clone(),
+          account.to_owned(),
+        ))
     };
     for slot in &mut provider.accounts {
-      slot.client = sampled(&slot.client);
+      slot.client = sampled(&slot.client, &slot.account_id);
     }
     provider.client =
-      provider.accounts.first().map_or_else(|| sampled(&provider.client), |s| s.client.clone());
+      provider.accounts.first().map_or_else(|| sampled(&provider.client, ""), |s| s.client.clone());
     providers.insert(id.clone(), Arc::new(provider));
   }
   Ok(providers)

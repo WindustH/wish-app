@@ -7,6 +7,7 @@ pub mod archives;
 pub mod blobs;
 mod context_state;
 mod folders;
+pub(crate) mod quota;
 pub(crate) mod restore;
 pub mod sampling;
 mod sessions;
@@ -66,6 +67,7 @@ impl ManagementStore {
       "PRAGMA auto_vacuum=INCREMENTAL; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;",
     )?;
     db.execute_batch(SCHEMA)?;
+    db.execute_batch(quota::SCHEMA)?;
     // Older catalogs could retain a folder or folder pin after reparenting. These are
     // independent list metadata, not session history or creator/parent relationships.
     db.execute("UPDATE sessions SET folder=NULL,pinned=0 WHERE parent_id IS NOT NULL AND (folder IS NOT NULL OR pinned!=0)", [])?;

@@ -397,7 +397,7 @@ Client binary frames contain raw input bytes (maximum 32 KiB). Text controls are
 
 ### Usage endpoints
 
-- `GET /api/usage?from_ms=&to_ms=` (and `/api/sessions/{id}/usage`): Aggregate logical call counts, tokens, and cache hit ratios.
+- `GET /api/usage?from_ms=&to_ms=` (and `/api/sessions/{id}/usage`): Aggregate logical call counts, tokens, and cache hit ratios. Only the global response includes `account_quota`: one series per provider, account, meter and unit, from successful account checks and reply metadata, not extra polling. `points` are `[unix_ms, remaining]` in `[from_ms,to_ms)`: `percent` (0–100), `remaining` (native unit) or `balance` (major currency units). `count` counts stored samples. Dense series retain first, low, high and last observations per time bucket, at most 1,000 plotted points per series.
 - `GET /api/usage/series?window=7d&bucket=1h` (`window`: `1d|7d|30d|90d|365d|custom`; `bucket`: `1h|6h|1d`): Bucketed token usage and 1-second streaming speed samples.
 - `GET /api/usage/daily?days=365&end_date=2026-09-25&tz_offset_minutes=480`: Daily heatmap totals (`days`: 1–366).
 

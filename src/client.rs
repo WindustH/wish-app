@@ -53,6 +53,9 @@ pub enum CodeAgentIdentity {
   Copilot,
 }
 
+/// Records account metadata without tying the client to the management store.
+pub(crate) type AccountObserver = std::sync::Arc<dyn Fn(&AccountState) + Send + Sync>;
+
 /// One model-use protocol bound to one configured endpoint, the read protocols named beside it,
 /// and one transport.
 ///
@@ -61,6 +64,7 @@ pub enum CodeAgentIdentity {
 #[derive(Clone)]
 pub struct Client<T> {
   attempt_observer: Option<AttemptObserverFactory>,
+  account_observer: Option<AccountObserver>,
   pub(crate) resources:
     Option<std::sync::Arc<crate::protocol::model_use::resources::ResourceConfig>>,
   resource_cache: std::sync::Arc<resources::Cache>,
@@ -121,6 +125,10 @@ impl<T: Transport + Send + Sync> Client<T> {
     self.attempt_observer = Some(observer);
     self
   }
+  pub(crate) fn with_account_observer(mut self, observer: AccountObserver) -> Self {
+    self.account_observer = Some(observer);
+    self
+  }
   pub fn get_model_use_protocol(&self) -> ModelUseProtocol {
     self.model_use
   }
@@ -131,6 +139,7 @@ impl<T: Transport + Send + Sync> Client<T> {
   pub fn new(model_use: ModelUseProtocol, endpoint: Endpoint, transport: T) -> Self {
     Self {
       attempt_observer: None,
+      account_observer: None,
       resources: None,
       resource_cache: Default::default(),
       turn: None,
@@ -666,8 +675,14 @@ impl<T: Transport + Send + Sync> Client<T> {
         socket.start(&call, self.turn.as_ref().is_some_and(|t| t.previous.is_some())).await?;
       let observer = self.attempt_observer.as_ref().map(|factory| factory(logical_model));
       let account = self.parse_account_state_reading(wire.headers(), None)?;
-      let mut stream =
-        EventStream::new(self.transport.clone(), None, self.model_use, observer, account);
+      let mut stream = EventStream::new(
+        self.transport.clone(),
+        None,
+        self.model_use,
+        observer,
+        account,
+        self.account_observer.clone(),
+      );
       stream.socket = Some(wire);
       stream
     } else {
@@ -792,12 +807,23 @@ impl<T: Transport + Send + Sync> Client<T> {
     headers: &[(String, String)],
     body: Option<&Value>,
   ) -> Result<Option<AccountState>, Error> {
-    match self.account_state {
+    let state = match self.account_state {
       Some(protocol) if protocol.is_passive() => {
-        account_state::parse_reply(protocol, headers, body).map(Some)
+        Some(account_state::parse_reply(protocol, headers, body)?)
       }
-      _ => Ok(None),
+      _ => None,
+    };
+    if let Some(observe) = &self.account_observer {
+      if let Some(reading) = &state {
+        observe(reading);
+      } else if self.account_state == Some(AccountStateProtocol::OpenAiCodexUsage)
+        && let Some(reading) = account_state::codex::parse_headers(headers)
+      {
+        // A missing optional header must not affect a regular model request.
+        observe(&reading);
+      }
     }
+    Ok(state)
   }
 
   /// Internal: executes a streamed call and reads its head. A non-`2xx` reply never becomes a
@@ -827,6 +853,7 @@ impl<T: Transport + Send + Sync> Client<T> {
       self.model_use,
       observer,
       account_state,
+      self.account_observer.clone(),
     ))
   }
 

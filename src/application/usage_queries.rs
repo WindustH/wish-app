@@ -62,6 +62,7 @@ async fn usage(
   if from < 0 || to <= from {
     return Err(ApplicationError::invalid("invalid usage range"));
   }
+  let global = session.is_none();
   let management = app.management.clone();
   let rows =
     blocking(move || Ok(management.usage_buckets(session.as_deref(), from, to, i64::MAX)?)).await?;
@@ -72,7 +73,7 @@ async fn usage(
       |row| json!({"provider":row.provider,"model":row.model,"totals":describe_totals(&row.usage)}),
     )
     .collect();
-  Ok(json!({
+  let mut result = json!({
     "unit": "logical_model_call",
     "statistics": {
       "model_attempts": total.attempts,
@@ -81,7 +82,25 @@ async fn usage(
       "totals": describe_totals(&total),
       "by_provider_model": by_provider_model,
     },
-  }))
+  });
+  if global {
+    let management = app.management.clone();
+    let series = blocking(move || Ok(management.quota_series(from, to)?)).await?;
+    let providers = app.get_providers();
+    let meters = series
+      .iter()
+      .map(|item| {
+        let mut meter = json!(item);
+        let account = providers
+          .get(&item.provider)
+          .and_then(|p| p.accounts.iter().find(|a| a.account_id == item.account));
+        meter["account_name"] = json!(account.map(|a| &a.name));
+        meter
+      })
+      .collect();
+    result["account_quota"] = Value::Array(meters);
+  }
+  Ok(result)
 }
 pub async fn global_usage(app: Arc<App>, range: Range) -> Result<Value, ApplicationError> {
   usage(app, None, range).await

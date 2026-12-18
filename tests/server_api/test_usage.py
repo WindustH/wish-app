@@ -5,6 +5,20 @@ import time
 from wish_test.server import ServerTestCase, paired_operator
 
 class UsageTests(ServerTestCase):
+    def test_quota_history_preserves_resets_and_extrema(self):
+        label = json.dumps(dict(protocol='demo', unit='unknown'))
+        with self.management() as db:
+            db.executemany("INSERT INTO quota_samples(provider,account,kind,meter,unit,at_ms,value,label,source) VALUES('p','a','percent','primary','%',?,?,?,'reply')",
+                           [(i, {1: 70, 500: 0, 501: 100, 3000: 71}.get(i, 50), label) for i in range(1, 3001)])
+            db.commit()
+        [week] = self.api('GET', '/api/usage')['account_quota']
+        points = week['points']
+        self.assertLessEqual(len(points), 1000)
+        self.assertEqual((week['count'], points[0], points[-1]), (3000, [1, 70], [3000, 71]))
+        self.assertEqual([p for p in points if p[1] in (0, 100)], [[500, 0], [501, 100]])
+        [detail] = self.api('GET', '/api/usage?from_ms=490&to_ms=510')['account_quota']
+        self.assertEqual(len(detail['points']), 20)
+
     def test_per_second_stream_samples(self):
         request = {"model": "sampled", "stream": True, "tools": [], "conversation": [{"User": {"content": [{"Text": {"text": "hello"}}]}}]}
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
