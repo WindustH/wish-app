@@ -306,37 +306,62 @@ impl ToolExecutor for SessionTools {
     control: &ExecutionControl,
     input: Option<crate::executor::tool::ToolInput>,
   ) -> ToolOutcome {
+    if let Some(slot) = self.slot.upgrade() {
+      slot.preview_instruction(call);
+    }
     let named = match self.model_extension(call) {
       Ok(named) => named,
       Err(error) => return ToolOutcome::Failed(error),
     };
     let call = named.as_ref().unwrap_or(call);
-    // A pending edit belongs to this tool batch. Never detach a context worker.
-    let Some(input) = input.filter(|_| call.name != "context") else {
-      return self.retain_publication(call, self.execute_published(call, control).await);
-    };
     if matches!(call.name.as_str(), "shell" | "shell_edit") {
       if !self.shell_on.load(Ordering::Acquire) {
         return ToolOutcome::Failed("shell is not enabled for this session".into());
       }
-      let shell = match self.task_manager().await {
-        Ok(tasks) => ShellTool::from_tasks(tasks.clone()),
+      let Some(slot) = self.slot.upgrade() else {
+        return ToolOutcome::Failed("session is closed".into());
+      };
+      if input.is_none()
+        && let Err(error) = slot.ensure_working_directory().await
+      {
+        return ToolOutcome::Failed(error.to_string());
+      }
+      let (tasks, mut preview) = match self.task_manager().await {
+        Ok(tasks) => tasks.with_preview(),
         Err(error) => return ToolOutcome::Failed(error.to_string()),
       };
-      let epoch = self.slot.upgrade().map(|slot| slot.get_schedule_epoch());
-      let outcome = shell.execute_with_input(call, control, Some(input)).await;
+      let shell = ShellTool::from_tasks(tasks);
+      let epoch = Some(slot.get_schedule_epoch());
+      let execution = shell.execute_with_input(call, control, input);
+      tokio::pin!(execution);
+      // Never restart the foreground wait (including its timeout and input
+      // grace) to send a preview. No timer runs while the pipe is quiet.
+      let display = async {
+        while preview.changed().await.is_ok() {
+          let bytes = preview.borrow_and_update().clone();
+          slot.preview_output(call, crate::task::TaskManager::preview_text(&bytes));
+          tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        }
+      };
+      let outcome = tokio::select! {
+        biased;
+        outcome = &mut execution => outcome,
+        _ = display => execution.await,
+      };
+      drop(preview);
       if let ToolOutcome::Report { output, .. } = &outcome {
         self.notify_background(output, call.arguments["command"].clone(), epoch).await;
       }
-      let mut outcome = if let Some(slot) = self.slot.upgrade() {
+      let mut outcome =
         crate::application::env_aliases::shorten_outcome(&slot.aliases, &slot.management, outcome)
-          .await
-      } else {
-        outcome
-      };
+          .await;
       crate::tool::task_output::compact_display(&call.name, &mut outcome);
       return outcome;
     }
+    // A pending edit belongs to this tool batch. Never detach a context worker.
+    let Some(input) = input.filter(|_| call.name != "context") else {
+      return self.retain_publication(call, self.execute_published(call, control).await);
+    };
     let Some(slot) = self.slot.upgrade() else {
       return ToolOutcome::Failed("session is closed".into());
     };

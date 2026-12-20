@@ -10,6 +10,7 @@ pub use terminal::{Terminal, TerminalRequest, TerminalSettings};
 
 pub use operation::{DataEncoding, KillMode, TaskOperation};
 pub use runtime::TaskManager;
+const PREVIEW_BYTES: usize = 2048;
 use std::{
   collections::BTreeMap,
   path::{Path, PathBuf},

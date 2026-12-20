@@ -33,6 +33,8 @@ const INPUT_BACKGROUND_GRACE: Duration = Duration::from_secs(1);
 #[derive(Clone)]
 pub struct TaskManager {
   inner: Arc<Runtime>,
+  // Only a model call's private handle opts in, never the session registry.
+  preview: Option<watch::Sender<Vec<u8>>>,
 }
 pub(crate) struct ActiveWork {
   pub tasks: Vec<(String, String)>,
@@ -73,6 +75,23 @@ impl Drop for Foreground {
 }
 
 impl TaskManager {
+  pub(crate) fn with_preview(&self) -> (Self, watch::Receiver<Vec<u8>>) {
+    let (sender, receiver) = watch::channel(Vec::new());
+    (Self { inner: self.inner.clone(), preview: Some(sender) }, receiver)
+  }
+  pub(crate) fn preview_text(bytes: &[u8]) -> String {
+    if bytes.contains(&0) {
+      return String::new();
+    }
+    // The rolling byte buffer can start inside a UTF-8 character.
+    let start = if bytes.len() == super::PREVIEW_BYTES {
+      bytes.iter().take(3).take_while(|b| **b & 0xc0 == 0x80).count()
+    } else {
+      0
+    };
+    platform::decode_output(&bytes[start..]).0
+  }
+
   pub async fn terminal(
     &self,
     request: super::TerminalRequest,
@@ -232,6 +251,7 @@ impl TaskManager {
       registry.executions.insert(id.to_owned(), execution);
     }
     Ok(Self {
+      preview: None,
       inner: Arc::new(Runtime {
         config,
         registry: Mutex::new(registry),
@@ -821,7 +841,7 @@ impl TaskManager {
       execution.clone(),
       receiver,
       self.inner.config.kill_grace,
-      (initial_input, file),
+      (initial_input, file, self.preview.clone()),
       edits,
     ));
     Ok(execution)

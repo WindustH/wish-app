@@ -148,3 +148,52 @@ pub(super) fn tool_started(call: &crate::session::ToolCall) -> Value {
   }
   json!({"ToolStarted":{"call_id":call.call_id,"name":call.name,"arguments":fields}})
 }
+
+impl super::SessionSlot {
+  /// Only explicit display fields from the actual admitted call, never a dump
+  /// of arguments, replay metadata or generated media.
+  pub(super) fn preview_instruction(&self, call: &crate::session::ToolCall) {
+    let args = &call.arguments;
+    let field = match call.name.as_str() {
+      "shell" | "shell_edit" | "shell_start" => "command",
+      "script" | "context" => "code",
+      "perceive" | "view_image" => "path",
+      _ => return,
+    };
+    if let Some(text) = args[field].as_str() {
+      let mut head: String = text.chars().take(320).collect();
+      if head.len() < text.len() {
+        head.push('…');
+      }
+      self.update_preview(call, "instruction", head);
+    }
+  }
+  pub(super) fn preview_output(&self, call: &crate::session::ToolCall, text: String) {
+    // Retain the newest Unicode scalars, even for one long unterminated line.
+    let tail = match text.char_indices().rev().nth(479) {
+      Some((index, _)) if index > 0 => format!("…{}", &text[index..]),
+      _ => text,
+    };
+    self.update_preview(call, "output", tail);
+  }
+  fn update_preview(&self, call: &crate::session::ToolCall, field: &str, value: String) {
+    let mut live = self.live.lock().unwrap();
+    let Some(event) = live.tools.iter_mut().find(|item| {
+      item["ToolStarted"]["call_id"] == call.call_id && item["ToolStarted"]["name"] == call.name
+    }) else {
+      return;
+    };
+    // A reconnect gets the same latest preview in ToolStarted. Only the
+    // changed field travels to current viewers; nothing enters history.
+    let saved = &mut event["ToolStarted"]["preview"][field];
+    if *saved == value {
+      return;
+    }
+    *saved = json!(value);
+    live.revision += 1;
+    let _ = self.events.send(json!({
+      "type":"session_event", "revision":live.revision,
+      "event":{"ToolPreview":{"call_id":call.call_id, (field):value}}
+    }));
+  }
+}

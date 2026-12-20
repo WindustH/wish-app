@@ -352,6 +352,45 @@ class TasksTests(ServerTestCase):
             self.fail("background completion did not reach the model")
         self.assertEqual(sum("background_execution_finished" in json.dumps(e) for e in self.api("GET", f"/api/sessions/{sid}/entries")["items"]), 1)
 
+    def test_live_tool_preview_is_bounded_reconnectable_and_transient(self):
+        sid = self.create(model="simple-command", shell=True)
+        path = f"/api/sessions/{sid}"
+        events = self.sse(path+"/events")
+        self.next_frame(events, "snapshot")
+        gate = self.root / "finish-preview"
+        command = ("printf start; printf '%03000d' 1; sleep .2; printf '末尾' >&2; "
+                   f"while [ ! -f {shlex.quote(str(gate))} ]; do sleep .04; done; printf done # " + "x"*500)
+        self.api("POST",path+"/input",{"text":command},expected=202)
+        try:
+            shown = {}
+            for _ in range(100):
+                event = self.next_frame(events,"session_event")["event"]
+                if "ToolStarted" in event:
+                    call = event["ToolStarted"]["call_id"]
+                if "ToolPreview" in event:
+                    self.assertEqual(call,event["ToolPreview"]["call_id"])
+                    shown.update(event["ToolPreview"])
+                    if "末尾" in shown.get("output","") and "1" in shown["output"]:
+                        break
+                self.assertNotIn("ToolFinished",event)
+            self.assertEqual(shown["instruction"],command[:320]+"…")
+            self.assertLessEqual(len(shown["output"]),481)
+            self.assertNotIn("start",shown["output"])
+            self.assertNotIn("done",shown["output"])
+            snapshot=self.next_frame(self.sse(path+"/events"),"snapshot")
+            [started]=[e["ToolStarted"] for e in snapshot["live_events"] if "ToolStarted" in e]
+            self.assertEqual(started["call_id"],call)
+            self.assertEqual(started["preview"]["output"],shown["output"])
+            self.assertEqual(started["preview"]["instruction"],shown["instruction"])
+        finally:
+            gate.touch()
+        self.wait_finished(sid,drain_queue=True)
+        self.assertNotIn("ToolStarted",json.dumps(self.next_frame(self.sse(path+"/events"),"snapshot")["live_events"]))
+        self.assertNotIn("ToolPreview",json.dumps(self.api("GET",path+"/history")))
+        result = next(e["message"]["ToolResult"] for e in self.api("GET",path+"/entries")["items"] if "ToolResult" in e["message"])
+        self.assertTrue(result["content"]["output"]["text"].endswith("done"))
+        self.assertNotIn("ToolPreview",json.dumps(self.upstream.requests[-1]))
+
     def test_shell_model_result_is_plain_text_and_failure_retains_diagnostics(self):
         sid = self.create(model="simple-command", shell=True)
         code, text = self.run_command(sid, "printf 'first\\n\"second\"'")

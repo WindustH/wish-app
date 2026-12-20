@@ -217,15 +217,15 @@ pub(super) async fn supervise(
   execution: Arc<Execution>,
   mut kills: mpsc::UnboundedReceiver<KillMode>,
   grace: Duration,
-  io: (Option<tokio::task::JoinHandle<()>>, tokio::fs::File),
+  io: (Option<tokio::task::JoinHandle<()>>, tokio::fs::File, Option<watch::Sender<Vec<u8>>>),
   edits: Vec<EditCapture>,
 ) {
-  let (initial_input, file) = io;
+  let (initial_input, file, preview) = io;
   let stdout = child.stdout.take().expect("stdout is piped");
   let stderr = child.stderr.take().expect("stderr is piped");
   let output_execution = execution.clone();
   let mut output = tokio::spawn(async move {
-    if let Err(error) = capture_output(file, stdout, stderr).await {
+    if let Err(error) = capture_output(file, stdout, stderr, preview).await {
       output_execution
         .state
         .send_modify(|state| state.error = Some(format!("output capture: {error}")));
@@ -316,6 +316,7 @@ async fn capture_output(
   mut file: tokio::fs::File,
   mut stdout: tokio::process::ChildStdout,
   mut stderr: tokio::process::ChildStderr,
+  mut preview: Option<watch::Sender<Vec<u8>>>,
 ) -> io::Result<()> {
   use tokio::io::AsyncReadExt;
   const LIMIT: usize = 256 * 1024 * 1024;
@@ -336,7 +337,22 @@ async fn capture_output(
       continue;
     }
     let allowed = count.min(LIMIT - written);
-    file.write_all(if is_out { &out[..allowed] } else { &err[..allowed] }).await?;
+    let bytes = if is_out { &out[..allowed] } else { &err[..allowed] };
+    file.write_all(bytes).await?;
+    // Coalesce bursts into a single bounded tail. No queue, file rereads or
+    // await on the viewer. Detaching the command drops its preview receiver.
+    if let Some(sender) = &preview {
+      if sender.is_closed() {
+        preview = None;
+      } else {
+        sender.send_modify(|tail| {
+          const MAX: usize = super::PREVIEW_BYTES;
+          let part = &bytes[bytes.len().saturating_sub(MAX)..];
+          tail.drain(..(tail.len() + part.len()).saturating_sub(MAX));
+          tail.extend_from_slice(part);
+        });
+      }
+    }
     written += allowed;
     if allowed < count {
       file.flush().await?;
