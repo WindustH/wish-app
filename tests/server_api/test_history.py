@@ -376,6 +376,48 @@ class HistoryTests(ServerTestCase):
         self.api("DELETE", f"/api/sessions/{talked}", expected=204)
         self.assertEqual([row["id"] for row in self.api("GET", "/api/storage/sessions")["sessions"]], [quiet])
 
+    def test_prune_attachments_only_keeps_history_and_command_output(self):
+        sid = self.create(model="run-command", shell=True)
+        base = f"/api/sessions/{sid}"
+        def prune(**options):
+            return self.api("POST", "/api/storage/prune", {"sessions": [sid], "attachments_only": True, **options})
+        def turn(text, names):
+            attachments = [{"id": ids[name], "name": name, "kind": "file"} for name in names]
+            self.api("POST", base + "/input", {"text": text, "attachments": attachments}, expected=202)
+            self.wait_finished(sid, drain_queue=True)
+        def history():
+            return self.api("GET", base + "/history?limit=200&order=asc")["items"]
+        ids = {name: self.upload_blob(sid, name.encode())["id"] for name in
+               ("old.txt", "visible.txt", "shared.txt", "active.txt", "recent.txt")}
+        turn("printf before-cut", ["old.txt", "visible.txt", "shared.txt", "active.txt"])
+        time.sleep(.02)
+        cut = int(time.time() * 1000)
+        time.sleep(.02)
+        turn("printf after-cut", ["shared.txt", "recent.txt"])
+        self.api("POST", base + "/context/clear")
+        turn("printf active", ["active.txt"])
+        for name, blob in ids.items():
+            if name != "visible.txt":
+                self.api("PATCH", f"{base}/blobs/{blob}/library", {"visible": False})
+        shell = self.root / "data/shell" / sid
+        outputs = list(shell.iterdir())
+        self.assertEqual(len(outputs), 3)
+        previous = history()
+        self.assertIn("old.txt", json.dumps(previous))
+        self.api("POST", "/api/storage/prune", {"sessions": [sid], "archive": True, "attachments_only": True}, expected=400)
+        self.assertTrue(self.api("POST", "/api/storage/prune", {"dry_run": True})["supports_attachments_only"])
+        preview = prune(before=cut, dry_run=True)
+        self.assertEqual((preview["files"], preview["messages"], preview["events"]), (1, 0, 0))
+        self.assertEqual(preview["bytes"], {"history": 0, "files": 7, "total": 7})
+        self.api("GET", f"{base}/blobs/{ids['old.txt']}/meta")
+        self.assertEqual(prune(before=cut), preview)
+        self.assertEqual(prune(before=cut)["files"], 0)
+        self.assertEqual(history(), previous)
+        self.assertCountEqual(shell.iterdir(), outputs)
+        for name, blob in ids.items():
+            self.api("GET", f"{base}/blobs/{blob}/meta", expected=404 if name == "old.txt" else 200)
+        self.assertEqual(prune(dry_run=True)["files"], 2)
+
     def test_prune_releases_history_the_context_no_longer_uses(self):
         sid = self.create(model="run-command", shell=True)
         def upload(data):

@@ -35,6 +35,9 @@ pub struct PruneRequest {
   dry_run: bool,
   #[serde(default)]
   archive: bool,
+  /// Use history only to select hidden attachments. Keep the records and command output.
+  #[serde(default)]
+  attachments_only: bool,
 }
 
 #[derive(Default)]
@@ -73,6 +76,10 @@ impl CleanupSummary {
 /// skipped and reported rather than waited for.
 pub async fn prune(app: Arc<App>, input: PruneRequest) -> Result<Value, ApplicationError> {
   app.lifecycle.require_open()?;
+  let attachments_only = input.attachments_only;
+  if attachments_only && input.archive {
+    return Err(ApplicationError::invalid("attachments_only and archive are mutually exclusive"));
+  }
   let every = input.sessions.is_none();
   let ids = match input.sessions {
     Some(ids) => ids,
@@ -165,7 +172,7 @@ pub async fn prune(app: Arc<App>, input: PruneRequest) -> Result<Value, Applicat
       let references = super::library_cleanup::references(aliases);
       let history = match session.prune_history_while_frozen(
         before,
-        apply && batch_id.is_none(),
+        apply && !attachments_only && batch_id.is_none(),
         Arc::new(references.clone()),
         None,
       ) {
@@ -179,6 +186,7 @@ pub async fn prune(app: Arc<App>, input: PruneRequest) -> Result<Value, Applicat
         &target,
         &history.resources,
         &protected,
+        attachments_only,
         slot.as_ref().and_then(|s| s.tools.tasks()),
       )
       .map_err(ApplicationError::internal)?;
@@ -261,7 +269,10 @@ pub async fn prune(app: Arc<App>, input: PruneRequest) -> Result<Value, Applicat
           &plan.candidates,
           apply,
         )?;
-        if apply && let Some(shell) = tool_slot.as_ref().and_then(|s| s.tools.tasks()) {
+        if apply
+          && !attachments_only
+          && let Some(shell) = tool_slot.as_ref().and_then(|s| s.tools.tasks())
+        {
           shell.forget_removed();
         }
         CleanupSummary {
@@ -272,6 +283,10 @@ pub async fn prune(app: Arc<App>, input: PruneRequest) -> Result<Value, Applicat
           ..Default::default()
         }
       };
+      // In attachment-only mode history was only measured, never released.
+      if attachments_only {
+        return Ok(Some((released, None)));
+      }
       if apply
         && (history.messages > 0 || history.events > 0)
         && let Some(slot) = &slot
@@ -302,13 +317,14 @@ pub async fn prune(app: Arc<App>, input: PruneRequest) -> Result<Value, Applicat
     sessions.push(item);
   }
   let mut result = total.describe();
+  result["supports_attachments_only"] = json!(true);
   result["sessions"] = json!(sessions);
   result["skipped"] = json!(skipped);
   if let Some(batch) = &batch {
     result["batch_id"] = json!(batch);
     result["archives"] = json!(archives);
   }
-  if apply {
+  if apply && !attachments_only {
     if batch.is_some() {
       app.reclaim.notify_one();
     } else if total.history_bytes > 0 {
@@ -331,6 +347,7 @@ fn plan_files(
   id: &str,
   names: &HashSet<String>,
   protected: &HashSet<String>,
+  attachments_only: bool,
   shell: Option<&crate::task::TaskManager>,
 ) -> std::io::Result<FilePlan> {
   let blobs = data_dir.blobs(id);
@@ -338,7 +355,7 @@ fn plan_files(
   let mut job_resources = Vec::new();
   let mut retained_artifacts = protected.clone();
   let unreadable_jobs = super::legacy_media_jobs::visit(&blobs, |path, job| {
-    if job.terminal() && job.id.as_ref().is_some_and(|id| names.contains(id)) {
+    if !attachments_only && job.terminal() && job.id.as_ref().is_some_and(|id| names.contains(id)) {
       job_resources.push(ResourceFiles::File { path, companions: vec![] });
     } else {
       retained_artifacts.extend(job.blob_ids());
@@ -348,6 +365,16 @@ fn plan_files(
   // not be established. Independent task/MCP history can still be reclaimed.
   if unreadable_jobs > 0 {
     job_resources.clear();
+  }
+  // Re-check visibility while holding the same lock as show/pin and remove the
+  // metadata with the bytes. A concurrent add-to-Library operation cannot be lost.
+  let candidates = names
+    .iter()
+    .filter(|name| unreadable_jobs == 0 && is_blob_id(name) && !retained_artifacts.contains(*name))
+    .cloned()
+    .collect();
+  if attachments_only {
+    return Ok(FilePlan { resources: vec![], candidates, unreadable_jobs });
   }
   // MCP results use hash.ext rather than the regular blob directory.
   if let Ok(entries) = std::fs::read_dir(data_dir.mcp_files(id)) {
@@ -377,12 +404,5 @@ fn plan_files(
     .collect();
   resources.extend(job_resources);
 
-  // Re-check visibility while holding the same lock as show/pin and remove the
-  // metadata with the bytes. A concurrent add-to-Library operation cannot be lost.
-  let candidates = names
-    .iter()
-    .filter(|name| unreadable_jobs == 0 && is_blob_id(name) && !retained_artifacts.contains(*name))
-    .cloned()
-    .collect();
   Ok(FilePlan { resources, candidates, unreadable_jobs })
 }
