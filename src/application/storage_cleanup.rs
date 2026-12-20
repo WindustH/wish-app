@@ -21,6 +21,16 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::HashSet, sync::Arc};
 
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+enum Scope {
+  #[default]
+  All,
+  History,
+  Attachments,
+  Shell,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PruneRequest {
@@ -38,6 +48,8 @@ pub struct PruneRequest {
   /// Use history only to select hidden attachments. Keep the records and command output.
   #[serde(default)]
   attachments_only: bool,
+  #[serde(default)]
+  scope: Scope,
 }
 
 #[derive(Default)]
@@ -76,10 +88,14 @@ impl CleanupSummary {
 /// skipped and reported rather than waited for.
 pub async fn prune(app: Arc<App>, input: PruneRequest) -> Result<Value, ApplicationError> {
   app.lifecycle.require_open()?;
-  let attachments_only = input.attachments_only;
-  if attachments_only && input.archive {
-    return Err(ApplicationError::invalid("attachments_only and archive are mutually exclusive"));
+  if input.attachments_only && input.scope != Scope::All {
+    return Err(ApplicationError::invalid("conflicting cleanup scopes"));
   }
+  let scope = if input.attachments_only { Scope::Attachments } else { input.scope };
+  if scope != Scope::All && input.archive {
+    return Err(ApplicationError::invalid("archive requires full cleanup"));
+  }
+  let files_only = matches!(scope, Scope::Attachments | Scope::Shell);
   let every = input.sessions.is_none();
   let ids = match input.sessions {
     Some(ids) => ids,
@@ -170,9 +186,9 @@ pub async fn prune(app: Arc<App>, input: PruneRequest) -> Result<Value, Applicat
       let sender = session.create_sender();
       let _frozen = sender.freeze_publication()?;
       let references = super::library_cleanup::references(aliases);
-      let history = match session.prune_history_while_frozen(
+      let mut history = match session.prune_history_while_frozen(
         before,
-        apply && !attachments_only && batch_id.is_none(),
+        apply && scope == Scope::All && batch_id.is_none(),
         Arc::new(references.clone()),
         None,
       ) {
@@ -180,13 +196,73 @@ pub async fn prune(app: Arc<App>, input: PruneRequest) -> Result<Value, Applicat
         Err(SessionError::Busy) => return Ok(None),
         Err(error) => return Err(error.into()),
       };
+      if scope == Scope::History {
+        // Remember only names, not messages, so a later file sweep can still
+        // find resources whose last history reference is being removed.
+        if apply {
+          // Write first: a failure must never orphan the bytes. On a failed
+          // prune the retained history still protects all recorded names.
+          let existing = history
+            .resources
+            .iter()
+            .filter(|name| {
+              (is_execution_id(name) && data_dir.shell(&target).join(name).is_dir())
+                || (is_blob_id(name) && data_dir.blobs(&target).join(name).is_file())
+            })
+            .cloned()
+            .collect();
+          worker.management.defer_cleanup(
+            &target,
+            &existing,
+            before.unwrap_or_else(Timestamp::now).0,
+          )?;
+          session.prune_history_while_frozen(
+            before,
+            true,
+            Arc::new(references),
+            Some(history.selection),
+          )?;
+          if (history.messages > 0 || history.events > 0)
+            && let Some(slot) = &slot
+          {
+            let _ = slot.events.send(json!({"type":"history_pruned"}));
+          }
+        }
+        return Ok(Some((
+          CleanupSummary {
+            messages: history.messages,
+            events: history.events,
+            history_bytes: history.bytes,
+            ..Default::default()
+          },
+          None,
+        )));
+      }
       let protected = session.resource_dependencies(references.clone())?;
+      let deferred = worker.management.deferred_cleanup(&target, before.map(|t| t.0))?;
+      if !deferred.is_empty() {
+        // A later message, event or pending input can reuse a deferred name.
+        // Never treat a past selection as current permission to delete it.
+        let mut used = HashSet::new();
+        for page in session.reader().get_entries().pages(0) {
+          for entry in page?.items {
+            references(&entry.message, &mut used);
+          }
+        }
+        for page in session.reader().get_events().pages(0) {
+          for event in page?.items {
+            crate::session::resources::collect(&json!(event), &mut used);
+          }
+        }
+        history.resources.extend(deferred.difference(&used).cloned());
+      }
+      history.resources.retain(|name| !protected.contains(name));
       let mut plan = plan_files(
         &data_dir,
         &target,
         &history.resources,
         &protected,
-        attachments_only,
+        scope,
         slot.as_ref().and_then(|s| s.tools.tasks()),
       )
       .map_err(ApplicationError::internal)?;
@@ -262,15 +338,31 @@ pub async fn prune(app: Arc<App>, input: PruneRequest) -> Result<Value, Applicat
       let released = {
         let released =
           release_resources(&plan.resources, apply).map_err(ApplicationError::internal)?;
-        let blobs = crate::storage::blobs::library::release_hidden(
-          &worker.management,
-          &target,
-          &dir,
-          &plan.candidates,
-          apply,
-        )?;
+        let blobs = if plan.candidates.is_empty() {
+          Default::default()
+        } else {
+          crate::storage::blobs::library::release_hidden(
+            &worker.management,
+            &target,
+            &dir,
+            &plan.candidates,
+            apply,
+          )?
+        };
+        if apply && !deferred.is_empty() {
+          worker.management.finish_cleanup(
+            &target,
+            blobs.ids.iter().map(String::as_str).chain(
+              history
+                .resources
+                .intersection(&deferred)
+                .filter(|id| is_execution_id(id) && scope != Scope::Attachments)
+                .map(String::as_str),
+            ),
+          )?;
+        }
         if apply
-          && !attachments_only
+          && scope == Scope::All
           && let Some(shell) = tool_slot.as_ref().and_then(|s| s.tools.tasks())
         {
           shell.forget_removed();
@@ -283,15 +375,16 @@ pub async fn prune(app: Arc<App>, input: PruneRequest) -> Result<Value, Applicat
           ..Default::default()
         }
       };
-      // In attachment-only mode history was only measured, never released.
-      if attachments_only {
-        return Ok(Some((released, None)));
-      }
       if apply
-        && (history.messages > 0 || history.events > 0)
+        && (released.files > 0
+          || released.stale_entries > 0
+          || (!files_only && (history.messages > 0 || history.events > 0)))
         && let Some(slot) = &slot
       {
         let _ = slot.events.send(json!({"type": "history_pruned"}));
+      }
+      if files_only {
+        return Ok(Some((released, None)));
       }
       Ok(Some((
         CleanupSummary {
@@ -317,6 +410,7 @@ pub async fn prune(app: Arc<App>, input: PruneRequest) -> Result<Value, Applicat
     sessions.push(item);
   }
   let mut result = total.describe();
+  result["scope"] = json!(scope);
   result["supports_attachments_only"] = json!(true);
   result["sessions"] = json!(sessions);
   result["skipped"] = json!(skipped);
@@ -324,7 +418,7 @@ pub async fn prune(app: Arc<App>, input: PruneRequest) -> Result<Value, Applicat
     result["batch_id"] = json!(batch);
     result["archives"] = json!(archives);
   }
-  if apply && !attachments_only {
+  if apply && !files_only {
     if batch.is_some() {
       app.reclaim.notify_one();
     } else if total.history_bytes > 0 {
@@ -347,11 +441,30 @@ fn plan_files(
   id: &str,
   names: &HashSet<String>,
   protected: &HashSet<String>,
-  attachments_only: bool,
+  scope: Scope,
   shell: Option<&crate::task::TaskManager>,
 ) -> std::io::Result<FilePlan> {
   let blobs = data_dir.blobs(id);
   let executions = data_dir.shell(id);
+  if scope == Scope::Shell {
+    let mut resources = Vec::new();
+    if executions.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+      for name in names {
+        if !is_execution_id(name) || shell.is_some_and(|s| s.is_running(name)) {
+          continue;
+        }
+        let dir = executions.join(name);
+        let path = dir.join("output.log");
+        if dir.symlink_metadata().is_ok_and(|m| m.is_dir())
+          && path.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() > 0)
+        {
+          resources.push(ResourceFiles::File { path, companions: vec![] });
+        }
+      }
+    }
+    return Ok(FilePlan { resources, candidates: HashSet::new(), unreadable_jobs: 0 });
+  }
+  let attachments_only = scope == Scope::Attachments;
   let mut job_resources = Vec::new();
   let mut retained_artifacts = protected.clone();
   let unreadable_jobs = super::legacy_media_jobs::visit(&blobs, |path, job| {

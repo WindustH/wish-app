@@ -37,7 +37,8 @@ fn transcript(w: &mut Writer, raw: &[u8]) -> Result<(), Error> {
   if raw.is_empty() {
     return Ok(());
   }
-  let entry: Value = serde_json::from_slice(raw).map_err(Error::internal)?;
+  let mut entry: Value = serde_json::from_slice(raw).map_err(Error::internal)?;
+  crate::tool::task_output::expand_display(&mut entry["message"]);
   if let Some((role, body)) = entry["message"].as_object().and_then(|m| m.iter().next()) {
     w.bytes(format!("\n## {role}\n\n").as_bytes())?;
     if let Some(content) = body["content"].as_array() {

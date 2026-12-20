@@ -6,6 +6,7 @@
 pub mod archives;
 pub mod blobs;
 mod context_state;
+mod deferred_cleanup;
 mod folders;
 pub(crate) mod quota;
 pub(crate) mod restore;
@@ -37,6 +38,9 @@ pub struct ManagementStore {
 /// The tables, as a new file gets them; format migrations bring an older file here.
 const SCHEMA: &str = "
   CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, updated_at INTEGER NOT NULL, record TEXT NOT NULL, folder TEXT, pinned INTEGER NOT NULL DEFAULT 0, parent_id TEXT);
+  CREATE TABLE IF NOT EXISTS deferred_cleanup(session TEXT NOT NULL, name TEXT NOT NULL, cutoff INTEGER NOT NULL, PRIMARY KEY(session,name)) WITHOUT ROWID;
+  CREATE TRIGGER IF NOT EXISTS deferred_cleanup_remove AFTER DELETE ON sessions
+    BEGIN DELETE FROM deferred_cleanup WHERE session=OLD.id; END;
   CREATE TABLE IF NOT EXISTS context_state(session TEXT PRIMARY KEY,revision INTEGER NOT NULL,body TEXT NOT NULL);
   CREATE TRIGGER IF NOT EXISTS context_state_remove AFTER DELETE ON sessions
     BEGIN DELETE FROM context_state WHERE session=OLD.id; END;

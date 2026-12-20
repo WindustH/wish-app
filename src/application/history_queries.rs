@@ -29,6 +29,7 @@ pub async fn timeline(
   app: Arc<App>,
   id: String,
   query: Timeline,
+  resources: bool,
 ) -> Result<Value, ApplicationError> {
   let slot = app.get_session(&id).await?;
   let reader = slot.reader.clone();
@@ -115,7 +116,7 @@ pub async fn timeline(
           items.push(json!({"record":item.record,"content":{"kind":"event","value":event}}));
         }
       } else {
-        items.push(json!(item));
+        items.push(project_item(&app, &id, json!(item),resources)?);
       }
     }
     Ok(json!({"items":items,"next":next,"end_sequence":page.end_sequence}))
@@ -147,13 +148,78 @@ pub async fn read(
   app: Arc<App>,
   (id, sequence): (String, u64),
   around: Around,
+  resources: bool,
 ) -> Result<Value, ApplicationError> {
   let reader = app.get_session(&id).await?.reader.clone();
   blocking(move || {
     if reader.read_history_item(sequence)?.is_none() {
       return Err(ApplicationError::not_found());
     }
-    Ok(json!(reader.read_history_around(sequence, around.before, around.after)?))
+    let items = reader
+      .read_history_around(sequence, around.before, around.after)?
+      .into_iter()
+      .map(|item| project_item(&app, &id, json!(item), resources))
+      .collect::<Result<Vec<_>, _>>()?;
+    Ok(Value::Array(items))
   })
   .await
+}
+
+// Resource availability belongs to the view, not to the immutable message.
+// Derive paths from validated ids and the local owner, never from a saved path.
+fn project_item(
+  app: &App,
+  owner: &str,
+  mut item: Value,
+  resources: bool,
+) -> Result<Value, ApplicationError> {
+  let Some(message) = item.pointer_mut("/content/value/message") else { return Ok(item) };
+  crate::tool::task_output::expand_display(message);
+  if !resources {
+    return Ok(item);
+  }
+  let Some(body) = message.as_object().and_then(|m| m.values().next()) else { return Ok(item) };
+  let mut ids = std::collections::BTreeSet::new();
+  for file in body["metadata"]["attachments"].as_array().into_iter().flatten() {
+    if let Some(id) = file["id"].as_str() {
+      ids.insert(id);
+    }
+  }
+  for block in body["content"].as_array().into_iter().flatten() {
+    if let Some(id) =
+      block["ImageRef"]["blob_id"].as_str().or_else(|| block["MediaRef"]["blob_id"].as_str())
+    {
+      ids.insert(id);
+    }
+  }
+  let output = &body["content"]["output"];
+  if let Some(id) = output["session_path"].as_str().and_then(|s| s.rsplit(['/', '\\']).next()) {
+    ids.insert(id);
+  }
+  let mut missing = Vec::new();
+  for id in ids {
+    if crate::storage::blobs::is_blob_id(id)
+      && !app.management.blob_exists(owner, id)?
+      && app.data_dir.blobs(owner).join(id).try_exists().is_ok_and(|exists| !exists)
+    {
+      missing.push(id.to_owned());
+    }
+  }
+  let missing_log = output["execution_id"].as_str().is_some_and(|id| {
+    crate::session::resources::is_execution_id(id)
+      && app
+        .data_dir
+        .shell(owner)
+        .join(id)
+        .join("output.log")
+        .try_exists()
+        .is_ok_and(|exists| !exists)
+  });
+  if !missing.is_empty() {
+    item["missing_attachments"] = json!(missing);
+  }
+  if missing_log {
+    item["output_missing"] = json!(true);
+  }
+  Ok(item)
 }

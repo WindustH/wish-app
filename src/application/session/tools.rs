@@ -160,6 +160,7 @@ impl SessionTools {
         crate::application::env_aliases::shorten_outcome(&slot.aliases, &slot.management, outcome)
           .await;
     }
+    crate::tool::task_output::compact_display(&call.name, &mut outcome);
     PublishedOutcome { outcome, publication }
   }
   fn retain_publication(&self, call: &ToolCall, result: PublishedOutcome) -> ToolOutcome {
@@ -327,12 +328,14 @@ impl ToolExecutor for SessionTools {
       if let ToolOutcome::Report { output, .. } = &outcome {
         self.notify_background(output, call.arguments["command"].clone(), epoch).await;
       }
-      return if let Some(slot) = self.slot.upgrade() {
+      let mut outcome = if let Some(slot) = self.slot.upgrade() {
         crate::application::env_aliases::shorten_outcome(&slot.aliases, &slot.management, outcome)
           .await
       } else {
         outcome
       };
+      crate::tool::task_output::compact_display(&call.name, &mut outcome);
+      return outcome;
     }
     let Some(slot) = self.slot.upgrade() else {
       return ToolOutcome::Failed("session is closed".into());

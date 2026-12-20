@@ -31,6 +31,8 @@ pub(super) const SCHEMA: &str = "
     library_recorded INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(owner_id, blob_id)
   );
+  CREATE TRIGGER IF NOT EXISTS deferred_blob_remove AFTER DELETE ON blobs
+    BEGIN DELETE FROM deferred_cleanup WHERE session=OLD.owner_id AND name=OLD.blob_id; END;
   CREATE INDEX IF NOT EXISTS blobs_owner_order ON blobs(owner_id, pinned DESC, modified_at DESC, blob_id DESC);
   CREATE INDEX IF NOT EXISTS blobs_owner_folder ON blobs(owner_id, folder_id);
   CREATE TABLE IF NOT EXISTS library_folders(

@@ -188,6 +188,7 @@ impl SessionModel {
       serde_json::to_value(projected).map_err(|error| Error::Build(error.to_string()))?;
     if let Some(messages) = value["conversation"].as_array_mut() {
       for message in messages {
+        crate::tool::task_output::expand_display(message);
         super::model_images::project_message_image_references(message);
       }
     }

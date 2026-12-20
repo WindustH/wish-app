@@ -314,7 +314,8 @@ impl TaskManager {
   pub fn forget_removed(&self) {
     if let Ok(mut registry) = self.lock_registry() {
       registry.executions.retain(|_, task| {
-        task.get_snapshot().status == Status::Running || task.output_path.exists()
+        task.get_snapshot().status == Status::Running
+          || task.output_path.with_file_name("task.json").exists()
       });
     }
   }
@@ -937,7 +938,18 @@ async fn read_output(
   if max_bytes > 1024 * 1024 {
     return Err(TaskError::InvalidArguments("output read exceeds 1 MiB".into()));
   }
-  let mut file = tokio::fs::File::open(&execution.output_path).await?;
+  let mut file = match tokio::fs::File::open(&execution.output_path).await {
+    Ok(file) => file,
+    Err(e)
+      if e.kind() == io::ErrorKind::NotFound
+        && execution.get_snapshot().status != Status::Running =>
+    {
+      return Ok(
+        json!({"execution_id":execution.id,"process":execution.get_snapshot(),"output_missing":true,"output_notice":"Full output was cleared or is unavailable.","output_bytes":0,"start_offset":offset,"next_offset":offset,"eof":true,"encoding":encoding,"text":"","lossy":false}),
+      );
+    }
+    Err(e) => return Err(e.into()),
+  };
   file.seek(io::SeekFrom::Start(offset)).await?;
   let mut bytes = Vec::new();
   (&mut file).take(max_bytes as u64).read_to_end(&mut bytes).await?;

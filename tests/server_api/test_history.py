@@ -376,6 +376,73 @@ class HistoryTests(ServerTestCase):
         self.api("DELETE", f"/api/sessions/{talked}", expected=204)
         self.assertEqual([row["id"] for row in self.api("GET", "/api/storage/sessions")["sessions"]], [quiet])
 
+    def display_history(self, sid):
+        req = self.operator_request('GET', f'/api/sessions/{sid}/history?limit=200', headers={
+            'Authorization': 'Bearer test-secret', 'Accept': 'application/json; resources=status'})
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=5) as response:
+            return json.load(response)['items']
+
+    def test_prune_only_shell_keeps_model_and_display_snapshot(self):
+        import sqlite3
+        import contextlib
+        sid = self.create(model='simple-command', shell=True)
+        base = f'/api/sessions/{sid}'
+        def prune(**opts):
+            return self.api('POST', '/api/storage/prune', {'sessions':[sid], 'scope':'shell', **opts})
+        body = 'the quick brown fox jumps over the lazy dog'
+        self.assertEqual(self.run_command(sid, f"printf '{body}'; exit 7"), (7,body))
+        model = [m['content'] for m in self.upstream.requests[-1]['messages'] if m['role']=='tool'][-1]
+        self.assertEqual(model, 'Command failed (exit code 7).\n\n'+body)
+        self.assertEqual(prune(dry_run=True)['files'], 0)
+        with contextlib.closing(sqlite3.connect(self.root / 'data/wish.sqlite')) as db:
+            [data] = [json.loads(row[0])['message']['ToolResult']['content'] for row in db.execute(
+                "SELECT value FROM wish_items WHERE instr(CAST(value AS TEXT),'text_from_model')>0")
+                if 'ToolResult' in json.loads(row[0]).get('message', {})]
+        self.assertEqual(data['model_text'],model)
+        self.assertNotIn('text',data['output'])
+        task = data['output']['execution_id']
+        directory = self.root / 'data/shell' / sid / task
+        self.api('POST',base+'/context/clear')
+        self.assertEqual(self.run_command(sid,'printf current'),(0,'current'))
+        previous = self.api('GET',base+'/history')
+        for extra in ({'archive':True},{'attachments_only':True},{'scope':'workspace'}):
+            self.api('POST','/api/storage/prune',{'scope':'shell','sessions':[sid],**extra},expected=400)
+        self.assertEqual(prune(before=1)['files'],0)
+        preview = prune(dry_run=True)
+        self.assertEqual((preview['scope'],preview['messages'],preview['events'],preview['files'],preview['bytes']['total']),('shell',0,0,1,len(body)))
+        self.assertTrue((directory/'output.log').is_file())
+        self.assertEqual(prune(),preview)
+        self.assertEqual(prune()['files'],0)
+        self.assertTrue((directory/'task.json').is_file())
+        self.assertFalse((directory/'output.log').exists())
+        self.assertEqual(self.api('GET',base+'/history'),previous)
+        self.stop(); self.start()
+        [entry] = [item for item in self.display_history(sid) if item.get('output_missing')]
+        content = entry['content']['value']['message']['ToolResult']['content']
+        self.assertEqual(content['output']['text'],body)
+        self.assertEqual(content['model_text'],model)
+        result = self.api('POST',base+'/tasks',{'action':'execute','operation':{'operation':'poll','execution_id':task,'offset':0,'max_bytes':16,'wait_ms':0,'encoding':'utf8'}})
+        self.assertTrue(result['output_missing'])
+
+    def test_prune_history_then_files(self):
+        sid = self.create(model='run-command',shell=True)
+        base = f'/api/sessions/{sid}'
+        blob = self.upload_blob(sid,b'kept for later')['id']
+        self.api('POST',base+'/input',{'text':'printf sample', 'attachments':[{'kind':'file','id':blob,'name':'file.txt'}]},expected=202)
+        self.wait_finished(sid,drain_queue=True)
+        self.api('PATCH',base+'/blobs/'+blob+'/library',{'visible':False})
+        self.api('POST',base+'/context/clear')
+        def prune(scope, **opts):
+            return self.api('POST','/api/storage/prune',{'sessions':[sid],'scope':scope,**opts})
+        result = prune('history')
+        self.assertGreater(result['messages'],0)
+        self.assertEqual(result['files'],0)
+        self.assertEqual(prune('shell',before=1,dry_run=True)['files'],0)
+        self.assertEqual(prune('shell')['files'],1)
+        self.api('GET',base+'/blobs/'+blob+'/meta')
+        self.assertEqual(prune('attachments')['files'],1)
+        self.assertEqual(prune('attachments')['files'],0)
+
     def test_prune_attachments_only_keeps_history_and_command_output(self):
         sid = self.create(model="run-command", shell=True)
         base = f"/api/sessions/{sid}"
@@ -413,6 +480,7 @@ class HistoryTests(ServerTestCase):
         self.assertEqual(prune(before=cut), preview)
         self.assertEqual(prune(before=cut)["files"], 0)
         self.assertEqual(history(), previous)
+        self.assertEqual([x for row in self.display_history(sid) for x in row.get('missing_attachments',[])], [ids['old.txt']])
         self.assertCountEqual(shell.iterdir(), outputs)
         for name, blob in ids.items():
             self.api("GET", f"{base}/blobs/{blob}/meta", expected=404 if name == "old.txt" else 200)

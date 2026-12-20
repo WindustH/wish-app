@@ -179,6 +179,7 @@ fn compact_expanded(item: ExpandedHistoryRecord) -> Value {
     HistoryContent::Message(entry) => {
       let kind_name = MessageType::of(&entry.message).as_str();
       let mut message = serde_json::to_value(&entry.message).unwrap_or(Value::Null);
+      crate::tool::task_output::expand_display(&mut message);
       sanitize_images(&mut message);
       json!({
         "seq": seq,

@@ -129,7 +129,11 @@ pub async fn environment(app: Arc<App>, id: String) -> Result<Value, Application
 }
 
 pub async fn entries(app: Arc<App>, id: String, page: Page) -> Result<Value, ApplicationError> {
-  read_page(app.get_session(&id).await?.reader.get_entries(), page).await
+  let mut result = read_page(app.get_session(&id).await?.reader.get_entries(), page).await?;
+  for entry in result["items"].as_array_mut().into_iter().flatten() {
+    crate::tool::task_output::expand_display(&mut entry["message"]);
+  }
+  Ok(result)
 }
 pub async fn queue(app: Arc<App>, id: String, page: Page) -> Result<Value, ApplicationError> {
   read_page(app.get_session(&id).await?.reader.get_message_queue(), page).await
@@ -411,6 +415,7 @@ fn generation_summary(generation: &Generation) -> Value {
 
 fn project_entry(entry: &Entry) -> Value {
   let mut value = json!(entry);
+  crate::tool::task_output::expand_display(&mut value["message"]);
   super::model_images::project_message_image_references(&mut value["message"]);
   value
 }
@@ -603,7 +608,7 @@ fn tool_result_preview(name: &str, content: &Value) -> String {
     output.and_then(|o| o.get("message")).and_then(Value::as_str),
     output.and_then(|o| o.get("output")).and_then(Value::as_str),
     output.and_then(|o| o.get("stdout")).and_then(Value::as_str),
-    output.and_then(|o| o.get("text")).and_then(Value::as_str),
+    crate::tool::task_output::display_text(content),
     content.get("model_text").and_then(Value::as_str),
   ] {
     if let Some(line) = candidate.and_then(first_non_empty_line) {

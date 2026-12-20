@@ -340,3 +340,48 @@ pub fn operation(result: Result<serde_json::Value, TaskError>) -> ToolOutcome {
     Err(error) => error.into(),
   }
 }
+
+// Only the display copy may refer to another field. The model's input is always
+// self-contained, including after a task is removed or a session is exported.
+// Compare *after* aliasing. Never infer the raw output by reversing aliases or
+// parsing notes. Keep a distinct snapshot if any byte differs.
+pub(crate) fn compact_display(name: &str, outcome: &mut ToolOutcome) {
+  if !matches!(name, "shell" | "shell_edit") {
+    return;
+  }
+  let ToolOutcome::Report { text, output, .. } = outcome else { return };
+  let Some(raw) = output["text"].as_str() else { return };
+  if raw.len() >= 24 && text.ends_with(raw) {
+    let start = text.len() - raw.len();
+    if let Some(fields) = output.as_object_mut() {
+      fields.shift_remove("text");
+      fields.insert("text_from_model".into(), start.into());
+    }
+  }
+}
+
+pub(crate) fn display_text(content: &Value) -> Option<&str> {
+  let output = &content["output"];
+  if let Some(text) = output["text"].as_str() {
+    return Some(text);
+  }
+  let start = usize::try_from(output["text_from_model"].as_u64()?).ok()?;
+  content["model_text"].as_str()?.get(start..)
+}
+
+/// Expand only the public copy, never the canonical message or provider request.
+pub(crate) fn expand_display(message: &mut Value) {
+  let Some(tool) = message.get_mut("ToolResult") else { return };
+  if !matches!(tool["name"].as_str(), Some("shell" | "shell_edit")) {
+    return;
+  }
+  let Some(content) = tool.get_mut("content") else { return };
+  if content["output"].get("text").is_none()
+    && let Some(raw) = display_text(content)
+  {
+    let text = Value::String(raw.to_owned());
+    let fields = content["output"].as_object_mut().unwrap();
+    fields.shift_remove("text_from_model");
+    fields.insert("text".into(), text);
+  }
+}
