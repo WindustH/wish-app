@@ -405,8 +405,13 @@ class HistoryTests(ServerTestCase):
         self.api('POST',base+'/context/clear')
         self.assertEqual(self.run_command(sid,'printf current'),(0,'current'))
         previous = self.api('GET',base+'/history')
-        for extra in ({'archive':True},{'attachments_only':True},{'scope':'workspace'}):
+        for extra in ({'archive':True},{'attachments_only':True}):
             self.api('POST','/api/storage/prune',{'scope':'shell','sessions':[sid],**extra},expected=400)
+        req = self.operator_request('POST','/api/storage/prune',json.dumps({'sessions':[sid],'scope':'workspace'}).encode(),{'Authorization':'Bearer test-secret','Content-Type':'application/json'})
+        with self.assertRaises(urllib.error.HTTPError) as response:
+            urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=5)
+        self.assertEqual(response.exception.code,422)
+        response.exception.close()
         self.assertEqual(prune(before=1)['files'],0)
         preview = prune(dry_run=True)
         self.assertEqual((preview['scope'],preview['messages'],preview['events'],preview['files'],preview['bytes']['total']),('shell',0,0,1,len(body)))
