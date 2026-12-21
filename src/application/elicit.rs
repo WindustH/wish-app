@@ -467,6 +467,7 @@ pub async fn execute(slot: Arc<SessionSlot>, raw: Value, operator: bool) -> Resu
     }
     let mut result = doc.summary();
     result["blob"] = json!(blob);
+    result["sidebar"] = json!("Elicit");
     Ok(result)
   })
   .await
