@@ -59,7 +59,7 @@ pub fn specification() -> Tool {
   Tool {
     name: "elicit".into(),
     description: format!(
-      "Manage nonblocking sidebar decision trees. On create, precompute MANY concrete contrasting scenarios with high-information splits, independent topic roots and multiple levels for different answers. For substantial projects prepare dozens of nodes (e.g. 30–80) up front. Put EVERY conditional detail under its specific premise via parent + when, never as a root; branch several levels deep BEFORE the first answer. The UI follows matching children before the next sibling. Do the thinking for the user. Store only questions and user judgments. Use plan in chunks for large initial trees. Never poll or wait. Extend only on request: read the current file, then plan follow-up branches, not implementation. {}",
+      "Build an interactive preference document with the user. When their intent is vague, help them compare concrete alternatives. Their choices reveal relevant follow-up questions. On create, precompute MANY concrete contrasting scenarios with high-information splits, independent topic roots and multiple levels for different answers. For substantial projects prepare dozens of nodes (e.g. 30–80) up front. Put EVERY conditional detail under its specific premise via parent + when, never as a root; branch several levels deep BEFORE the first answer. The UI follows matching children before the next sibling. Do the thinking for the user. Store only questions and user judgments. Use plan in chunks for large initial trees. Never poll or wait. Read the current document before adding follow-up branches. {}",
       SEMANTICS
     ),
     input_schema: json!({
@@ -467,7 +467,6 @@ pub async fn execute(slot: Arc<SessionSlot>, raw: Value, operator: bool) -> Resu
     }
     let mut result = doc.summary();
     result["blob"] = json!(blob);
-    result["sidebar"] = json!("Elicit");
     Ok(result)
   })
   .await

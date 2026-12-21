@@ -90,7 +90,7 @@ impl Capability {
       Self::History => "`wish history` — read/query history",
       Self::Browser => "`wish browser` — browser control",
       Self::Elicit => {
-        "`wish elicit` — build branching preference documents in the sidebar; preplan many paths. Choices are relative, never instructions. Expand only on request."
+        "`wish elicit` — build an interactive preference document with the user. When intent is vague, use branching questions to clarify what they want. Plan multiple paths ahead. Choices are relative preferences, not instructions."
       }
       Self::AskUser => "`wish ask_user` — ask the user",
       _ => return None,

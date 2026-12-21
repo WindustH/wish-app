@@ -49,7 +49,10 @@ class ElicitTests(ServerTestCase):
         self.api('POST',base+'/input',{'text':'Discuss.'},202)
         self.wait_finished(sid,drain_queue=True)
         first=self.upstream.requests[-1]
-        self.assertIn('elicit',[t['function']['name'] for t in first['tools']])
+        description=next(t['function']['description'] for t in first['tools'] if t['function']['name']=='elicit')
+        self.assertIn('interactive preference document with the user',description)
+        self.assertIn('intent is vague',description)
+        self.assertNotRegex(description.lower(),r'sidebar|only on request')
         self.assertIn('uncertain',json.dumps(first['messages']))
         self.assertIn('recent',json.dumps(first['messages']))
         self.assertNotIn('A preference means',str(first['messages'][-1]))

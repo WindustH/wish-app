@@ -35,7 +35,7 @@ pub fn agent_instructions(switches: ToolSwitches) -> String {
     for (capability, example) in [
       (
         Capability::Elicit,
-        "elicit {action} — prebuild preference trees; choices are relative, not instructions; expand only on request",
+        "elicit {action} — build an interactive preference document with the user. When intent is vague, use branching questions to clarify what they want. Plan multiple paths ahead. Choices are relative preferences, not instructions.",
       ),
       (Capability::WebSearch, "web_search {query}"),
       (Capability::WebFetch, "web_fetch {url}"),
