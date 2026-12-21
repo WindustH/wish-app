@@ -3,7 +3,7 @@ use super::{
   app::App,
   error::{ApplicationError, blocking},
 };
-use crate::storage::blobs;
+use crate::storage::resources;
 use std::{
   collections::BTreeMap,
   sync::{
@@ -33,10 +33,10 @@ impl DraftInventory {
 /// Session initialization can fail after normalizing or adopting draft files. Reconcile
 /// the ledger immediately on successful removal, or on the next admission after an I/O error.
 pub(super) async fn discard(app: &App, id: &str) {
-  let removed = tokio::fs::remove_dir_all(app.data_dir.blobs(id)).await;
+  let removed = tokio::fs::remove_dir_all(app.data_dir.resources(id)).await;
   let management = app.management.clone();
   let owner = id.to_owned();
-  let _ = blocking(move || Ok(management.delete_owner_blobs(&owner)?)).await;
+  let _ = blocking(move || Ok(management.delete_owner_resources(&owner)?)).await;
   let mut inventory = app.drafts.lock().await;
   match removed {
     Ok(()) => inventory.adopted(id),
@@ -79,7 +79,7 @@ async fn inspect(
   incoming: Option<String>,
   mut guard: tokio::sync::OwnedMutexGuard<DraftInventory>,
 ) -> Result<tokio::sync::OwnedMutexGuard<DraftInventory>, ApplicationError> {
-  let root = app.data_dir.blob_root();
+  let root = app.data_dir.resource_root();
   let management = app.management.clone();
   blocking(move || {
     guard.loaded = false;
@@ -114,7 +114,7 @@ async fn inspect(
         && guard.owners.get(&id).is_none_or(|owner| owner.strong_count() == 0)
       {
         std::fs::remove_dir_all(entry.path()).map_err(ApplicationError::internal)?;
-        let _ = management.delete_owner_blobs(&id);
+        let _ = management.delete_owner_resources(&id);
         continue;
       }
       let mut bytes = 0u64;
@@ -135,7 +135,7 @@ pub(super) async fn upload_stream<S, B, E>(
   app: &Arc<App>,
   id: String,
   stream: S,
-) -> Result<blobs::Blob, ApplicationError>
+) -> Result<resources::Resource, ApplicationError>
 where
   S: futures_util::Stream<Item = Result<B, E>>,
   B: AsRef<[u8]>,
@@ -146,7 +146,7 @@ where
   if !inventory.loaded || inventory.dirty.load(Ordering::SeqCst) {
     inventory = inspect(app, Some(id.clone()), inventory).await?;
   }
-  // A retry can upload under an already accepted UUID. It is an ordinary session blob,
+  // A retry can upload under an already accepted UUID. It is an ordinary session resource,
   // not another pending draft, and must not poison pending quota accounting.
   let management = app.management.clone();
   let owner = id.clone();
@@ -174,15 +174,16 @@ where
   if MAX_BYTES - bytes <= DESCRIPTOR_BYTES {
     return Err(ApplicationError::conflict("pending attachment limit reached"));
   }
-  let allowance = (MAX_BYTES - bytes - DESCRIPTOR_BYTES).min(blobs::MAX_UPLOAD_BYTES as u64);
+  let allowance = (MAX_BYTES - bytes - DESCRIPTOR_BYTES).min(resources::MAX_UPLOAD_BYTES as u64);
   let active = Arc::new(AtomicBool::new(true));
   inventory.sizes.entry(id.clone()).or_default();
   inventory.reservations.insert(id.clone(), (allowance + DESCRIPTOR_BYTES, active.clone()));
   let mut reservation = Reservation { reconciled: false, active, dirty: inventory.dirty.clone() };
   drop(inventory);
-  let directory = app.data_dir.blobs(&id);
-  let blob =
-    blobs::save_upload_stream(&app.management, &id, &directory, stream, allowance as usize).await?;
+  let directory = app.data_dir.resources(&id);
+  let resource =
+    resources::save_upload_stream(&app.management, &id, &directory, stream, allowance as usize)
+      .await?;
   let size = blocking(move || {
     let mut size = 0u64;
     for file in std::fs::read_dir(directory).map_err(ApplicationError::internal)? {
@@ -198,7 +199,7 @@ where
   inventory.sizes.insert(id.clone(), size);
   inventory.reservations.remove(&id);
   reservation.reconciled = true;
-  Ok(blob)
+  Ok(resource)
 }
 
 pub(super) fn start_reaper(app: &Arc<App>) {

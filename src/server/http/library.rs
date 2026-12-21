@@ -2,7 +2,7 @@
 use crate::{
   application::{app::App, library_items as items},
   server::error::ApiError,
-  storage::blobs::library::{Folder, bookmarks::Bookmark, linked_folders},
+  storage::resources::library::{Folder, bookmarks::Bookmark, linked_folders},
 };
 use axum::{
   Json,
@@ -43,7 +43,7 @@ pub async fn open_child(
   State(app): State<Arc<App>>,
   Path((id, folder)): Path<(String, String)>,
   Json(input): Json<items::ChildPath>,
-) -> Result<Json<crate::storage::blobs::Blob>, ApiError> {
+) -> Result<Json<crate::storage::resources::Resource>, ApiError> {
   Ok(Json(items::open_child(&app, &id, folder, input).await?))
 }
 pub async fn bookmarks(

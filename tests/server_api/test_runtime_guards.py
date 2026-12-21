@@ -14,7 +14,7 @@ from wish_test.server import ServerTestCase
 
 class RuntimeGuardTests(ServerTestCase):
     def api(self, method, path, body=None, expected=200, auth=True):
-        headers = {"Content-Type": "application/json", "X-Wish-Api-Contract": "5"}
+        headers = {"Content-Type": "application/json", "X-Wish-Api-Contract": "6"}
         if auth:
             headers["Authorization"] = "Bearer test-secret"
         req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}",
@@ -36,7 +36,7 @@ class RuntimeGuardTests(ServerTestCase):
             f"http://127.0.0.1:{self.port}/api/sessions/{sid}/terminal",
             data=json.dumps(body).encode(),
             headers={"Content-Type": "application/json", "Authorization": "Bearer test-secret",
-                     "X-Wish-Api-Contract": "5"})
+                     "X-Wish-Api-Contract": "6"})
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=20) as response:
             return json.load(response)
 
@@ -45,7 +45,7 @@ class RuntimeGuardTests(ServerTestCase):
         self.addCleanup(connection.close)
         connection.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
         for name, value in {"Host": f"127.0.0.1:{self.port}", "Authorization": "Bearer test-secret",
-                            "X-Wish-Api-Contract": "5", **(headers or {})}.items():
+                            "X-Wish-Api-Contract": "6", **(headers or {})}.items():
             connection.putheader(name, value)
         connection.endheaders()
         response = connection.getresponse()
@@ -111,7 +111,7 @@ class RuntimeGuardTests(ServerTestCase):
     def test_alias_bookkeeping_failure_keeps_a_completed_tool_result(self):
         other = self.create()
         sid = self.create(model="run-command", shell=True)
-        aliases = self.root / "data" / "blobs" / sid
+        aliases = self.root / "data" / "resources" / sid
         aliases.chmod(0o500)
         self.addCleanup(aliases.chmod, 0o700)
         self.api("POST", f"/api/sessions/{sid}/input", {"text": f"printf '%s' {other}"}, expected=202)

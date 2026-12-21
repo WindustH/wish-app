@@ -39,7 +39,7 @@ impl App {
         let settings = json!({"instructions":custom_instructions,"name":input.name,
         "provider":input.provider,"config":input.config,"cwd":input.cwd,"folder":input.folder,
         "tools":input.tools,"metadata":input.metadata,"initial_messages":input.initial_messages});
-        crate::storage::blobs::blob_id(settings.to_string().as_bytes())
+        crate::storage::resources::resource_id(settings.to_string().as_bytes())
       });
     let id = match input.first_input.as_ref() {
       Some(first) => uuid::Uuid::parse_str(&first.request_id)
@@ -67,7 +67,7 @@ impl App {
       .as_ref()
       .map(|first| {
         serde_json::to_vec(first)
-          .map(|bytes| crate::storage::blobs::blob_id(&bytes))
+          .map(|bytes| crate::storage::resources::resource_id(&bytes))
           .map_err(ApplicationError::internal)
       })
       .transpose()?;
@@ -127,8 +127,8 @@ impl App {
       ToolSwitches {
         context: delivery_defaults.context,
         script_permissions: delivery_defaults.script_permissions.clone(),
-        blob: delivery_defaults.blob,
-        blob_delivery: delivery_defaults.blob_delivery,
+        library: delivery_defaults.library,
+        library_delivery: delivery_defaults.library_delivery,
         history_search: delivery_defaults.history_search,
         history_search_delivery: delivery_defaults.history_search_delivery,
         task_delivery: delivery_defaults.task_delivery,
@@ -193,7 +193,7 @@ impl App {
       revision: 0,
     };
     let first_message = if let Some(first_input) = input.first_input {
-      let directory = self.data_dir.blobs(&descriptor.id);
+      let directory = self.data_dir.resources(&descriptor.id);
       match first_input
         .prepare(
           &self.management,
@@ -254,9 +254,9 @@ impl App {
     let storage = self.storage.clone();
     let management = self.management.clone();
     let id = descriptor.id.clone();
-    let blob_directory = self.data_dir.blobs(&id);
+    let resource_directory = self.data_dir.resources(&id);
     let shell_directory = self.data_dir.shell(&id);
-    let aliases_directory = blob_directory.clone();
+    let aliases_directory = resource_directory.clone();
     let data = self.data_dir.clone();
     let session = blocking(move || {
       let aliases = super::env_aliases::Aliases::open(&aliases_directory)?;

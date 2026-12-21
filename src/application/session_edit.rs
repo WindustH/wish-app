@@ -262,7 +262,7 @@ pub(super) async fn prepare_release(
       ApplicationError::conflict("interrupt and wait for the session before deleting or packaging")
         .with_code("session.running")
     })?);
-    publication = Some(slot.blob_publication.clone().try_write_owned().map_err(|_| {
+    publication = Some(slot.resource_publication.clone().try_write_owned().map_err(|_| {
       ApplicationError::conflict("files are being added to this session")
         .with_code("session.files_pending")
     })?);
@@ -438,8 +438,8 @@ pub(super) async fn detach_files(
   }
   let management = app.management.clone();
   let owner = id.to_owned();
-  blocking(move || Ok(management.delete_owner_blobs(&owner)?)).await?;
-  for dir in temp.into_iter().chain([app.data_dir.shell(id), app.data_dir.blobs(id)]) {
+  blocking(move || Ok(management.delete_owner_resources(&owner)?)).await?;
+  for dir in temp.into_iter().chain([app.data_dir.shell(id), app.data_dir.resources(id)]) {
     super::session_reclaim::detach(app, &dir).await?;
   }
   Ok(())

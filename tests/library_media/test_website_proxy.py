@@ -46,7 +46,7 @@ class WebsiteProxyTests(ServerTestCase):
         site = self.api('POST', self.session_path + '/websites', {
             'url': f'http://localhost:{self.upstream.server_port}', 'name': '  Preview  ',
         })
-        self.resource = self.session_path + '/blobs/' + site['id']
+        self.resource = self.session_path + '/resources/' + site['id']
         self.ticket = self.api('POST', self.resource + '/website', {})
         self.headers = {'Host': self.ticket['label'].upper() + '.EXAMPLE',
                         'Cookie': 'wish_view=' + self.ticket['secret']}
@@ -97,7 +97,7 @@ class WebsiteProxyTests(ServerTestCase):
         self.assertIn(b'content=embedding', blocked.read())
         self.assertIn("frame-ancestors 'none'", self.visit('/protected').getheader('Content-Security-Policy'))
 
-    def test_blob_delete_closes_active_response(self):
+    def test_resource_delete_closes_active_response(self):
         stream = self.visit('/events')
         self.assertEqual(stream.readline(), b'data: ready\n')
         self.api('DELETE', self.resource)
@@ -137,18 +137,18 @@ class WebsiteProxyTests(ServerTestCase):
         self.assertEqual(conn.getresponse().status, 413)
 
     def test_lookalike_upload_is_text(self):
-        name, = self.api('GET', self.session_path + '/blobs')['items']
+        name, = self.api('GET', self.session_path + '/resources')['items']
         self.assertEqual(name['name'], 'Preview')
         conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=3)
         self.addCleanup(conn.close)
-        path, headers = paired_operator(self.session_path + '/blobs?name=example.txt',
+        path, headers = paired_operator(self.session_path + '/resources?name=example.txt',
                                         {'Authorization': 'Bearer test-secret', 'Content-Type': 'application/octet-stream'})
         conn.request('POST', path, b'Wish-Website/1\n7c555188-c716-41a5-875f-43a49d368c99\nhttp://localhost/', headers)
         response = conn.getresponse()
         self.assertIn(response.status, (200, 201))
         upload = json.load(response)
         self.assertEqual(upload['mime_type'], 'text/plain')
-        self.api('POST', self.session_path + '/blobs/' + upload['id'] + '/website', {}, expected=400)
+        self.api('POST', self.session_path + '/resources/' + upload['id'] + '/website', {}, expected=400)
 
     def test_linked_html_serves_static_dir_verbatim_with_range_and_security_boundaries(self):
         # Ancestor dot-directory must NOT block previewing entry or sibling files.
@@ -166,8 +166,8 @@ class WebsiteProxyTests(ServerTestCase):
         (site_dir / 'escape.txt').symlink_to(outside)
         (site_dir / 'alias-env.txt').symlink_to(site_dir / '.env')
 
-        linked = self.api('POST', self.session_path + '/blobs/link', {'path': str(entry)})
-        resource = self.session_path + '/blobs/' + linked['id']
+        linked = self.api('POST', self.session_path + '/resources/link', {'path': str(entry)})
+        resource = self.session_path + '/resources/' + linked['id']
         ticket = self.api('POST', resource + '/website', {})
         self.assertEqual(ticket['kind'], 'static_dir')
         headers = {'Host': ticket['label'] + '.localhost', 'Cookie': 'wish_view=' + ticket['secret']}
@@ -221,18 +221,18 @@ class WebsiteProxyTests(ServerTestCase):
         self.api('DELETE', resource)
         self.assertEqual(self.visit('/demo.html', headers).status, 410)
 
-    def test_uploaded_html_blob_serves_on_isolated_origin(self):
+    def test_uploaded_html_resource_serves_on_isolated_origin(self):
         # Leading comment causes 512-byte sniffer to see text/plain; .html name must still work.
         payload = (b'<!-- ' + b'x' * 600 + b' -->\n<!doctype html><html><body>Standalone</body></html>')
         conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=3)
         self.addCleanup(conn.close)
-        path, headers = paired_operator(self.session_path + '/blobs?name=standalone.html',
+        path, headers = paired_operator(self.session_path + '/resources?name=standalone.html',
                                         {'Authorization': 'Bearer test-secret', 'Content-Type': 'application/octet-stream'})
         conn.request('POST', path, payload, headers)
         upload = json.load(conn.getresponse())
-        resource = self.session_path + '/blobs/' + upload['id']
+        resource = self.session_path + '/resources/' + upload['id']
         ticket = self.api('POST', resource + '/website', {})
-        self.assertEqual(ticket['kind'], 'static_blob')
+        self.assertEqual(ticket['kind'], 'static_resource')
         headers = {'Host': ticket['label'] + '.localhost', 'Cookie': 'wish_view=' + ticket['secret']}
 
         bootstrap = self.visit('/.wish-open/' + ticket['secret'], {'Host': headers['Host']})

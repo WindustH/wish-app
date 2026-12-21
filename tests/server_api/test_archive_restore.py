@@ -65,7 +65,7 @@ class RestoreTests(ServerTestCase):
             return response
 
     def upload(self, session, payload):
-        with self.raw_http(session + "/blobs", "POST", payload,
+        with self.raw_http(session + "/resources", "POST", payload,
                            content_type="application/octet-stream") as res:
             self.assertIn(res.status, (200, 201))
             return json.load(res)["id"]
@@ -102,7 +102,7 @@ class RestoreTests(ServerTestCase):
             "User": {"content": [{"Text": {"text": "old pending never delivered"}}]}
         }, 201)
         payload = b"saved owned attachment from the original session"
-        blob = self.upload(session, payload)
+        resource = self.upload(session, payload)
         external = self.root / "previous-files"
         external.mkdir()
         (external / "canary.txt").write_text("external original")
@@ -116,7 +116,7 @@ class RestoreTests(ServerTestCase):
         before = self.zip_path(path).read_bytes()
         preview, request = self.preview(path)
         self.assertEqual(self.zip_path(path).read_bytes(), before)
-        self.assertFalse((self.root / "data/blobs" / sid).exists())
+        self.assertFalse((self.root / "data/resources" / sid).exists())
         self.assertEqual(preview["root"], {"kind": "session", "id": sid})
         self.assertIn({"code": "archive.pending_inputs_inactive", "count": 1}, preview["warnings"])
         self.assertIn({"code": "archive.external_links_inactive", "count": 1}, preview["warnings"])
@@ -141,7 +141,7 @@ class RestoreTests(ServerTestCase):
         self.assertEqual(first["status"]["queue_count"], 0)
         self.assertEqual(first["status"]["config"]["model"], "test")
         self.assertEqual(len(self.upstream.requests), 1)
-        with self.raw_http(session + "/blobs/" + blob) as res:
+        with self.raw_http(session + "/resources/" + resource) as res:
             self.assertEqual(res.read(), payload)
         self.api("GET", session + f"/library/folders/{lf}/children", expected=404)
         self.stop(); self.start()
@@ -175,7 +175,7 @@ class RestoreTests(ServerTestCase):
             "config": {"model": "test", "stream": False, "tools": [], "run": {"tools": "Serial"}},
         }, 201)["session"]["id"]
         session = self.session_path(sid)
-        link_id = self.api("POST", session + "/library/link", {"path": str(linked)})["blob"]["id"]
+        link_id = self.api("POST", session + "/library/link", {"path": str(linked)})["resource"]["id"]
         self.api("PUT", session + "/shell", {"env": {"RESTORE_SECRET_CANARY": "not-in-zip"}})
         # `read` exits when the killed server closes its stdin pipe, leaving no stray command,
         # but the dead supervisor cannot mark the original record as terminal.
@@ -227,7 +227,7 @@ class RestoreTests(ServerTestCase):
             self.assertNotEqual(restored["session"]["cwd"], str(previous))
             self.assertNotIn("shell_command", restored["session"])
             self.assertEqual(self.api("GET", session + "/tasks")["tasks"], [])
-            self.api("GET", session + "/blobs/" + link_id, expected=404)
+            self.api("GET", session + "/resources/" + link_id, expected=404)
             self.error("session.provider_unavailable", "POST", session + "/input", {"text": "explicit new input"})
             self.assertEqual(self.api("GET", session)["status"]["queue_count"], 0)
         self.assertEqual(self.upstream.requests, [])
@@ -318,13 +318,13 @@ class RestoreTests(ServerTestCase):
         for corruption in ("hash", "missing", "unsafe", "missing-row"):
             with self.subTest(corruption=corruption):
                 sid = self.create()
-                blob = self.upload(self.session_path(sid), b"owned required blob")
+                resource = self.upload(self.session_path(sid), b"owned required resource")
                 path = self.archive(sid)
                 if corruption == "hash":
                     with self.zip_path(path).open("ab") as zip_:
                         zip_.write(b"unexpected bytes")
                 elif corruption == "missing":
-                    self.rewrite(path, lambda files: [(part,data) for part,data in files if part.filename != f"blobs/{blob}"])
+                    self.rewrite(path, lambda files: [(part,data) for part,data in files if part.filename != f"resources/{resource}"])
                 elif corruption == "unsafe":
                     self.rewrite(path, lambda files: files + [(zipfile.ZipInfo("../outside"), b"touch forbidden")])
                 elif corruption == "missing-row":
@@ -344,7 +344,7 @@ class RestoreTests(ServerTestCase):
                 root = self.folder(point)
                 sid = self.create()
                 session = self.session_path(sid)
-                blob = self.upload(session, point.encode())
+                resource = self.upload(session, point.encode())
                 self.api("POST", "/api/conversations/move", {"ids": [sid], "folder": root}, 204)
                 path = self.archive_path(self.api("POST", f"/api/folders/{root}/archive")["archive"])
                 original = self.zip_path(path).read_bytes()
@@ -368,7 +368,7 @@ class RestoreTests(ServerTestCase):
                     self.assertEqual(self.zip_path(path).read_bytes(), original)
                     self.assertEqual(self.api("POST", path + "/restore", request), status)
                     self.api("GET", session, expected=404)
-                    self.assertFalse((self.root / "data/blobs" / sid).exists())
+                    self.assertFalse((self.root / "data/resources" / sid).exists())
                     _, fresh = self.preview(path)
                     self.api("POST", path + "/restore", fresh)
                 else:
@@ -376,7 +376,7 @@ class RestoreTests(ServerTestCase):
                     self.assert_consumed(path, request, grant)
                 self.assertFalse(self.zip_path(path).exists())
                 self.api("GET", session)
-                with self.raw_http(session + "/blobs/" + blob) as response:
+                with self.raw_http(session + "/resources/" + resource) as response:
                     self.assertEqual(response.read(), point.encode())
 
     @unittest.skipUnless(FAULT, "opt in with WISH_RESTORE_FAULT_BIN")
@@ -431,8 +431,8 @@ class RestoreTests(ServerTestCase):
         self.api("POST", session + "/context/clear")
         self.api("POST", "/api/storage/prune", {"sessions": [sid]})
         payload = b"legacy binary uploaded these bytes"
-        blob = self.upload(session, payload)
-        self.api("POST", session + "/input", {"text":"legacy owned attachment", "attachments":[{"id":blob,"kind":"file","name":"legacy.txt"}]}, 202)
+        resource = self.upload(session, payload)
+        self.api("POST", session + "/input", {"text":"legacy owned attachment", "attachments":[{"id":resource,"kind":"file","name":"legacy.txt"}]}, 202)
         self.wait_finished(sid, drain_queue=True)
         # A genuine process crash leaves a CallingModel header; archive it cold without opening
         # the live session, so the previous binary does not settle it before packaging.
@@ -453,7 +453,7 @@ class RestoreTests(ServerTestCase):
             rows = [json.loads(line) for line in old.read("storage/items.jsonl").splitlines()]
             positions = [(row["list"], row["position"]) for row in rows if row.get("released")]
             self.assertTrue(positions)
-            self.assertEqual(old.read("blobs/" + blob), payload)
+            self.assertEqual(old.read("resources/" + resource), payload)
             self.assertIn(b"legacy.txt",old.read("storage/items.jsonl"))
         self.stop(); self.binary = current; self.start()
         interrupted_preview, interrupted_request=self.preview(interrupted_path)
@@ -468,7 +468,7 @@ class RestoreTests(ServerTestCase):
             for name, pos in positions:
                 self.assertEqual(db.execute("SELECT length(value) FROM wish_items JOIN wish_list_keys ON list=id WHERE name=? AND position=?", (name, pos)).fetchone(), (0,))
         self.assertEqual(self.api("GET", session)["status"]["queue_count"], 0)
-        with self.raw_http(session + "/blobs/" + blob) as response:
+        with self.raw_http(session + "/resources/" + resource) as response:
             self.assertEqual(response.read(), payload)
 
     @unittest.skipUnless(FAULT, "opt in with WISH_RESTORE_FAULT_BIN")

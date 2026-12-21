@@ -11,17 +11,17 @@ from wish_test.server import ServerTestCase
 
 @unittest.skipUnless(os.name == 'posix', 'Unix permission bits')
 class PrivatePublicationTests(ServerTestCase):
-    def test_config_save_and_uploaded_blob_are_private(self):
+    def test_config_save_and_uploaded_resource_are_private(self):
         self.config.chmod(0o644)
         settings = self.api('GET', '/api/config')
         self.api('PUT', '/api/config', settings)
         self.assertEqual(stat.S_IMODE(self.config.stat().st_mode), 0o600)
         session = self.create()
-        req = self.operator_request('POST', f'/api/sessions/{session}/blobs', b'private example',
+        req = self.operator_request('POST', f'/api/sessions/{session}/resources', b'private example',
                                     {'Authorization':'Bearer test-secret','Content-Type':'application/octet-stream'})
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req) as res:
             digest = json.load(res)['id']
-        path = self.root / 'data' / 'blobs' / session / digest
+        path = self.root / 'data' / 'resources' / session / digest
         self.assertEqual(path.read_bytes(), b'private example')
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
 

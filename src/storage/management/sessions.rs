@@ -439,7 +439,7 @@ impl ManagementStore {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     super::archives::require_leaf(&tx, id)?;
     tx.execute("DELETE FROM sessions WHERE id=?1", [id])?;
-    super::blobs::delete_owner_in_tx(&tx, id)?;
+    super::resources::delete_owner_in_tx(&tx, id)?;
     tx.commit()?;
     Ok(())
   }

@@ -1,4 +1,4 @@
-"""Session blob catalog and its real browser sidebar, using only isolated local services."""
+"""Session resource catalog and its real browser sidebar, using only isolated local services."""
 import json
 import urllib.request
 
@@ -40,7 +40,7 @@ def pdf_bytes(padding=0, inherited=False):
 
 class LibraryTestCase(ServerTestCase):
     def upload(self, session, body):
-        request = self.operator_request('POST', f'/api/sessions/{session}/blobs', body,
+        request = self.operator_request('POST', f'/api/sessions/{session}/resources', body,
                                         {'Authorization': 'Bearer test-secret'})
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request) as response:
             return json.load(response)['id']

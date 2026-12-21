@@ -9,12 +9,12 @@ use crate::{
   storage::{
     Storage, StorageOptions,
     archive::{ArchiveList, ArchiveRows},
-    blobs::{self, Blob},
     management::{
       FolderRecord, FolderTree,
       archives::SessionTree,
-      blobs::{BlobKind, BlobRecord, OwnerBlobSnapshot},
+      resources::{OwnerResourceSnapshot, ResourceKind, ResourceRecord},
     },
+    resources::{self, Resource},
   },
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -99,7 +99,7 @@ pub(super) struct Member {
   pub descriptor: Descriptor,
   pub folder: Option<String>,
   pub pinned: bool,
-  pub blobs: OwnerBlobSnapshot,
+  pub resources: OwnerResourceSnapshot,
   files: Vec<OwnedFile>,
   links: BTreeSet<String>,
   owned: BTreeSet<String>,
@@ -414,19 +414,7 @@ impl Package {
     }
     let kind = manifest["kind"].as_str().ok_or_else(invalid)?.to_owned();
     let format = manifest["format_version"].as_u64().unwrap_or_default();
-    // The original solo writer shipped at format 15, folder archives at 16, and structural
-    // session groups at 17. Later formats add settlements, editable instructions and input modes.
-    // All use physical schema 4.
-    // No global data-dir migration runs here.
-    let first = match kind.as_str() {
-      "session" => 15,
-      "folder" => 16,
-      "session_group" => 17,
-      _ => return Err(version()),
-    };
-    if manifest["archive_version"] != 1
-      || !(first..=u64::from(crate::migration::LATEST)).contains(&format)
-    {
+    if manifest["archive_version"] != 1 || format != u64::from(crate::migration::LATEST) {
       return Err(version());
     }
     let mut folders = Vec::new();
@@ -462,7 +450,7 @@ impl Package {
       }
       "session" => {
         let root = valid_id(&manifest["session_id"])?;
-        if ["blobs", "shell"].into_iter().any(|key| manifest["included"][key] == false) {
+        if ["resources", "shell"].into_iter().any(|key| manifest["included"][key] == false) {
           return Err(unsupported());
         }
         (Root { kind: "session", id: root.clone() }, BTreeSet::from([root]))
@@ -506,7 +494,6 @@ impl Package {
           .into_iter()
           .flatten()
           .any(|id| !canonical_uuid(id))
-        || (format < 17 && desc.parent_id.is_some())
         || (meta.folder.is_none() && !meta.folder_path.is_empty())
       {
         return Err(invalid());
@@ -527,7 +514,7 @@ impl Package {
           descriptor: meta.session,
           folder: meta.folder,
           pinned: meta.pinned,
-          blobs: files.blobs,
+          resources: files.resources,
           files: files.files,
           links: files.links,
           owned: files.owned,
@@ -620,7 +607,7 @@ impl Package {
   pub(super) fn materialize(&mut self, app: &App, stage: &Path) -> Result<(), Error> {
     for (id, member) in &self.members {
       for (sub, owner) in [
-        ("blobs", stage.join("blobs").join(id)),
+        ("resources", stage.join("resources").join(id)),
         ("shell", stage.join("shell").join(id)),
         ("workspace", stage.join("workspace").join(id)),
       ] {
@@ -665,7 +652,7 @@ impl Package {
 }
 impl Member {
   fn check_files(&self, summary: RestoreSession, warnings: &mut Warnings) -> Result<(), Error> {
-    if summary.required_blobs.iter().any(|id| !self.owned.contains(id)) {
+    if summary.required_resources.iter().any(|id| !self.owned.contains(id)) {
       return Err(invalid());
     }
     // A retained Library entry or sidecar is authoritative. Old historical attachment
@@ -813,7 +800,7 @@ fn lines(
 
 struct Files {
   files: Vec<OwnedFile>,
-  blobs: OwnerBlobSnapshot,
+  resources: OwnerResourceSnapshot,
   links: BTreeSet<String>,
   owned: BTreeSet<String>,
   unfinished: bool,
@@ -828,14 +815,14 @@ fn member_files(
 ) -> Result<Files, Error> {
   let mut result = Files {
     files: vec![],
-    blobs: OwnerBlobSnapshot { version: 1, ..Default::default() },
+    resources: OwnerResourceSnapshot { version: 1, ..Default::default() },
     links: BTreeSet::new(),
     owned: BTreeSet::new(),
     unfinished: false,
   };
   let mut sidecars = BTreeMap::new();
   let mut library = None;
-  let mut blobs_manifest: Option<OwnerBlobSnapshot> = None;
+  let mut resources_manifest: Option<OwnerResourceSnapshot> = None;
   let mut aliases = None;
   let mut inactive = Vec::new();
   let mut websites = BTreeSet::new();
@@ -852,20 +839,20 @@ fn member_files(
     let entry = entries.take(&name)?;
     match short {
       "transcript.md" => stream(zip, entry, &mut io::sink(), || app.lifecycle.stop.is_cancelled())?,
-      "blobs/.blobs.json" => {
-        blobs_manifest =
-          Some(read_meta::<OwnerBlobSnapshot>(zip, entry, metadata_bytes, MAX_METADATA)?)
+      "resources/.resources.json" => {
+        resources_manifest =
+          Some(read_meta::<OwnerResourceSnapshot>(zip, entry, metadata_bytes, MAX_METADATA)?)
       }
-      "blobs/.library.json" => {
+      "resources/.library.json" => {
         library = Some(read_meta::<Value>(zip, entry, metadata_bytes, MAX_METADATA)?)
       }
-      "blobs/.env-aliases.json" => {
+      "resources/.env-aliases.json" => {
         aliases = Some(read_meta::<Value>(zip, entry, metadata_bytes, 4 << 20)?)
       }
-      "blobs/.restore-owner" | "shell/.restore-owner" => {
+      "resources/.restore-owner" | "shell/.restore-owner" => {
         stream(zip, entry, &mut io::sink(), || false)?
       }
-      "blobs/.archive-inactive.json" => {
+      "resources/.archive-inactive.json" => {
         let previous: Vec<Value> = read_meta(zip, entry, metadata_bytes, MAX_METADATA)?;
         for value in previous {
           let kind = value["kind"].as_str().ok_or_else(invalid)?;
@@ -881,23 +868,25 @@ fn member_files(
         stream(zip, entry, &mut io::sink(), || app.lifecycle.stop.is_cancelled())?;
         result.files.push(OwnedFile { name: short.into(), data: FileData::Verified(entry.0) });
       }
-      _ if short.starts_with("blobs/") => {
-        let filename = &short[6..];
-        if blobs::is_blob_id(filename) {
-          let mut sum = BlobHash::default();
+      _ if short.starts_with("resources/") => {
+        let filename = &short["resources/".len()..];
+        if resources::is_resource_id(filename) {
+          let mut sum = ResourceHash::default();
           stream(zip, entry, &mut sum, || app.lifecycle.stop.is_cancelled())?;
           if hex::encode(sum.digest.finalize()) != filename {
             return Err(invalid());
           }
-          if sum.prefix.starts_with(blobs::WEBSITE_PREFIX.as_bytes()) {
+          if sum.prefix.starts_with(resources::WEBSITE_PREFIX.as_bytes()) {
             websites.insert(filename.to_owned());
           }
           result.owned.insert(filename.to_owned());
           owned_sizes.insert(filename.to_owned(), entry.1);
           owned_prefixes.insert(filename.to_owned(), sum.prefix);
           result.files.push(OwnedFile { name: short.into(), data: FileData::Verified(entry.0) });
-        } else if let Some(id) = filename.strip_suffix(".json").filter(|id| blobs::is_blob_id(id)) {
-          let sidecar: Blob = read_meta(zip, entry, metadata_bytes, 64 << 10)?;
+        } else if let Some(id) =
+          filename.strip_suffix(".json").filter(|id| resources::is_resource_id(id))
+        {
+          let sidecar: Resource = read_meta(zip, entry, metadata_bytes, 64 << 10)?;
           if sidecar.id != id {
             return Err(invalid());
           }
@@ -912,13 +901,13 @@ fn member_files(
           let job_id = filename
             .strip_prefix(".media-jobs/")
             .and_then(|name| name.strip_suffix(".json"))
-            .filter(|id| blobs::is_blob_id(id) && job["id"].as_str() == Some(id))
+            .filter(|id| resources::is_resource_id(id) && job["id"].as_str() == Some(id))
             .ok_or_else(invalid)?;
           let phase = job["phase"].as_str().ok_or_else(invalid)?;
           result.unfinished |= matches!(phase, "running" | "submitting" | "downloading");
           // An archived registry is audit data and must never be installed as a live transport.
           result.files.push(OwnedFile {
-            name: format!("blobs/.archive-captures/media/{job_id}.json"),
+            name: format!("resources/.archive-captures/media/{job_id}.json"),
             data: FileData::Verified(entry.0),
           });
         } else if filename.starts_with(".archive-captures/") {
@@ -956,7 +945,7 @@ fn member_files(
       _ => return Err(invalid()),
     }
   }
-  if let Some(snapshot) = blobs_manifest {
+  if let Some(snapshot) = resources_manifest {
     if library.is_some() || !sidecars.is_empty() || !websites.is_empty() {
       return Err(invalid());
     }
@@ -976,54 +965,57 @@ fn member_files(
         return Err(invalid());
       }
     }
-    blobs::library::validate_folder_graph(&folder_map).map_err(|_| invalid())?;
+    resources::library::validate_folder_graph(&folder_map).map_err(|_| invalid())?;
     let mut seen_bookmarks = BTreeSet::new();
     for bm in &snapshot.bookmarks {
       if !seen_bookmarks.insert(bm.id.clone()) {
         return Err(invalid());
       }
     }
-    let mut seen_blobs = BTreeSet::new();
-    let mut active_blobs = Vec::new();
-    for mut blob in snapshot.blobs {
-      if !blobs::is_blob_id(&blob.blob_id) || !seen_blobs.insert(blob.blob_id.clone()) {
+    let mut seen_resources = BTreeSet::new();
+    let mut active_resources = Vec::new();
+    for mut resource in snapshot.resources {
+      if !resources::is_resource_id(&resource.resource_id)
+        || !seen_resources.insert(resource.resource_id.clone())
+      {
         return Err(invalid());
       }
-      if blob.folder_id.as_ref().is_some_and(|fid| !folder_map.contains_key(fid)) {
+      if resource.folder_id.as_ref().is_some_and(|fid| !folder_map.contains_key(fid)) {
         return Err(invalid());
       }
-      match blob.kind {
-        BlobKind::Link => {
-          if result.owned.contains(&blob.blob_id) {
+      match resource.kind {
+        ResourceKind::Link => {
+          if result.owned.contains(&resource.resource_id) {
             return Err(invalid());
           }
-          result.links.insert(format!("file:{}", blob.blob_id));
-          inactive.push(json!({"kind":"file","id":blob.blob_id,"path":blob.source_path}));
+          result.links.insert(format!("file:{}", resource.resource_id));
+          inactive
+            .push(json!({"kind":"file","id":resource.resource_id,"path":resource.source_path}));
         }
-        BlobKind::Website => {
-          if result.owned.contains(&blob.blob_id) {
+        ResourceKind::Website => {
+          if result.owned.contains(&resource.resource_id) {
             return Err(invalid());
           }
-          result.links.insert(format!("website:{}", blob.blob_id));
-          inactive.push(json!({"kind":"website","id":blob.blob_id,"url":blob.url}));
+          result.links.insert(format!("website:{}", resource.resource_id));
+          inactive.push(json!({"kind":"website","id":resource.resource_id,"url":resource.url}));
         }
-        BlobKind::File => {
-          if owned_sizes.get(&blob.blob_id) != Some(&blob.byte_count) {
+        ResourceKind::File => {
+          if owned_sizes.get(&resource.resource_id) != Some(&resource.byte_count) {
             return Err(invalid());
           }
-          blob.source_path = None;
-          blob.url = None;
-          active_blobs.push(blob);
+          resource.source_path = None;
+          resource.url = None;
+          active_resources.push(resource);
         }
       }
     }
     for owned_id in &result.owned {
-      if !seen_blobs.contains(owned_id) {
+      if !seen_resources.contains(owned_id) {
         let prefix = owned_prefixes.get(owned_id).map(Vec::as_slice).unwrap_or(&[]);
-        active_blobs.push(BlobRecord {
-          blob_id: owned_id.clone(),
-          kind: BlobKind::File,
-          mime_type: blobs::sniff_mime_type(prefix).to_owned(),
+        active_resources.push(ResourceRecord {
+          resource_id: owned_id.clone(),
+          kind: ResourceKind::File,
+          mime_type: resources::sniff_mime_type(prefix).to_owned(),
           byte_count: owned_sizes.get(owned_id).copied().unwrap_or(0),
           source_path: None,
           url: None,
@@ -1037,38 +1029,38 @@ fn member_files(
         });
       }
     }
-    result.blobs = OwnerBlobSnapshot {
+    result.resources = OwnerResourceSnapshot {
       version: 1,
-      blobs: active_blobs,
+      resources: active_resources,
       folders: folder_map.into_values().collect(),
       bookmarks: snapshot.bookmarks,
     };
   } else {
-    let mut file_sidecars: BTreeMap<String, Blob> = BTreeMap::new();
-    for (blob_id, blob) in sidecars {
-      if blob.linked {
-        if result.owned.contains(&blob_id) {
+    let mut file_sidecars: BTreeMap<String, Resource> = BTreeMap::new();
+    for (resource_id, resource) in sidecars {
+      if resource.linked {
+        if result.owned.contains(&resource_id) {
           return Err(invalid());
         }
-        result.links.insert(format!("file:{blob_id}"));
-        inactive.push(json!({"kind":"file","id":blob_id,"path":blob.path}));
+        result.links.insert(format!("file:{resource_id}"));
+        inactive.push(json!({"kind":"file","id":resource_id,"path":resource.path}));
       } else {
-        if owned_sizes.get(&blob_id) != Some(&(blob.byte_count as u64)) {
+        if owned_sizes.get(&resource_id) != Some(&(resource.byte_count as u64)) {
           return Err(invalid());
         }
-        if websites.contains(&blob_id) {
+        if websites.contains(&resource_id) {
           continue;
         }
-        file_sidecars.insert(blob_id, blob);
+        file_sidecars.insert(resource_id, resource);
       }
     }
     for website in websites {
       result.links.insert(format!("website:{website}"));
       inactive.push(json!({"kind":"website","id":website}));
       if let Some(file) =
-        result.files.iter_mut().find(|entry| entry.name == format!("blobs/{website}"))
+        result.files.iter_mut().find(|entry| entry.name == format!("resources/{website}"))
       {
-        file.name = format!("blobs/.archive-captures/websites/{website}");
+        file.name = format!("resources/.archive-captures/websites/{website}");
       }
       result.owned.remove(&website);
     }
@@ -1077,11 +1069,11 @@ fn member_files(
         return Err(version());
       }
       let fields = library["entries"].as_object().ok_or_else(invalid)?;
-      for blob in fields.keys() {
-        if !blobs::is_blob_id(blob)
-          || !(result.owned.contains(blob)
-            || result.links.contains(&format!("file:{blob}"))
-            || result.links.contains(&format!("website:{blob}")))
+      for resource in fields.keys() {
+        if !resources::is_resource_id(resource)
+          || !(result.owned.contains(resource)
+            || result.links.contains(&format!("file:{resource}"))
+            || result.links.contains(&format!("website:{resource}")))
         {
           return Err(invalid());
         }
@@ -1099,28 +1091,28 @@ fn member_files(
           }
         }
       }
-      crate::storage::blobs::library::validate_archive(&library).map_err(|_| invalid())?;
-      let parsed: crate::storage::blobs::library::LegacyLibrary =
+      crate::storage::resources::library::validate_archive(&library).map_err(|_| invalid())?;
+      let parsed: crate::storage::resources::library::LegacyLibrary =
         serde_json::from_value(library).map_err(|_| invalid())?;
       Some(parsed)
     } else {
       None
     };
 
-    let mut active_blobs = Vec::new();
+    let mut active_resources = Vec::new();
     for owned_id in &result.owned {
       let prefix = owned_prefixes.get(owned_id).map(Vec::as_slice).unwrap_or(&[]);
       let mime_type = file_sidecars
         .get(owned_id)
-        .filter(|b| b.mime_type != blobs::WEBSITE_MIME)
+        .filter(|b| b.mime_type != resources::WEBSITE_MIME)
         .map(|b| b.mime_type.clone())
-        .unwrap_or_else(|| blobs::sniff_mime_type(prefix).to_owned());
+        .unwrap_or_else(|| resources::sniff_mime_type(prefix).to_owned());
       let byte_count = owned_sizes.get(owned_id).copied().unwrap_or(0);
       let lib_entry = parsed_library.as_ref().and_then(|lib| lib.entries.get(owned_id));
       let folder_id = parsed_library.as_ref().and_then(|lib| lib.locations.get(owned_id)).cloned();
-      active_blobs.push(BlobRecord {
-        blob_id: owned_id.clone(),
-        kind: BlobKind::File,
+      active_resources.push(ResourceRecord {
+        resource_id: owned_id.clone(),
+        kind: ResourceKind::File,
         mime_type,
         byte_count,
         source_path: None,
@@ -1138,20 +1130,21 @@ fn member_files(
       Some(lib) => (lib.folders.into_values().collect(), lib.bookmarks.into_values().collect()),
       None => (Vec::new(), Vec::new()),
     };
-    result.blobs = OwnerBlobSnapshot { version: 1, blobs: active_blobs, folders, bookmarks };
+    result.resources =
+      OwnerResourceSnapshot { version: 1, resources: active_resources, folders, bookmarks };
   }
   if !inactive.is_empty() {
-    result.files.push(rewritten("blobs/.archive-inactive.json".into(), &inactive)?);
+    result.files.push(rewritten("resources/.archive-inactive.json".into(), &inactive)?);
   }
   if let Some(mut aliases) = aliases {
     crate::application::env_aliases::validate_archive(&aliases, id)?;
     // The restored runtime is intentionally not the archived environment. No queued notice.
     aliases["announced"] = json!(true);
-    result.files.push(rewritten("blobs/.env-aliases.json".into(), &aliases)?);
+    result.files.push(rewritten("resources/.env-aliases.json".into(), &aliases)?);
   } else {
     result.files.push(rewritten(
-      "blobs/.env-aliases.json".into(),
-      &json!({"version":1,"blobs":[],"sessions":[id],"announced":true}),
+      "resources/.env-aliases.json".into(),
+      &json!({"version":1,"resources":[],"sessions":[id],"announced":true}),
     )?);
   }
   let mut names = BTreeSet::new();
@@ -1178,11 +1171,11 @@ fn rewritten(name: String, value: &impl Serialize) -> Result<OwnedFile, Error> {
   Ok(OwnedFile { name, data: FileData::Rewritten(bytes) })
 }
 #[derive(Default)]
-struct BlobHash {
+struct ResourceHash {
   digest: Sha256,
   prefix: Vec<u8>,
 }
-impl Write for BlobHash {
+impl Write for ResourceHash {
   fn write(&mut self, data: &[u8]) -> io::Result<usize> {
     let prefix = 512usize.saturating_sub(self.prefix.len()).min(data.len());
     self.prefix.extend_from_slice(&data[..prefix]);

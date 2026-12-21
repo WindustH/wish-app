@@ -40,7 +40,7 @@ class AutoWorkspaceTests(ServerTestCase):
                          (0, workspace + '\n'))
         text = [m['content'] for m in self.upstream.requests[-1]['messages'] if m['role']=='tool'][-1]
         self.assertEqual(text.strip(), '$WISH_WORKSPACE')
-        code, text = self.run_command(sid, "wish blob mention '${WISH_WORKSPACE}/file.txt' --label Example")
+        code, text = self.run_command(sid, "wish library mention '${WISH_WORKSPACE}/file.txt' --label Example")
         self.assertEqual(code, 0, text)
         self.assertIn('Example', text)
         self.api('PUT', path + '/cwd', {'cwd':str(self.root)})

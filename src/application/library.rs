@@ -1,5 +1,5 @@
 //! Extract user attachment entries from message metadata, excluding temporary reply crops.
-use crate::storage::blobs::{is_blob_id, library::Entry};
+use crate::storage::resources::{is_resource_id, library::Entry};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 
@@ -16,7 +16,7 @@ pub(crate) fn attachments(metadata: &Value) -> BTreeMap<String, Entry> {
     .into_iter()
     .flatten()
     .filter_map(|attachment| {
-      let id = attachment["id"].as_str().filter(|id| is_blob_id(id) && !crops.contains(id))?;
+      let id = attachment["id"].as_str().filter(|id| is_resource_id(id) && !crops.contains(id))?;
       Some((
         id.into(),
         Entry {

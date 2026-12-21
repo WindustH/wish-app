@@ -50,12 +50,12 @@ class ScriptTests(ServerTestCase):
         info = self.api('GET', path)
         names = {t['name'] for t in info['status']['config']['tools']}
         self.assertIn('script', names)
-        self.assertFalse(names & {'shell','blob','task'})
+        self.assertFalse(names & {'shell','library','task'})
         root = self.root/'data'/'workspaces'/sid
         result = self.script(sid, '''
             assert(typeof process === 'undefined' && typeof fetch === 'undefined');
-            assert(wish.commands().includes('blob') && !wish.commands().includes('shell'));
-            const list = await wish.load('blob')({action:'list'});
+            assert(wish.commands().includes('library') && !wish.commands().includes('shell'));
+            const list = await wish.load('library')({action:'list'});
             console.log(list.total);
             fs.mkdir('src/inner'); fs.write('src/a.txt','one\\ntwo\\n');
             fs.append('src/a.txt','three');
@@ -78,16 +78,16 @@ class ScriptTests(ServerTestCase):
         info=self.api('PUT',path+'/tools',{'shell':True})
         names={t['name'] for t in info['status']['config']['tools']}
         self.assertIn('shell',names); self.assertNotIn('script',names)
-        info=self.api('PUT',path+'/tools',{'shell':False,'blob_delivery':'tool'})
-        self.assertIn('blob',{t['name'] for t in info['status']['config']['tools']})
-        self.assertNotIn('blob', self.script(sid,'return wish.commands()')['result'])
+        info=self.api('PUT',path+'/tools',{'shell':False,'library_delivery':'tool'})
+        self.assertIn('library',{t['name'] for t in info['status']['config']['tools']})
+        self.assertNotIn('library', self.script(sid,'return wish.commands()')['result'])
 
     def test_explicit_mcp_and_skill_grants_without_shell(self):
         self.configure_mcp({'fake': self.stdio_mcp(), 'off': self.stdio_mcp(enabled=False)})
         self.write_skill(self.root / 'skills' / 'manual', 'name: manual\ndescription: Formatting notes.', 'Example rules.', ['notes.txt'])
         sid = self.create(model='preempt-tools')
         path = '/api/sessions/' + sid + '/tools'
-        perms = dict(blobs=0, shell=7, workspace=0, directories=[])
+        perms = dict(resources=0, shell=7, workspace=0, directories=[])
         def grant(**changes):
             perms.update(changes)
             self.api('PUT', path, {'script_permissions': perms})
@@ -160,7 +160,7 @@ class ScriptTests(ServerTestCase):
         host=self.root/'granted';host.mkdir(); (host/'ok').write_text('good')
         settings=self.api('GET','/api/config')
         perms=settings['config']['defaults']['tools']['script_permissions']
-        self.assertEqual(perms,dict(blobs=7,shell=7,workspace=63,mcp=False,skills=False,directories=[]))
+        self.assertEqual(perms,dict(resources=7,shell=7,workspace=63,mcp=False,skills=False,directories=[]))
         perms['directories'].append({'path':str(host),'permissions':7})
         self.api('PUT','/api/config',settings)
         sid=self.create(model='preempt-tools')
@@ -198,21 +198,21 @@ class ScriptTests(ServerTestCase):
         self.assertEqual(self.script(sid,'return 2+3')['result'],5)
         self.assertIn('permission denied',self.request_tool(sid,'perceive',path=str(secret)))
 
-    def test_read_only_blobs_and_grant_masks(self):
+    def test_read_only_resources_and_grant_masks(self):
         sid=self.create(model='preempt-tools');path='/api/sessions/'+sid
-        req=self.operator_request('POST',path+'/blobs',b'payload',{'Content-Type':'application/octet-stream','Authorization':'Bearer test-secret'})
+        req=self.operator_request('POST',path+'/resources',b'payload',{'Content-Type':'application/octet-stream','Authorization':'Bearer test-secret'})
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req) as response:
             key=json.load(response)['id']
-        result=self.script(sid,"const b=fs.list('/blobs'); return [b.length,fs.readText(b[0].path)]")
+        result=self.script(sid,"const b=fs.list('/resources'); return [b.length,fs.readText(b[0].path)]")
         self.assertEqual(result['result'],[1,'payload'])
-        code="fs.remove('/blobs/"+key+"')"
+        code="fs.remove('/resources/"+key+"')"
         self.assertIn('permission denied',self.request_tool(sid,'script',code=code))
-        self.assertIn('permission denied',self.request_tool(sid,'script',code="await wish.call('blob',{action:'add',path:'/etc/passwd'})"))
-        self.assertIn('permission denied',self.request_tool(sid,'script',code="await wish.call('blob',{action:'link',path:'/etc/passwd'})"))
-        perms=dict(blobs=3,shell=0,workspace=8,directories=[])
+        self.assertIn('permission denied',self.request_tool(sid,'script',code="await wish.call('library',{action:'add',path:'/etc/passwd'})"))
+        self.assertIn('permission denied',self.request_tool(sid,'script',code="await wish.call('library',{action:'link',path:'/etc/passwd'})"))
+        perms=dict(resources=3,shell=0,workspace=8,directories=[])
         self.api('PUT',path+'/tools',{'script_permissions':perms})
         self.script(sid,"fs.writeText('x','okay')")
-        for op in ["fs.read('x')", "fs.write('x','no')", "fs.remove('x')", "fs.list('.')", "rg('payload','/blobs')", "fs.list('/shell')"]:
+        for op in ["fs.read('x')", "fs.write('x','no')", "fs.remove('x')", "fs.list('.')", "rg('payload','/resources')", "fs.list('/shell')"]:
             self.assertIn('permission denied',self.request_tool(sid,'script',code=op),op)
         perms.update(workspace=63)
         self.api('PUT',path+'/tools',{'script_permissions':perms})

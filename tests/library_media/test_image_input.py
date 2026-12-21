@@ -32,10 +32,10 @@ class ModelImageInputTests(LibraryTestCase):
                 user = next(entry['message']['User'] for entry in entries if 'User' in entry['message'])
                 reference = next(block['ImageRef'] for block in user['content'] if 'ImageRef' in block)
                 self.assertNotIn('data_base64', json.dumps(user))
-                directory = h.root / 'data/blobs' / sid
+                directory = h.root / 'data/resources' / sid
                 self.assertEqual((directory / original_id).read_bytes(), original)
-                prepared = (directory / reference['blob_id']).read_bytes()
-                self.assertEqual(hashlib.sha256(prepared).hexdigest(), reference['blob_id'])
+                prepared = (directory / reference['resource_id']).read_bytes()
+                self.assertEqual(hashlib.sha256(prepared).hexdigest(), reference['resource_id'])
                 self.assertLessEqual(len(prepared), 2 * 1024 * 1024)
                 decoded = Image.open(io.BytesIO(prepared))
                 self.assertLessEqual(max(decoded.size), 2048)
@@ -48,7 +48,7 @@ class ModelImageInputTests(LibraryTestCase):
                 h.stop()
                 h.start()
                 self.assertEqual(h.api('GET', f'/api/sessions/{sid}/context/inspect')['request'], before)
-                self.assertEqual((directory / reference['blob_id']).read_bytes(), prepared)
+                self.assertEqual((directory / reference['resource_id']).read_bytes(), prepared)
                 h.api('POST', f'/api/sessions/{sid}/input', {'text': 'look again'}, expected=202)
                 h.wait_finished(sid, drain_queue=True, timeout=20)
                 self.assertIn(encoded_image, json.dumps(h.upstream.requests[-1]))

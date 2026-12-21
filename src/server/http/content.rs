@@ -1,7 +1,7 @@
 //! Attachment and user-input HTTP adapters.
 use crate::application::{
   app::App,
-  attachments::{self, Blob, BlobMetadata},
+  attachments::{self, Resource, ResourceMetadata},
   session_commands,
 };
 use crate::server::error::ApiError;
@@ -38,7 +38,7 @@ pub async fn list(
   State(app): State<Arc<App>>,
   Path(id): Path<String>,
   Query(query): Query<LibraryQuery>,
-) -> Result<Json<crate::storage::blobs::catalog::Page>, ApiError> {
+) -> Result<Json<crate::storage::resources::catalog::Page>, ApiError> {
   let start = usize::try_from(query.start)
     .map_err(|_| crate::application::error::ApplicationError::invalid("start is too large"))?;
   Ok(Json(
@@ -48,8 +48,8 @@ pub async fn list(
 pub async fn create_folder(
   State(app): State<Arc<App>>,
   Path(id): Path<String>,
-  Json(input): Json<crate::storage::blobs::library::FolderInput>,
-) -> Result<Json<crate::storage::blobs::library::Folder>, ApiError> {
+  Json(input): Json<crate::storage::resources::library::FolderInput>,
+) -> Result<Json<crate::storage::resources::library::Folder>, ApiError> {
   Ok(Json(attachments::create_folder(&app, &id, input).await?))
 }
 #[derive(serde::Deserialize)]
@@ -61,7 +61,7 @@ pub async fn rename_folder(
   State(app): State<Arc<App>>,
   Path((id, folder)): Path<(String, String)>,
   Json(input): Json<FolderName>,
-) -> Result<Json<crate::storage::blobs::library::Folder>, ApiError> {
+) -> Result<Json<crate::storage::resources::library::Folder>, ApiError> {
   Ok(Json(attachments::rename_folder(&app, &id, folder, input.name).await?))
 }
 pub async fn delete_folder(
@@ -74,7 +74,7 @@ pub async fn delete_folder(
 pub async fn move_library_items(
   State(app): State<Arc<App>>,
   Path(id): Path<String>,
-  Json(input): Json<crate::storage::blobs::library::FolderMove>,
+  Json(input): Json<crate::storage::resources::library::FolderMove>,
 ) -> Result<Json<Value>, ApiError> {
   attachments::move_library_items(&app, &id, input).await?;
   Ok(Json(serde_json::json!({"moved":true})))
@@ -88,10 +88,10 @@ pub async fn batch_library(
 }
 pub async fn update_library(
   State(app): State<Arc<App>>,
-  Path((id, blob)): Path<(String, String)>,
-  Json(patch): Json<crate::storage::blobs::library::Patch>,
-) -> Result<Json<crate::storage::blobs::library::Entry>, ApiError> {
-  Ok(Json(attachments::update_library(&app, &id, &blob, patch).await?))
+  Path((id, resource)): Path<(String, String)>,
+  Json(patch): Json<crate::storage::resources::library::Patch>,
+) -> Result<Json<crate::storage::resources::library::Entry>, ApiError> {
+  Ok(Json(attachments::update_library(&app, &id, &resource, patch).await?))
 }
 pub async fn cleanup_library(
   State(app): State<Arc<App>>,
@@ -102,9 +102,9 @@ pub async fn cleanup_library(
 }
 pub async fn delete(
   State(app): State<Arc<App>>,
-  Path((id, blob)): Path<(String, String)>,
+  Path((id, resource)): Path<(String, String)>,
 ) -> Result<Json<Value>, ApiError> {
-  attachments::delete(&app, &id, &blob).await?;
+  attachments::delete(&app, &id, &resource).await?;
   Ok(Json(serde_json::json!({"deleted":true})))
 }
 pub async fn upload(
@@ -112,7 +112,7 @@ pub async fn upload(
   Path(id): Path<String>,
   Query(query): Query<UploadQuery>,
   body: Body,
-) -> Result<Json<Blob>, ApiError> {
+) -> Result<Json<Resource>, ApiError> {
   Ok(Json(
     attachments::upload_published(
       &app,
@@ -128,13 +128,13 @@ pub async fn upload(
 }
 pub async fn download(
   State(app): State<Arc<App>>,
-  Path((id, blob)): Path<(String, String)>,
+  Path((id, resource)): Path<(String, String)>,
   request: HeaderMap,
 ) -> Result<axum::response::Response, ApiError> {
-  serve_file(attachments::open(&app, &id, &blob).await?, request).await
+  serve_file(attachments::open(&app, &id, &resource).await?, request).await
 }
 pub(super) async fn serve_file(
-  opened: attachments::BlobReader,
+  opened: attachments::ResourceReader,
   request: HeaderMap,
 ) -> Result<axum::response::Response, ApiError> {
   use axum::{body::Body, response::IntoResponse};
@@ -176,11 +176,11 @@ pub(super) async fn serve_file(
   };
   headers.insert(header::CONTENT_LENGTH, (end - start).to_string().parse().unwrap());
   match opened.content {
-    attachments::BlobContent::Bytes(bytes) => {
+    attachments::ResourceContent::Bytes(bytes) => {
       let slice = bytes[start as usize..end as usize].to_vec();
       Ok((status, headers, Body::from(slice)).into_response())
     }
-    attachments::BlobContent::File(mut file) => {
+    attachments::ResourceContent::File(mut file) => {
       file
         .seek(std::io::SeekFrom::Start(start))
         .await
@@ -193,7 +193,10 @@ pub(super) async fn serve_file(
           let mut chunk = vec![0u8; remaining.min(64 * 1024) as usize];
           let read = file.read(&mut chunk).await?;
           if read == 0 {
-            return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "blob truncated"));
+            return Err(std::io::Error::new(
+              std::io::ErrorKind::UnexpectedEof,
+              "resource truncated",
+            ));
           }
           chunk.truncate(read);
           Ok(Some((chunk, (file, remaining - read as u64))))
@@ -217,9 +220,9 @@ pub(super) fn byte_range(value: &str, length: u64) -> Option<(u64, u64)> {
 }
 pub async fn metadata(
   State(app): State<Arc<App>>,
-  Path((id, blob)): Path<(String, String)>,
-) -> Result<Json<BlobMetadata>, ApiError> {
-  Ok(Json(attachments::metadata(&app, &id, &blob).await?))
+  Path((id, resource)): Path<(String, String)>,
+) -> Result<Json<ResourceMetadata>, ApiError> {
+  Ok(Json(attachments::metadata(&app, &id, &resource).await?))
 }
 pub(super) async fn input(
   State(app): State<Arc<App>>,
@@ -234,7 +237,7 @@ pub async fn upload_draft(
   State(app): State<Arc<App>>,
   Path(id): Path<String>,
   body: Body,
-) -> Result<Json<Blob>, ApiError> {
+) -> Result<Json<Resource>, ApiError> {
   Ok(Json(attachments::upload_draft_stream(&app, &id, body.into_data_stream()).await?))
 }
 
@@ -249,6 +252,6 @@ pub async fn link(
   State(app): State<Arc<App>>,
   Path(id): Path<String>,
   Json(input): Json<LocalFile>,
-) -> Result<Json<Blob>, ApiError> {
+) -> Result<Json<Resource>, ApiError> {
   Ok(Json(attachments::link(&app, &id, &input.path, input.temporary).await?))
 }

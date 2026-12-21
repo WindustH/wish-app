@@ -53,7 +53,7 @@ impl SessionCache {
     state.active.insert(id.to_owned(), slot.clone());
     Some(slot)
   }
-  /// Only releases cache ownership. Persisted history, blobs and task captures stay intact.
+  /// Only releases cache ownership. Persisted history, resources and task captures stay intact.
   pub(in crate::application) async fn reap(&self, now: u64) {
     use std::sync::atomic::Ordering;
     let mut state = self.state.write().await;

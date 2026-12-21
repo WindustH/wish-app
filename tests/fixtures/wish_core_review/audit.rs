@@ -1,5 +1,5 @@
 pub(super) async fn run(root: std::path::PathBuf) {
-  use crate::{protocol::{ContentBlock, Message}, storage::blobs};
+  use crate::{protocol::{ContentBlock, Message}, storage::resources};
   use std::sync::Arc;
   use super::model_images::{InputKinds, InputProjection, MediaStore, project_inputs};
   let config: super::config::Config = serde_json::from_value(serde_json::json!({"providers":{"mock":{
@@ -14,12 +14,12 @@ pub(super) async fn run(root: std::path::PathBuf) {
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aN1sAAAAASUVORK5CYII="
   ).unwrap();
   bytes.resize(crate::utils::model_image::MAX_OUTPUT_BYTES, 0);
-  let id = blobs::blob_id(&bytes);
-  blobs::save_input_bytes(&db, "source", &directory, &bytes).unwrap();
-  let store = MediaStore { management: db.clone(), owner: "source".into(), blob_dir: directory.clone() };
+  let id = resources::resource_id(&bytes);
+  resources::save_input_bytes(&db, "source", &directory, &bytes).unwrap();
+  let store = MediaStore { management: db.clone(), owner: "source".into(), resource_dir: directory.clone() };
   let original: Vec<_> = (0..12).map(|index| Message::User {
     metadata: serde_json::json!({"index":index}),
-    content: vec![ContentBlock::ImageRef { blob_id: id.clone(), mime_type: "image/png".into(), byte_count: bytes.len(), dimensions: None }],
+    content: vec![ContentBlock::ImageRef { resource_id: id.clone(), mime_type: "image/png".into(), byte_count: bytes.len(), dimensions: None }],
   }).collect();
   let mut messages = original.clone();
   let (included, deliveries) = project_inputs(&provider, "fixture", &store, InputKinds::default(), &mut messages, InputProjection::CountTokens).await.unwrap();
@@ -44,22 +44,22 @@ pub(super) async fn run(root: std::path::PathBuf) {
   let mut unsupported = original.clone();
   assert!(!project_inputs(&provider, "fixture", &store, InputKinds { images: true, ..Default::default() }, &mut unsupported, InputProjection::CountTokens).await.unwrap().0.images);
   assert!(!serde_json::to_string(&unsupported).unwrap().contains("data_base64"));
-  assert!(blobs::catalog::contains(&db, "source", &id).unwrap());
+  assert!(resources::catalog::contains(&db, "source", &id).unwrap());
   // A single-item check does not open a corrupt unrelated Library or descriptor.
   std::fs::write(directory.join(".library.json"), "invalid").unwrap();
   std::fs::write(directory.join(format!("{}.json", "a".repeat(64))), "invalid").unwrap();
-  assert!(blobs::catalog::contains(&db, "source", &id).unwrap());
-  assert!(!blobs::catalog::contains(&db, "source", &"a".repeat(64)).unwrap());
-  assert!(!blobs::catalog::contains(&db, "source", "../../outside").unwrap());
+  assert!(resources::catalog::contains(&db, "source", &id).unwrap());
+  assert!(!resources::catalog::contains(&db, "source", &"a".repeat(64)).unwrap());
+  assert!(!resources::catalog::contains(&db, "source", "../../outside").unwrap());
   // Visibility persists across repeat imports and is scoped to the owner, not the hash.
-  blobs::library::record_upload(&db, "source", &id, Some("old.png".into()), false).unwrap();
-  assert!(blobs::library::item(&db, "source", &id).unwrap().0.visible);
-  blobs::library::update(&db, "source", &id, blobs::library::Patch { visible: Some(false), ..Default::default() }).unwrap();
-  blobs::save_input_bytes(&db, "source", &directory, &bytes).unwrap();
-  blobs::save_input_bytes(&db, "other", &root.join("other"), &bytes).unwrap();
-  blobs::library::record_upload(&db, "other", &id, None, false).unwrap();
-  assert!(blobs::library::item(&db, "other", &id).unwrap().0.visible);
-  assert!(!blobs::library::item(&db, "source", &id).unwrap().0.visible);
+  resources::library::record_upload(&db, "source", &id, Some("old.png".into()), false).unwrap();
+  assert!(resources::library::item(&db, "source", &id).unwrap().0.visible);
+  resources::library::update(&db, "source", &id, resources::library::Patch { visible: Some(false), ..Default::default() }).unwrap();
+  resources::save_input_bytes(&db, "source", &directory, &bytes).unwrap();
+  resources::save_input_bytes(&db, "other", &root.join("other"), &bytes).unwrap();
+  resources::library::record_upload(&db, "other", &id, None, false).unwrap();
+  assert!(resources::library::item(&db, "other", &id).unwrap().0.visible);
+  assert!(!resources::library::item(&db, "source", &id).unwrap().0.visible);
   crate::session::review_reply_queries();
 }
 
@@ -100,14 +100,14 @@ pub(super) async fn runtime(root: std::path::PathBuf) {
     let bytes = base64::engine::general_purpose::STANDARD.decode(
       "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aN1sAAAAASUVORK5CYII="
     ).unwrap();
-    let id = crate::storage::blobs::blob_id(&bytes);
-    let directory = root.join("data/blobs").join(slot.get_descriptor().id);
+    let id = crate::storage::resources::resource_id(&bytes);
+    let directory = root.join("data/resources").join(slot.get_descriptor().id);
     let path = directory.join(&id);
     let name = CString::new(path.as_os_str().as_bytes()).unwrap();
     assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
     let mut request = slot.session.lock().await.build_request().unwrap();
     request.conversation.push(Message::User { metadata: json!(null), content: vec![ContentBlock::ImageRef {
-      blob_id: id, mime_type: "image/png".into(), byte_count: bytes.len(), dimensions: None,
+      resource_id: id, mime_type: "image/png".into(), byte_count: bytes.len(), dimensions: None,
     }] });
     let model = slot.make_model(app.get_provider("mock").unwrap());
     tokio::time::timeout(Duration::from_millis(500), model.validate_request(&request)).await.unwrap().unwrap();

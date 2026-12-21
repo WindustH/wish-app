@@ -55,7 +55,7 @@ pub async fn session_storage(app: Arc<App>) -> Result<Value, ApplicationError> {
       let status = &record["status"];
       let Some(id) = session["id"].as_str() else { continue };
       let stored = usage.get(&hex::encode(id.as_bytes())).cloned().unwrap_or_default();
-      let attachments = size(&data_dir.blobs(id)).map_err(ApplicationError::internal)?;
+      let attachments = size(&data_dir.resources(id)).map_err(ApplicationError::internal)?;
       let shell = size(&data_dir.shell(id)).map_err(ApplicationError::internal)?;
       let workspace = if session["has_workspace"] == true && !data_dir.workspace_root().is_symlink() && !data_dir.workspace(id).is_symlink() {
         size(&data_dir.workspace(id)).map_err(ApplicationError::internal)?
@@ -94,15 +94,15 @@ pub async fn storage(app: Arc<App>) -> Result<Value, ApplicationError> {
   let limit = app.config_file.lock().await.config.usage.stream_sample_limit;
   blocking(move || {
     let measure = |path: &Path| size(path).map_err(ApplicationError::internal);
-    let (blobs, executions) = (measure(&data_dir.blob_root())?, measure(&data_dir.shell_root())?);
+    let (resources, executions) = (measure(&data_dir.resource_root())?, measure(&data_dir.shell_root())?);
     let (data, service) =
       (database_size(&data_dir.database()).map_err(ApplicationError::internal)?, database_size(&data_dir.management_database()).map_err(ApplicationError::internal)?);
     let archives=measure(&data_dir.packages(false))?;
     let workspaces = if data_dir.workspace_root().is_symlink() { 0 } else { measure(&data_dir.workspace_root())? };
-    let total = blobs + executions + data + service + archives + workspaces;
+    let total = resources + executions + data + service + archives + workspaces;
     Ok(json!({
-      "bytes": {"total": total, "archives":archives,"workspaces":workspaces, "blobs": blobs, "executions": executions, "session_data": data, "service_data": service},
-      "counts": {"executions": null, "blobs": null, "image_jobs": null, "context_generations": null},
+      "bytes": {"total": total, "archives":archives,"workspaces":workspaces, "resources": resources, "executions": executions, "session_data": data, "service_data": service},
+      "counts": {"executions": null, "resources": null, "image_jobs": null, "context_generations": null},
       "stream_samples": {"count": management.stream_sample_count()?, "limit": limit},
       "leftover_usage": management.leftover_usage()?,
     }))

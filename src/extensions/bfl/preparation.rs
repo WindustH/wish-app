@@ -6,7 +6,7 @@ pub(crate) fn validate(
   mask: Option<&ReferenceImage>,
 ) -> Result<(), String> {
   let [ReferenceInput::Inline(source)] = images else {
-    return Err("Fill requires one local image blob".into());
+    return Err("Fill requires one local image resource".into());
   };
   let source = decode(source, false)?;
   if let Some(mask) = mask {

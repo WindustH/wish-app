@@ -205,14 +205,14 @@ class TreeDeletionTests(ServerTestCase):
             self.assertEqual(db.execute('SELECT id FROM session_releases').fetchall(),[(first,)])
             db.execute('DROP TRIGGER retain_one')
         self.stop()
-        marker=self.root/'data/blobs'/first/'interrupted-cleanup'
+        marker=self.root/'data/resources'/first/'interrupted-cleanup'
         marker.parent.mkdir(parents=True,exist_ok=True); marker.write_text('fixture')
         self.start(); self.assertFalse(marker.exists()); self.assert_no_zip()
         with self.management() as db: self.assertEqual(db.execute('SELECT count(*) FROM session_releases').fetchone()[0],0)
 
     def test_preview_keeps_cold_members_closed_and_overlapping_confirmations_serialize(self):
         p=self.member('P'); a=self.member('A',p); c=self.member('C',a)
-        self.stop(); directory=self.root/'data/blobs'/c
+        self.stop(); directory=self.root/'data/resources'/c
         catalog=directory/'.library.json'; catalog.unlink(missing_ok=True)
         self.start(); outer=self.preview(p); inner=self.preview(a)
         self.assertFalse(catalog.exists())

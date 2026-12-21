@@ -60,7 +60,7 @@ impl Submission {
         let receipt = if let Some(raw) = &input.request_id {
           let id = Uuid::parse_str(raw)
             .map_err(|_| ApplicationError::invalid("request_id must be a UUID"))?;
-          let digest = crate::storage::blobs::blob_id(
+          let digest = crate::storage::resources::resource_id(
             &serde_json::to_vec(&input).map_err(ApplicationError::internal)?,
           );
           Some((id, digest))

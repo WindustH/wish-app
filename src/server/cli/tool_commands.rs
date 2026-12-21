@@ -26,8 +26,8 @@ async fn execute(command: &str, name: &str, mut args: Vec<String>) -> Result<(),
         include_str!("help/browser.txt")
       } else if name == "elicit" {
         include_str!("help/elicit.txt")
-      } else if name == "blob" {
-        include_str!("help/blob.txt")
+      } else if name == "library" {
+        include_str!("help/library.txt")
       } else if name.starts_with("history_") {
         include_str!("help/history.txt")
       } else {

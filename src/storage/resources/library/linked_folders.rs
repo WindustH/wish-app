@@ -138,7 +138,7 @@ pub fn list(
     let linked_id = resolved
       .to_str()
       .filter(|_| metadata.is_file())
-      .map(crate::storage::blobs::linked::id_for_path);
+      .map(crate::storage::resources::linked::id_for_path);
     let alias = folder.aliases.get(&child_path).cloned();
     children.insert(
       name.clone(),
@@ -163,12 +163,12 @@ pub fn list(
   }
   let next = more.then(|| children.last_key_value().map(|(name, _)| name.clone())).flatten();
   let file_ids: Vec<String> = children.values().filter_map(|(_, id)| id.clone()).collect();
-  let blob_names = management.blob_display_names(owner, &file_ids)?;
+  let resource_names = management.resource_display_names(owner, &file_ids)?;
   let items = children
     .into_values()
     .map(|(mut child, linked_id)| {
       if let Some(id) = linked_id
-        && let Some(name) = blob_names.get(&id)
+        && let Some(name) = resource_names.get(&id)
       {
         child.display_name = Some(name.clone());
       }
@@ -191,11 +191,11 @@ pub fn rename(
   }
   let folder = folder(management, owner, id)?;
   let path = resolve(&folder, relative)?;
-  let linked_blob_id = if path.is_file() {
+  let linked_resource_id = if path.is_file() {
     let path = path.to_str().ok_or_else(|| RepositoryError::invalid("path must be UTF-8"))?;
-    Some(crate::storage::blobs::linked::id_for_path(path))
+    Some(crate::storage::resources::linked::id_for_path(path))
   } else {
     None
   };
-  management.rename_linked_folder_child(owner, id, relative, name, linked_blob_id.as_deref())
+  management.rename_linked_folder_child(owner, id, relative, name, linked_resource_id.as_deref())
 }

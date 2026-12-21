@@ -17,12 +17,12 @@ class WishLibraryFolderTests(ServerTestCase):
         return self.api('POST', self.base + '/library/folders', {'name': name, 'parent': parent})['id']
 
     def upload(self, data):
-        req = self.operator_request('POST', self.base + '/blobs', data, {'Authorization': 'Bearer test-secret'})
+        req = self.operator_request('POST', self.base + '/resources', data, {'Authorization': 'Bearer test-secret'})
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req) as response:
             return json.load(response)['id']
 
     def page(self, folder='/', **query):
-        return self.api('GET', self.base + '/blobs?' + urlencode({'folder': folder, **query}))
+        return self.api('GET', self.base + '/resources?' + urlencode({'folder': folder, **query}))
 
     def move(self, ids, folder, expected=200):
         return self.api('POST', self.base + '/library/move', {'ids': ids, 'folder': folder}, expected=expected)
@@ -32,7 +32,7 @@ class WishLibraryFolderTests(ServerTestCase):
         files = [self.upload(f'file {i}'.encode()) for i in range(3)]
         folder = self.folder('课件')
         nested = self.folder('第一章', folder)
-        h.api('PATCH', self.base + '/blobs/' + files[0] + '/library', {'pinned': True})
+        h.api('PATCH', self.base + '/resources/' + files[0] + '/library', {'pinned': True})
         self.move(files[:2], nested)
         self.assertEqual([x['id'] for x in self.page()['items']], files[2:])
         page = self.page(nested, limit=1)
@@ -42,14 +42,14 @@ class WishLibraryFolderTests(ServerTestCase):
         self.assertEqual(page['items'][0]['folder'], nested)
         self.assertEqual({x['id'] for x in page['folders']}, {folder, nested})
         self.assertEqual(self.page(nested, start=1)['items'][0]['id'], files[1])
-        self.assertEqual(h.api('GET', self.base + '/blobs')['total'], 3, 'unscoped callers still see all files')
-        h.api('PATCH', self.base + '/blobs/' + files[1] + '/library', {'visible': False})
+        self.assertEqual(h.api('GET', self.base + '/resources')['total'], 3, 'unscoped callers still see all files')
+        h.api('PATCH', self.base + '/resources/' + files[1] + '/library', {'visible': False})
         self.assertEqual(self.page(nested)['total'], 1)
         self.assertEqual(self.page(nested, include_hidden='true')['total'], 2)
         h.stop(); h.start()
         self.assertEqual(self.page(nested)['items'][0]['folder'], nested)
         fork = h.api('POST', self.base + '/fork', expected=201)['session']['id']
-        inherited = h.api('GET', f'/api/sessions/{fork}/blobs?folder={nested}')
+        inherited = h.api('GET', f'/api/sessions/{fork}/resources?folder={nested}')
         self.assertEqual(inherited['folders'], self.page(nested)['folders'])
         self.assertEqual(inherited['items'][0]['id'], files[0])
         self.assertTrue(inherited['items'][0]['pinned'])
@@ -85,16 +85,16 @@ class WishLibraryFolderTests(ServerTestCase):
         h = self
         source = h.root / 'external.txt'
         source.write_text('source stays here')
-        linked = h.api('POST', self.base + '/blobs/link', {'path': str(source)})['id']
+        linked = h.api('POST', self.base + '/resources/link', {'path': str(source)})['id']
         folder = self.folder('Documents')
         self.move([linked], folder)
         self.assertEqual(source.read_text(), 'source stays here')
         self.assertEqual(self.page(folder)['items'][0]['local_path'], str(source))
         other = h.create()
-        h.api('GET', f'/api/sessions/{other}/blobs?folder={folder}', expected=404)
+        h.api('GET', f'/api/sessions/{other}/resources?folder={folder}', expected=404)
         h.api('POST', f'/api/sessions/{other}/library/move', {'ids': [linked], 'folder': None}, expected=404)
         h.api('DELETE', f'/api/sessions/{other}/library/folders/{folder}', expected=404)
         h.api('POST', self.base + '/library/move', {'ids': [linked], 'folder': None}, auth=False, expected=401)
-        h.api('DELETE', self.base + '/blobs/' + linked)
+        h.api('DELETE', self.base + '/resources/' + linked)
         h.api('DELETE', self.base + '/library/folders/' + folder)
         self.assertTrue(source.exists())

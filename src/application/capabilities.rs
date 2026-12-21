@@ -78,9 +78,9 @@ tool_settings! {
 
   /// Session files, enabled for older records that predate this switch.
   #[serde(default = "enabled_by_default")]
-  pub blob: bool,
+  pub library: bool,
   #[serde(default = "command_delivery")]
-  pub blob_delivery: ToolDelivery,
+  pub library_delivery: ToolDelivery,
 
   #[serde(default = "enabled_by_default")]
   pub history_search: bool,
@@ -138,7 +138,7 @@ impl ToolSwitches {
       Capability::Perceive => true,
       Capability::Context => self.context && super::script::AVAILABLE,
       Capability::Script => !self.shell && super::script::AVAILABLE,
-      Capability::Blob => self.blob,
+      Capability::Library => self.library,
       Capability::History => self.history_search,
       Capability::Shell | Capability::Task => self.shell,
       Capability::Sessions => self.sessions,
@@ -165,7 +165,7 @@ impl ToolSwitches {
       Capability::History => self.history_search_delivery,
       Capability::Sessions => self.sessions_delivery,
       Capability::Task => self.task_delivery,
-      Capability::Blob => self.blob_delivery,
+      Capability::Library => self.library_delivery,
       Capability::Browser => self.browser_delivery,
       Capability::AskUser => self.ask_user_delivery,
       Capability::Elicit => self.elicit_delivery,

@@ -3,7 +3,7 @@
 use super::error::{ApplicationError, blocking};
 use crate::{
   session::ToolOutcome,
-  storage::{blobs, management::ManagementStore},
+  storage::{management::ManagementStore, resources},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -36,7 +36,7 @@ static OPEN: LazyLock<Mutex<BTreeMap<PathBuf, Weak<Aliases>>>> = LazyLock::new(D
 #[serde(deny_unknown_fields)]
 struct Names {
   version: u8,
-  blobs: Vec<String>,
+  resources: Vec<String>,
   sessions: Vec<String>,
   #[serde(default)]
   announced: bool,
@@ -67,15 +67,16 @@ impl Aliases {
     {
       Ok(bytes) => serde_json::from_slice(&bytes).map_err(ApplicationError::internal)?,
       Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-        Names { version: 1, blobs: vec![], sessions: vec![owner.clone()], announced: false }
+        Names { version: 1, resources: vec![], sessions: vec![owner.clone()], announced: false }
       }
       Err(error) => return Err(ApplicationError::internal(error)),
     };
     if names.version != 1
       || names.sessions.first() != Some(&owner)
-      || names.blobs.iter().any(|id| !blobs::is_blob_id(id))
+      || names.resources.iter().any(|id| !resources::is_resource_id(id))
       || names.sessions.iter().any(|id| uuid::Uuid::parse_str(id).is_err())
-      || names.blobs.iter().collect::<std::collections::BTreeSet<_>>().len() != names.blobs.len()
+      || names.resources.iter().collect::<std::collections::BTreeSet<_>>().len()
+        != names.resources.len()
       || names.sessions.iter().collect::<std::collections::BTreeSet<_>>().len()
         != names.sessions.len()
     {
@@ -128,9 +129,9 @@ impl Aliases {
   }
   fn publish(&self, names: &Names) {
     let mut env = self.environment.write().unwrap();
-    env.insert("WISH_BLOB_ROOT".into(), self.directory.to_string_lossy().into_owned());
-    for (i, id) in names.blobs.iter().enumerate() {
-      env.insert(format!("WISH_BLOB_ID_{}", ordinal(i)), id.clone());
+    env.insert("WISH_RESOURCE_ROOT".into(), self.directory.to_string_lossy().into_owned());
+    for (i, id) in names.resources.iter().enumerate() {
+      env.insert(format!("WISH_RESOURCE_ID_{}", ordinal(i)), id.clone());
     }
     for (i, id) in names.sessions.iter().enumerate() {
       env.insert(format!("WISH_SESSION_ID_{}", ordinal(i)), id.clone());
@@ -142,16 +143,16 @@ impl Aliases {
     source: &Aliases,
     management: &ManagementStore,
   ) -> Result<(), ApplicationError> {
-    let copied = management.inherit_owner_blobs(&source.owner, &self.owner)?;
-    let ids: Vec<String> = copied.iter().map(|b| b.blob_id.clone()).collect();
+    let copied = management.inherit_owner_resources(&source.owner, &self.owner)?;
+    let ids: Vec<String> = copied.iter().map(|b| b.resource_id.clone()).collect();
     source.register(&ids, &[])?;
     let mut inherited = source.names.lock().unwrap().clone();
     let mut names = self.names.lock().unwrap();
     inherited.sessions[0] = names.sessions[0].clone();
     inherited.announced = names.announced;
-    for blob in &copied {
-      if blob.kind == crate::storage::management::blobs::BlobKind::File {
-        self.copy_file_bytes(source, &blob.blob_id)?;
+    for resource in &copied {
+      if resource.kind == crate::storage::management::resources::ResourceKind::File {
+        self.copy_file_bytes(source, &resource.resource_id)?;
       }
     }
     self.save(&inherited)?;
@@ -160,7 +161,7 @@ impl Aliases {
     Ok(())
   }
   /// Share immutable stored bytes (hard-link when possible).
-  /// The recipient's blob variables must resolve to files in its own namespace.
+  /// The recipient's resource variables must resolve to files in its own namespace.
   fn copy_file_bytes(&self, source: &Aliases, id: &str) -> Result<bool, ApplicationError> {
     let from = source.directory.join(id);
     let to = self.directory.join(id);
@@ -177,16 +178,16 @@ impl Aliases {
     }
     Ok(false)
   }
-  fn copy_blob(
+  fn copy_resource(
     &self,
     source: &Aliases,
     management: &ManagementStore,
     id: &str,
   ) -> Result<bool, ApplicationError> {
-    let Some(record) = management.copy_blob_metadata(&source.owner, &self.owner, id)? else {
+    let Some(record) = management.copy_resource_metadata(&source.owner, &self.owner, id)? else {
       return Ok(false);
     };
-    if record.kind == crate::storage::management::blobs::BlobKind::File {
+    if record.kind == crate::storage::management::resources::ResourceKind::File {
       self.copy_file_bytes(source, id)?;
     }
     Ok(true)
@@ -200,24 +201,24 @@ impl Aliases {
   ) -> Result<String, ApplicationError> {
     let expanded = source.expand_with(text, false)?;
     let env = source.snapshot();
-    let mut blobs = Vec::new();
+    let mut resources = Vec::new();
     let mut sessions = Vec::new();
     for (key, value) in &env {
       if !expanded.contains(value) {
         continue;
       }
-      if key.starts_with("WISH_BLOB_ID_") && self.copy_blob(source, management, value)? {
-        blobs.push(value.clone());
+      if key.starts_with("WISH_RESOURCE_ID_") && self.copy_resource(source, management, value)? {
+        resources.push(value.clone());
       }
       if key.starts_with("WISH_SESSION_ID_") {
         sessions.push(value.clone());
       }
     }
-    self.register(&blobs, &sessions)?;
+    self.register(&resources, &sessions)?;
     // Only rewrite paths whose resource was actually copied. A root-only replacement
     // would silently redirect missing/unregistered sender files into our namespace.
     let mut expanded = expanded;
-    for id in &blobs {
+    for id in &resources {
       expanded = replace_path(
         &expanded,
         &source.directory.join(id).to_string_lossy(),
@@ -238,10 +239,10 @@ impl Aliases {
     };
     Ok(
       names
-        .blobs
+        .resources
         .into_iter()
         .enumerate()
-        .map(|(i, id)| (format!("WISH_BLOB_ID_{}", ordinal(i)), id))
+        .map(|(i, id)| (format!("WISH_RESOURCE_ID_{}", ordinal(i)), id))
         .collect(),
     )
   }
@@ -259,13 +260,16 @@ impl Aliases {
     *names = next;
     Ok(())
   }
-  pub fn blob(&self, id: &str) -> Result<String, ApplicationError> {
-    if !blobs::is_blob_id(id) {
-      return Err(ApplicationError::invalid("invalid blob id"));
+  pub fn resource(&self, id: &str) -> Result<String, ApplicationError> {
+    if !resources::is_resource_id(id) {
+      return Err(ApplicationError::invalid("invalid resource id"));
     }
     self.register(&[id.to_owned()], &[])?;
     let names = self.names.lock().unwrap();
-    Ok(format!("$WISH_BLOB_ID_{}", ordinal(names.blobs.iter().position(|v| v == id).unwrap())))
+    Ok(format!(
+      "$WISH_RESOURCE_ID_{}",
+      ordinal(names.resources.iter().position(|v| v == id).unwrap())
+    ))
   }
   pub fn session(&self, id: &str) -> Result<String, ApplicationError> {
     if uuid::Uuid::parse_str(id).is_err() {
@@ -280,14 +284,14 @@ impl Aliases {
   }
   pub(super) fn register(
     &self,
-    blobs: &[String],
+    resources: &[String],
     sessions: &[String],
   ) -> Result<(), ApplicationError> {
     let mut names = self.names.lock().unwrap();
     let mut next = names.clone();
-    for id in blobs {
-      if !next.blobs.contains(id) {
-        next.blobs.push(id.clone());
+    for id in resources {
+      if !next.resources.contains(id) {
+        next.resources.push(id.clone());
       }
     }
     for id in sessions {
@@ -295,7 +299,8 @@ impl Aliases {
         next.sessions.push(id.clone());
       }
     }
-    if next.blobs.len() == names.blobs.len() && next.sessions.len() == names.sessions.len() {
+    if next.resources.len() == names.resources.len() && next.sessions.len() == names.sessions.len()
+    {
       return Ok(());
     }
     self.save(&next)?;
@@ -382,15 +387,17 @@ impl Aliases {
     let env = self.snapshot();
     let known: HashSet<_> = env.values().map(String::as_str).collect();
     let mut seen = HashSet::new();
-    let mut blobs = Vec::new();
+    let mut resources = Vec::new();
     let mut sessions = Vec::new();
     for text in texts {
       for token in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-')) {
         if known.contains(token) || !seen.insert(token) {
           continue;
         }
-        if crate::storage::blobs::is_blob_id(token) && management.blob_exists(&self.owner, token)? {
-          blobs.push(token.to_owned());
+        if crate::storage::resources::is_resource_id(token)
+          && management.resource_exists(&self.owner, token)?
+        {
+          resources.push(token.to_owned());
         } else if uuid::Uuid::parse_str(token).is_ok() {
           sessions.push(token.to_owned());
         }
@@ -398,7 +405,7 @@ impl Aliases {
     }
     let sessions =
       if sessions.is_empty() { sessions } else { management.existing_sessions(&sessions)? };
-    self.register(&blobs, &sessions)
+    self.register(&resources, &sessions)
   }
 }
 
@@ -432,14 +439,16 @@ impl Shortener {
   fn new(env: BTreeMap<String, String>) -> Self {
     let reverse = env
       .iter()
-      .filter(|(name, _)| name.starts_with("WISH_BLOB_ID_") || name.starts_with("WISH_SESSION_ID_"))
+      .filter(|(name, _)| {
+        name.starts_with("WISH_RESOURCE_ID_") || name.starts_with("WISH_SESSION_ID_")
+      })
       .map(|(name, value)| (value.clone(), name.clone()))
       .collect();
     Self { env, reverse }
   }
   fn text(&self, text: &str) -> String {
     let mut text = text.to_owned();
-    for name in ["WISH_BLOB_ROOT", "WISH_TMPDIR", "WISH_WORKSPACE"] {
+    for name in ["WISH_RESOURCE_ROOT", "WISH_TMPDIR", "WISH_WORKSPACE"] {
       if let Some(value) = self.env.get(name) {
         text = replace_path(&text, value, &format!("${name}"));
       }
@@ -568,9 +577,9 @@ pub(super) fn validate_archive(
   let names: Names = serde_json::from_value(value.clone()).map_err(|_| invalid())?;
   if names.version != 1
     || names.sessions.first().map(String::as_str) != Some(owner)
-    || names.blobs.iter().any(|id| !blobs::is_blob_id(id))
+    || names.resources.iter().any(|id| !resources::is_resource_id(id))
     || names.sessions.iter().any(|id| uuid::Uuid::parse_str(id).is_err())
-    || names.blobs.iter().collect::<HashSet<_>>().len() != names.blobs.len()
+    || names.resources.iter().collect::<HashSet<_>>().len() != names.resources.len()
     || names.sessions.iter().collect::<HashSet<_>>().len() != names.sessions.len()
   {
     return Err(invalid());

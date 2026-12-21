@@ -1,8 +1,8 @@
-//! A session's blob store: real uploaded/stored file bytes live on disk at
-//! `<data_dir>/blobs/<owner_id>/<sha256>` (content-addressed), while all metadata—including
+//! A session's resource store: real uploaded/stored file bytes live on disk at
+//! `<data_dir>/resources/<owner_id>/<sha256>` (content-addressed), while all metadata—including
 //! local file links, websites, virtual folders and bookmarks—lives in `management.sqlite`.
 use crate::storage::{
-  management::{ManagementStore, blobs::BlobKind},
+  management::{ManagementStore, resources::ResourceKind},
   repository_error::RepositoryError,
 };
 use serde::{Deserialize, Serialize};
@@ -13,9 +13,9 @@ pub mod library;
 pub mod linked;
 pub const MAX_UPLOAD_BYTES: usize = 1024 * 1024 * 1024;
 
-/// A blob's API/wire description (file, local link, or website).
+/// A resource's API/wire description (file, local link, or website).
 #[derive(Clone, Serialize, Deserialize)]
-pub struct Blob {
+pub struct Resource {
   pub id: String,
   pub mime_type: String,
   pub byte_count: usize,
@@ -27,7 +27,7 @@ pub struct Blob {
   pub url: Option<String>,
 }
 
-pub use wish_core::storage::blobs::{blob_id, is_blob_id};
+pub use wish_core::storage::blobs::{blob_id as resource_id, is_blob_id as is_resource_id};
 
 /// Stores an upload on disk and records its metadata in `management.sqlite`.
 pub async fn save_upload(
@@ -35,7 +35,7 @@ pub async fn save_upload(
   owner: &str,
   directory: &Path,
   body: &[u8],
-) -> Result<Blob, RepositoryError> {
+) -> Result<Resource, RepositoryError> {
   save_upload_stream(
     management,
     owner,
@@ -53,7 +53,7 @@ pub async fn save_upload_stream<S, B, E>(
   directory: &Path,
   stream: S,
   limit: usize,
-) -> Result<Blob, RepositoryError>
+) -> Result<Resource, RepositoryError>
 where
   S: futures_util::Stream<Item = Result<B, E>>,
   B: AsRef<[u8]>,
@@ -102,8 +102,8 @@ where
     .to_string_lossy()
     .into_owned();
   let mime_type = sniff_mime_type(&prefix).to_owned();
-  management.upsert_file_blob(owner, &id, &mime_type, count as u64)?;
-  Ok(Blob { id, mime_type, byte_count: count, path: canonical, linked: false, url: None })
+  management.upsert_file_resource(owner, &id, &mime_type, count as u64)?;
+  Ok(Resource { id, mime_type, byte_count: count, path: canonical, linked: false, url: None })
 }
 
 pub(crate) const ELICIT_MIME: &str = "application/vnd.wish.elicit+json";
@@ -120,12 +120,12 @@ pub(crate) fn save_website(
   url: &str,
   name: String,
   parent: Option<String>,
-) -> Result<Blob, RepositoryError> {
+) -> Result<Resource, RepositoryError> {
   let seed = format!("{WEBSITE_PREFIX}{}\n{url}", uuid::Uuid::new_v4());
-  let id = blob_id(seed.as_bytes());
-  let record = management.create_website_blob(owner, &id, url, name, parent)?;
-  Ok(Blob {
-    id: record.blob_id,
+  let id = resource_id(seed.as_bytes());
+  let record = management.create_website_resource(owner, &id, url, name, parent)?;
+  Ok(Resource {
+    id: record.resource_id,
     mime_type: record.mime_type,
     byte_count: 0,
     path: String::new(),
@@ -159,28 +159,28 @@ pub(crate) fn sniff_mime_type(bytes: &[u8]) -> &'static str {
     })
 }
 
-/// Read a blob's description from SQLite (re-statting live linked files on disk).
+/// Read a resource's description from SQLite (re-statting live linked files on disk).
 pub async fn read_description(
   management: &ManagementStore,
   owner: &str,
   directory: &Path,
   id: &str,
-) -> Result<Blob, RepositoryError> {
-  let record = management.get_blob(owner, id)?.ok_or_else(RepositoryError::not_found)?;
+) -> Result<Resource, RepositoryError> {
+  let record = management.get_resource(owner, id)?.ok_or_else(RepositoryError::not_found)?;
   match record.kind {
-    BlobKind::Link => {
+    ResourceKind::Link => {
       let path = record.source_path.as_deref().ok_or_else(RepositoryError::not_found)?;
-      linked::describe(&record.blob_id, path).await
+      linked::describe(&record.resource_id, path).await
     }
-    BlobKind::File => {
-      let path = directory.join(&record.blob_id);
+    ResourceKind::File => {
+      let path = directory.join(&record.resource_id);
       let canonical = tokio::fs::canonicalize(&path)
         .await
         .map_err(|_| RepositoryError::not_found())?
         .to_string_lossy()
         .into_owned();
-      Ok(Blob {
-        id: record.blob_id,
+      Ok(Resource {
+        id: record.resource_id,
         mime_type: record.mime_type,
         byte_count: usize::try_from(record.byte_count).map_err(RepositoryError::internal)?,
         path: canonical,
@@ -188,8 +188,8 @@ pub async fn read_description(
         url: None,
       })
     }
-    BlobKind::Website => Ok(Blob {
-      id: record.blob_id,
+    ResourceKind::Website => Ok(Resource {
+      id: record.resource_id,
       mime_type: record.mime_type,
       byte_count: 0,
       path: String::new(),
@@ -205,15 +205,20 @@ pub fn save_input_bytes(
   directory: &Path,
   bytes: &[u8],
 ) -> Result<PathBuf, RepositoryError> {
-  let id = blob_id(bytes);
+  let id = resource_id(bytes);
   let path = write_input(directory, &id, bytes)?;
-  management.insert_input_blob_if_absent(owner, &id, sniff_mime_type(bytes), bytes.len() as u64)?;
+  management.insert_input_resource_if_absent(
+    owner,
+    &id,
+    sniff_mime_type(bytes),
+    bytes.len() as u64,
+  )?;
   Ok(path)
 }
 
 fn write_input(directory: &Path, id: &str, bytes: &[u8]) -> Result<PathBuf, RepositoryError> {
   let path = directory.join(id);
-  // Content-addressed blobs are immutable; avoid rewriting every image on every model call.
+  // Content-addressed resources are immutable; avoid rewriting every image on every model call.
   if std::fs::metadata(&path).is_ok_and(|meta| meta.len() == bytes.len() as u64) {
     return Ok(path);
   }

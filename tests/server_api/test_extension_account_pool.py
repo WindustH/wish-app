@@ -163,11 +163,11 @@ class ExtensionPoolTests(ExtensionTestCase):
         self.api('PUT', '/api/config', self.settings)
         sid = self.create(model='run-command', shell=True)
         self.api('PUT', f'/api/sessions/{sid}/tools', {'image_generate': True})
-        request = self.operator_request('POST', f'/api/sessions/{sid}/blobs', PNG,
+        request = self.operator_request('POST', f'/api/sessions/{sid}/resources', PNG,
                                         {'Authorization': 'Bearer test-secret'})
         with build_opener(ProxyHandler({})).open(request, timeout=5) as response:
-            blob = json.load(response)['id']
-        args = {'prompt': 'mock', 'reference_images': [blob]}
+            resource = json.load(response)['id']
+        args = {'prompt': 'mock', 'reference_images': [resource]}
         for model in ['publisher//model', 'model?options', 'bad name']:
             self.command(sid, 'runninghub_image', dict(args, model=model), False)
         self.assertEqual(self.upstream.hits, [], 'malformed models fail before uploading references')

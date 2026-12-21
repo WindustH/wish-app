@@ -1,6 +1,6 @@
-//! Paged blob descriptions backed by `management.sqlite`; file contents are never returned.
+//! Paged resource descriptions backed by `management.sqlite`; file contents are never returned.
 use crate::storage::{
-  management::{ManagementStore, blobs::BlobKind},
+  management::{ManagementStore, resources::ResourceKind},
   repository_error::RepositoryError,
 };
 use serde::Serialize;
@@ -17,6 +17,8 @@ pub struct Item {
   pub name: Option<String>,
   pub display_name: Option<String>,
   pub local_path: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub url: Option<String>,
   pub visible: bool,
   pub pinned: bool,
   pub folder: Option<String>,
@@ -35,7 +37,7 @@ pub fn contains(
   owner: &str,
   id: &str,
 ) -> Result<bool, RepositoryError> {
-  management.blob_exists(owner, id)
+  management.resource_exists(owner, id)
 }
 
 pub fn list(
@@ -55,13 +57,16 @@ pub fn get(
   directory: &Path,
   id: &str,
 ) -> Result<Option<Item>, RepositoryError> {
-  Ok(management.get_blob(owner, id)?.map(|row| item_from_row(directory, row)))
+  Ok(management.get_resource(owner, id)?.map(|row| item_from_row(directory, row)))
 }
 
-fn item_from_row(directory: &Path, row: crate::storage::management::blobs::BlobRecord) -> Item {
+fn item_from_row(
+  directory: &Path,
+  row: crate::storage::management::resources::ResourceRecord,
+) -> Item {
   let (linked, available, byte_count, name, local_path) = match row.kind {
-    BlobKind::Website => (false, true, 0, row.name, None),
-    BlobKind::Link => {
+    ResourceKind::Website => (false, true, 0, row.name, None),
+    ResourceKind::Link => {
       let path_str = row.source_path.clone().unwrap_or_default();
       let path = Path::new(&path_str);
       let name = row.name.or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()));
@@ -70,8 +75,8 @@ fn item_from_row(directory: &Path, row: crate::storage::management::blobs::BlobR
         _ => (true, false, row.byte_count, name, Some(path_str)),
       }
     }
-    BlobKind::File => {
-      let path = directory.join(&row.blob_id);
+    ResourceKind::File => {
+      let path = directory.join(&row.resource_id);
       match std::fs::metadata(&path) {
         Ok(meta) if meta.is_file() => (false, true, meta.len(), row.name, None),
         _ => (false, false, row.byte_count, row.name, None),
@@ -79,7 +84,7 @@ fn item_from_row(directory: &Path, row: crate::storage::management::blobs::BlobR
     }
   };
   Item {
-    id: row.blob_id,
+    id: row.resource_id,
     mime_type: row.mime_type,
     byte_count,
     modified_at: row.modified_at,
@@ -88,6 +93,7 @@ fn item_from_row(directory: &Path, row: crate::storage::management::blobs::BlobR
     name,
     display_name: row.display_name,
     local_path,
+    url: row.url,
     visible: row.visible,
     pinned: row.pinned,
     folder: row.folder_id,
@@ -110,7 +116,7 @@ pub fn list_in(
   {
     return Err(RepositoryError::not_found());
   }
-  let rows = management.list_owner_blobs(owner)?;
+  let rows = management.list_owner_resources(owner)?;
   let filtered: Vec<_> = rows
     .into_iter()
     .filter(|row| {

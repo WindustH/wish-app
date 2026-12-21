@@ -8,7 +8,7 @@ from wish_test.library import pdf_bytes
 from wish_test.server import ServerTestCase
 
 
-AUTH = {'Authorization': 'Bearer test-secret', 'X-Wish-Api-Contract': '5'}
+AUTH = {'Authorization': 'Bearer test-secret', 'X-Wish-Api-Contract': '6'}
 ORIGIN = {'Origin': 'http://example.test'}
 SIZE_HEADERS = {'x-wish-image-width', 'x-wish-image-height'}
 
@@ -32,7 +32,7 @@ class ImagePreviewDimensionsTests(ServerTestCase):
         return json.loads(value) if value else None
 
     def upload(self, session, data):
-        path = f'/api/sessions/{session}/blobs'
+        path = f'/api/sessions/{session}/resources'
         request = urllib.request.Request(f'http://127.0.0.1:{self.port}{path}',
                                         data=data, method='POST', headers=AUTH)
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=5) as response:
@@ -115,7 +115,7 @@ class ImagePreviewDimensionsTests(ServerTestCase):
 
         path = self.upload(owner, png(8, 4)) + '/image?width=384'
         self.without_token()
-        status, headers, data = self.exchange('GET', path, {**ORIGIN, 'X-Wish-Api-Contract': '5'})
+        status, headers, data = self.exchange('GET', path, {**ORIGIN, 'X-Wish-Api-Contract': '6'})
         self.assertEqual(status, 200, data if status != 200 else '')
         self.assertEqual((headers.get('x-wish-image-width'), headers.get('x-wish-image-height')), ('8', '4'))
         self.assertNotIn('access-control-allow-origin', headers)

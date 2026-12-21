@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
   session::history::query::HistoryContent,
-  storage::blobs::{
+  storage::resources::{
     self,
     library::{
       self,
@@ -34,7 +34,7 @@ pub struct LinkPath {
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum LinkedItem {
-  File { blob: blobs::Blob },
+  File { resource: resources::Resource },
   Folder { folder: library::Folder },
 }
 /// One user-facing link operation; file-only tool/CLI contracts remain unchanged.
@@ -86,15 +86,16 @@ pub async fn link_path(
   if !metadata.is_file() {
     return Err(ApplicationError::invalid("path must be a regular file or directory"));
   }
-  let blob = blobs::linked::register(&app.management, id, &path).await?;
+  let resource = resources::linked::register(&app.management, id, &path).await?;
   blocking(move || {
     let _publication = publication;
     slot.require_live()?;
-    slot.aliases.blob(&blob.id)?;
-    let name =
-      std::path::Path::new(&blob.path).file_name().map(|name| name.to_string_lossy().into_owned());
-    library::record_in_folder(&slot.management, &owner_id, &blob.id, name, parent)?;
-    Ok(LinkedItem::File { blob })
+    slot.aliases.resource(&resource.id)?;
+    let name = std::path::Path::new(&resource.path)
+      .file_name()
+      .map(|name| name.to_string_lossy().into_owned());
+    library::record_in_folder(&slot.management, &owner_id, &resource.id, name, parent)?;
+    Ok(LinkedItem::File { resource })
   })
   .await
 }
@@ -179,7 +180,7 @@ pub async fn open_child(
   id: &str,
   folder: String,
   input: ChildPath,
-) -> Result<blobs::Blob, ApplicationError> {
+) -> Result<resources::Resource, ApplicationError> {
   let slot = owner(app, id).await?;
   let publication = slot.publication().await?;
   slot.require_live()?;
@@ -188,19 +189,19 @@ pub async fn open_child(
   let (path, display_name) =
     blocking(move || Ok(linked_folders::file(&management, &owner_id, &folder, &input.path)?))
       .await?;
-  let blob = blobs::linked::register(&app.management, id, &path).await?;
-  let blob_id = blob.id.clone();
+  let resource = resources::linked::register(&app.management, id, &path).await?;
+  let resource_id = resource.id.clone();
   let owner_id = id.to_owned();
   blocking(move || {
     let _publication = publication;
     slot.require_live()?;
-    slot.aliases.blob(&blob_id)?;
+    slot.aliases.resource(&resource_id)?;
     let name = std::path::Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned());
-    library::record_link_preview(&slot.management, &owner_id, &blob_id, name, display_name)?;
+    library::record_link_preview(&slot.management, &owner_id, &resource_id, name, display_name)?;
     Ok(())
   })
   .await?;
-  Ok(blob)
+  Ok(resource)
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

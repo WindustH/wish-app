@@ -19,26 +19,26 @@ class WishLibraryTests(LibraryTestCase):
         for document_type, expected in [(b'webm', 'video/webm'), (b'matroska', 'video/x-matroska'), (b'other', 'application/octet-stream')]:
             header = bytes.fromhex('4286 81 01 4282') + bytes([0x80 + len(document_type)]) + document_type
             data = bytes.fromhex('1a45dfa3') + bytes([0x80 + len(header)]) + header
-            blob = self.upload(session, data)
-            catalog = h.api('GET', f'/api/sessions/{session}/blobs')
-            self.assertEqual(next(item for item in catalog['items'] if item['id'] == blob)['mime_type'], expected)
+            resource = self.upload(session, data)
+            catalog = h.api('GET', f'/api/sessions/{session}/resources')
+            self.assertEqual(next(item for item in catalog['items'] if item['id'] == resource)['mime_type'], expected)
         for suffix in [b'', b'\x00', b'\xff', b'\x81\x42']:
-            blob = self.upload(session, bytes.fromhex('1a45dfa3') + suffix)
-            catalog = h.api('GET', f'/api/sessions/{session}/blobs')
-            self.assertEqual(next(item for item in catalog['items'] if item['id'] == blob)['mime_type'], 'application/octet-stream')
+            resource = self.upload(session, bytes.fromhex('1a45dfa3') + suffix)
+            catalog = h.api('GET', f'/api/sessions/{session}/resources')
+            self.assertEqual(next(item for item in catalog['items'] if item['id'] == resource)['mime_type'], 'application/octet-stream')
 
     def test_catalog_pages_isolates_owners_and_includes_images_without_sidecars(self):
         h = self
         session, other = h.create(), h.create()
-        path = f'/api/sessions/{session}/blobs'
+        path = f'/api/sessions/{session}/resources'
         self.assertEqual(h.api('GET', path), {'items': [], 'next': None, 'total': 0, 'folders': []})
         pdf = pdf_bytes()
         ids = [self.upload(session, pdf), self.upload(session, '中文 text'.encode()), self.upload(session, b'\0\1\2')]
         self.upload(other, b'belongs elsewhere')
-        directory = h.root / 'data/blobs' / session
+        directory = h.root / 'data/resources' / session
         png = b'\x89PNG\r\n\x1a\nmodel image'
         import urllib.request
-        req = h.operator_request('POST', f'/api/sessions/{session}/blobs?temporary=true', png, {'Authorization': 'Bearer test-secret'})
+        req = h.operator_request('POST', f'/api/sessions/{session}/resources?temporary=true', png, {'Authorization': 'Bearer test-secret'})
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req) as resp:
             image_id = json.load(resp)['id']
         (directory / '.unfinished.part').write_bytes(b'unpublished')
@@ -66,7 +66,7 @@ class WishLibraryTests(LibraryTestCase):
         h.api('GET', path + '?limit=0', expected=400)
         h.api('GET', path + '?limit=201', expected=400)
         h.api('GET', path, expected=401, auth=False)
-        h.api('GET', '/api/sessions/not-a-session/blobs', expected=404)
+        h.api('GET', '/api/sessions/not-a-session/resources', expected=404)
         status, headers, body = h.exchange('GET', path + '/' + ids[0],
             {'Authorization': 'Bearer test-secret', 'Range': 'bytes=0-7'})
         self.assertEqual((status, body), (206, pdf[:8]))
@@ -104,8 +104,8 @@ class WishLibraryTests(LibraryTestCase):
         h.start(extra_env={'PATH': '/no-preview-renderers'})
         png = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 2400, 1600, 8, 2, 0, 0, 0))
         png += chunk(b'IDAT', zlib.compress((b'\x00' + b'\xCC\x88\x44' * 2400) * 1600)) + chunk(b'IEND', b'')
-        blob = self.upload(session, png)
-        path = f'/api/sessions/{session}/blobs/{blob}/image'
+        resource = self.upload(session, png)
+        path = f'/api/sessions/{session}/resources/{resource}/image'
         auth = {'Authorization': 'Bearer test-secret'}
         for width in [384, 768, 1536]:
             status, headers, body = h.exchange('GET', path + f'?width={width}', auth)
@@ -126,8 +126,8 @@ class WishLibraryTests(LibraryTestCase):
         self.assertEqual(h.exchange('GET', path.removesuffix('/image'), auth)[2], png)
         linked = h.root / 'image[brackets].png'
         linked.write_bytes(png)
-        linked_blob = h.api('POST', f'/api/sessions/{session}/blobs/link', {'path': str(linked)})
-        self.assertEqual(h.exchange('GET', f'/api/sessions/{session}/blobs/{linked_blob["id"]}/image?width=384', auth)[0], 200)
+        linked_resource = h.api('POST', f'/api/sessions/{session}/resources/link', {'path': str(linked)})
+        self.assertEqual(h.exchange('GET', f'/api/sessions/{session}/resources/{linked_resource["id"]}/image?width=384', auth)[0], 200)
         # Cold cache and no converter available: matching validators must never render.
         h.stop()
         h.start(extra_env={'PATH': '/no-preview-renderers'})
@@ -149,8 +149,8 @@ class WishLibraryTests(LibraryTestCase):
         tiff += struct.pack('<IHHH', 0, 8, 8, 8) + b'\xff\x00\x00'
         for data, mime in [(bmp, 'image/bmp'), (tiff, 'image/tiff')]:
             with self.subTest(mime=mime):
-                blob = self.upload(session, data)
-                path = f'/api/sessions/{session}/blobs/{blob}'
+                resource = self.upload(session, data)
+                path = f'/api/sessions/{session}/resources/{resource}'
                 self.assertEqual(h.api('GET', path + '/meta')['mime_type'], mime)
                 status, headers, body = h.exchange('GET', path + '/image?width=384',
                     {'Authorization': 'Bearer test-secret'})
@@ -163,8 +163,8 @@ class WishLibraryTests(LibraryTestCase):
         session, other = h.create(), h.create()
         source = h.root / 'server book.pdf'
         source.write_bytes(pdf_bytes(8 * 1024 * 1024))
-        blob = h.api('POST', f'/api/sessions/{session}/blobs/link', {'path': str(source)})
-        path = f'/api/sessions/{session}/blobs/{blob["id"]}/pdf'
+        resource = h.api('POST', f'/api/sessions/{session}/resources/link', {'path': str(source)})
+        path = f'/api/sessions/{session}/resources/{resource["id"]}/pdf'
         h.stop()
         h.start(extra_env={'PATH': '/no-preview-renderers'})
         info = h.api('GET', path)
@@ -194,10 +194,10 @@ class WishLibraryTests(LibraryTestCase):
         h = self
         session = h.create()
         original = pdf_bytes(inherited=True)
-        blob = self.upload(session, original)
+        resource = self.upload(session, original)
         h.stop()
         h.start(extra_env={'PATH': '/no-preview-renderers'})
-        route = f'/api/sessions/{session}/blobs/{blob}/pdf/page?page=1'
+        route = f'/api/sessions/{session}/resources/{resource}/pdf/page?page=1'
         status, headers, body = h.exchange('GET', route, {'Authorization': 'Bearer test-secret'})
         self.assertEqual((status, headers['content-type']), (200, 'application/pdf'))
         self.assertLess(len(body), 10_000)
@@ -211,8 +211,8 @@ class WishLibraryTests(LibraryTestCase):
         h = self
         source = Path(os.environ['WISH_PDF_SAMPLE'])
         session = h.create()
-        blob = h.api('POST', f'/api/sessions/{session}/blobs/link', {'path': str(source)})
-        path = f'/api/sessions/{session}/blobs/{blob["id"]}/pdf'
+        resource = h.api('POST', f'/api/sessions/{session}/resources/link', {'path': str(source)})
+        path = f'/api/sessions/{session}/resources/{resource["id"]}/pdf'
         info = h.api('GET', path)
         self.assertGreater(info['pages'], 0)
         status, _, body = h.exchange('GET', path + '/page?page=1', {'Authorization': 'Bearer test-secret'})
@@ -223,7 +223,7 @@ class WishLibraryTests(LibraryTestCase):
     def test_media_sniff_agrees_for_upload_link_and_download(self):
         from wish_test.media import WAV, MP4
         sid = self.create()
-        route = f'/api/sessions/{sid}/blobs'
+        route = f'/api/sessions/{sid}/resources'
         for expected, data in [('audio/wav', WAV), ('video/mp4', MP4)]:
             with self.subTest(mime=expected):
                 stored = self.upload(sid, data)
@@ -248,8 +248,8 @@ class WishLibraryTests(LibraryTestCase):
             output.setframerate(8000)
             output.writeframes(b'\x80' * (2 * 1024 * 1024))
         data = audio.getvalue()
-        blob = self.upload(session, data)
-        grant = h.api('POST', f'/api/sessions/{session}/blobs/{blob}/playback', {})
+        resource = self.upload(session, data)
+        grant = h.api('POST', f'/api/sessions/{session}/resources/{resource}/playback', {})
         path = '/api' + grant['path']
         status, headers, body = h.exchange('GET', path, {'Range': 'bytes=0-1023'})
         self.assertEqual((status, body), (206, data[:1024]))
@@ -263,41 +263,41 @@ class WishLibraryTests(LibraryTestCase):
     def test_linked_files_are_not_copied_and_track_changes(self):
         h = self
         session, other = h.create(), h.create()
-        path = f'/api/sessions/{session}/blobs'
+        path = f'/api/sessions/{session}/resources'
         source = h.root / 'scanned book.pdf'
         source.write_bytes(pdf_bytes())
-        blob = h.api('POST', path + '/link', {'path': str(source)})
-        self.assertTrue(blob['linked'])
-        self.assertEqual(blob['path'], str(source))
-        directory = h.root / 'data/blobs' / session
-        self.assertFalse((directory / blob['id']).exists())
-        self.assertFalse((directory / (blob['id'] + '.json')).exists())
-        self.assertEqual(h.api('POST', path + '/link', {'path': str(source)})['id'], blob['id'])
+        resource = h.api('POST', path + '/link', {'path': str(source)})
+        self.assertTrue(resource['linked'])
+        self.assertEqual(resource['path'], str(source))
+        directory = h.root / 'data/resources' / session
+        self.assertFalse((directory / resource['id']).exists())
+        self.assertFalse((directory / (resource['id'] + '.json')).exists())
+        self.assertEqual(h.api('POST', path + '/link', {'path': str(source)})['id'], resource['id'])
         item = h.api('GET', path)['items'][0]
         self.assertEqual(item['name'], source.name)
         self.assertTrue(item['linked'] and item['available'])
         headers = {'Authorization': 'Bearer test-secret', 'Range': 'bytes=0-7'}
-        status, first_headers, body = h.exchange('GET', path + '/' + blob['id'], headers)
+        status, first_headers, body = h.exchange('GET', path + '/' + resource['id'], headers)
         self.assertEqual((status, body), (206, b'%PDF-1.4'))
         self.assertEqual(first_headers['cache-control'], 'private, no-cache')
-        original_version = h.api('GET', path + '/' + blob['id'] + '/meta')['version']
+        original_version = h.api('GET', path + '/' + resource['id'] + '/meta')['version']
         self.assertEqual(original_version, first_headers['etag'])
-        original_grant = h.api('POST', path + '/' + blob['id'] + '/playback', {})['path']
+        original_grant = h.api('POST', path + '/' + resource['id'] + '/playback', {})['path']
         conditional = {**headers, 'If-None-Match': first_headers['etag']}
-        status, _, body = h.exchange('GET', path + '/' + blob['id'], conditional)
+        status, _, body = h.exchange('GET', path + '/' + resource['id'], conditional)
         self.assertEqual((status, body), (304, b''))
-        self.assertEqual(h.exchange('GET', path + '/' + blob['id'], {'If-None-Match': first_headers['etag']})[0], 401)
+        self.assertEqual(h.exchange('GET', path + '/' + resource['id'], {'If-None-Match': first_headers['etag']})[0], 401)
         source.write_bytes(b'%PDF-1.7 changed file')
-        status, _, body = h.exchange('GET', path + '/' + blob['id'], conditional)
+        status, _, body = h.exchange('GET', path + '/' + resource['id'], conditional)
         self.assertEqual((status, body), (206, b'%PDF-1.7'))
-        status, next_headers, body = h.exchange('GET', path + '/' + blob['id'], headers)
+        status, next_headers, body = h.exchange('GET', path + '/' + resource['id'], headers)
         self.assertEqual((status, body), (206, b'%PDF-1.7'))
         self.assertNotEqual(first_headers['etag'], next_headers['etag'])
-        self.assertEqual(h.api('GET', path + '/' + blob['id'] + '/meta')['byte_count'], source.stat().st_size)
-        updated_version = h.api('GET', path + '/' + blob['id'] + '/meta')['version']
+        self.assertEqual(h.api('GET', path + '/' + resource['id'] + '/meta')['byte_count'], source.stat().st_size)
+        updated_version = h.api('GET', path + '/' + resource['id'] + '/meta')['version']
         self.assertNotEqual(original_version, updated_version)
         self.assertEqual(updated_version, next_headers['etag'])
-        changed_grant = h.api('POST', path + '/' + blob['id'] + '/playback', {})['path']
+        changed_grant = h.api('POST', path + '/' + resource['id'] + '/playback', {})['path']
         self.assertNotEqual(original_grant, changed_grant, 'changed media gets a fresh resource URL')
         self.assertEqual(h.exchange('GET', '/api' + changed_grant, {'Range': 'bytes=0-7'})[::2], (206, b'%PDF-1.7'))
         version = changed_grant.split('&v=')[1].split('&')[0]
@@ -307,18 +307,18 @@ class WishLibraryTests(LibraryTestCase):
         source.write_bytes(b'%PDF-1.8 changed file')
         os.utime(source, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000))
         self.assertEqual(before.st_size, source.stat().st_size)
-        self.assertNotEqual(updated_version, h.api('GET', path + '/' + blob['id'] + '/meta')['version'])
-        h.api('GET', f'/api/sessions/{other}/blobs/' + blob['id'], expected=404)
+        self.assertNotEqual(updated_version, h.api('GET', path + '/' + resource['id'] + '/meta')['version'])
+        h.api('GET', f'/api/sessions/{other}/resources/' + resource['id'], expected=404)
         h.api('POST', path + '/link', {'path': 'relative.pdf'}, expected=400)
         h.api('POST', path + '/link', {'path': str(h.root)}, expected=400)
         h.api('POST', path + '/link', {'path': str(source)}, expected=401, auth=False)
-        h.api('POST', f'/api/sessions/{other}/blobs/link', {'path': str(source)})
+        h.api('POST', f'/api/sessions/{other}/resources/link', {'path': str(source)})
         h.api('DELETE', f'/api/sessions/{other}', expected=204)
         self.assertTrue(source.exists(), 'deleting a session must preserve the linked source')
         source.unlink()
         self.assertFalse(h.api('GET', path)['items'][0]['available'])
-        h.api('GET', path + '/' + blob['id'], expected=404)
-        self.assertFalse((directory / blob['id']).exists())
+        h.api('GET', path + '/' + resource['id'], expected=404)
+        self.assertFalse((directory / resource['id']).exists())
 
     def test_upload_larger_than_old_limit_streams_into_library_and_draft(self):
         import http.client
@@ -328,16 +328,16 @@ class WishLibraryTests(LibraryTestCase):
         block = b'%PDF-1.4' + b'x' * (1024 * 1024 - 8)
         size = len(block) * 33
         digest = hashlib.sha256(block * 33).hexdigest()
-        for route, owner in [(f'/api/sessions/{session}/blobs', session),
-                             ('/api/session-drafts/{}/blobs', str(uuid.uuid4()))]:
+        for route, owner in [(f'/api/sessions/{session}/resources', session),
+                             ('/api/session-drafts/{}/resources', str(uuid.uuid4()))]:
             route = route.format(owner)
             connection = http.client.HTTPConnection('127.0.0.1', h.port, timeout=30)
             connection.request('POST', route, body=iter([block] * 33),
-                               headers={'Authorization': 'Bearer test-secret', 'Content-Type': 'application/octet-stream', 'X-Wish-API-Contract': '5'}, encode_chunked=True)
+                               headers={'Authorization': 'Bearer test-secret', 'Content-Type': 'application/octet-stream', 'X-Wish-API-Contract': '6'}, encode_chunked=True)
             response = connection.getresponse()
             data = json.loads(response.read())
             self.assertEqual(response.status, 200, data)
             self.assertEqual((data['id'], data['byte_count']), (digest, size))
-            self.assertEqual((h.root / 'data/blobs' / owner / digest).stat().st_size, size)
-            self.assertFalse(list((h.root / 'data/blobs' / owner).glob('.*.tmp')))
+            self.assertEqual((h.root / 'data/resources' / owner / digest).stat().st_size, size)
+            self.assertFalse(list((h.root / 'data/resources' / owner).glob('.*.tmp')))
             connection.close()

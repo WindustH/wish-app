@@ -45,7 +45,7 @@ class ProtocolsTests(ServerTestCase):
         self.enqueue(sid)
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)
         self.addCleanup(connection.close)
-        connection.request("GET", f"/api/sessions/{sid}/events", headers={"Authorization": "Bearer test-secret", "X-Wish-Api-Contract": "5"})
+        connection.request("GET", f"/api/sessions/{sid}/events", headers={"Authorization": "Bearer test-secret", "X-Wish-Api-Contract": "6"})
         stream = connection.getresponse()
         self.assertEqual(stream.status, 200)
         self.api("POST", f"/api/sessions/{sid}/run", expected=202)
@@ -127,7 +127,7 @@ class ProtocolsTests(ServerTestCase):
         self.assertIn("hello from upstream", json.dumps(result))
         request["stream"] = True
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
-        connection.request("POST", "/api/providers/mock/call", json.dumps(request), {"Content-Type": "application/json", "Authorization": "Bearer test-secret", "X-Wish-Api-Contract": "5"})
+        connection.request("POST", "/api/providers/mock/call", json.dumps(request), {"Content-Type": "application/json", "Authorization": "Bearer test-secret", "X-Wish-Api-Contract": "6"})
         response = connection.getresponse()
         data = response.read().decode()
         connection.close()

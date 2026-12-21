@@ -96,7 +96,7 @@ pub(crate) fn with_images(
   let mut input = vec![serde_json::json!({"type":"text","text":prompt})];
   for image in images {
     let crate::extensions::shared::images::ReferenceInput::Inline(image) = image else {
-      return Err(Error::Build("Gemini Interactions requires a session image blob".into()));
+      return Err(Error::Build("Gemini Interactions requires a session image resource".into()));
     };
     input.push(serde_json::json!({"type":"image","mime_type":image.mime,"data":image.data}));
   }

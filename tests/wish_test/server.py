@@ -32,7 +32,7 @@ def paired_operator(path, headers=None):
     headers = dict(headers or {})
     route = urlsplit(path)
     if route.path == "/api/version":
-        headers.setdefault("X-Wish-Api-Contract", "5")
+        headers.setdefault("X-Wish-Api-Contract", "6")
         return path, headers
     if not route.path.startswith("/api/") or "signature" in parse_qs(route.query):
         return path, headers
@@ -44,7 +44,7 @@ def paired_operator(path, headers=None):
             return path, headers
     if route.path.endswith(("/terminal/socket", "/browser/socket")):
         return path, headers
-    headers.setdefault("X-Wish-Api-Contract", "5")
+    headers.setdefault("X-Wish-Api-Contract", "6")
     return path, headers
 
 
@@ -170,8 +170,8 @@ class ServerTestCase(unittest.TestCase):
         return urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", data=data,
                                       method=method, headers=headers)
 
-    def upload_blob(self, sid, data, name=None):
-        path = f"/api/sessions/{sid}/blobs"
+    def upload_resource(self, sid, data, name=None):
+        path = f"/api/sessions/{sid}/resources"
         if name is not None:
             path += "?" + urlencode({"name": name})
         req = self.operator_request("POST", path, data, {

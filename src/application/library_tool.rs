@@ -1,6 +1,6 @@
-//! One session-scoped file capability for the model tool and `wish blob` command.
+//! One session-scoped file capability for the model tool and `wish library` command.
 use super::{app::App, attachments, error::ApplicationError, session::SessionSlot};
-use crate::{protocol::Tool, storage::blobs};
+use crate::{protocol::Tool, storage::resources};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc};
@@ -62,15 +62,15 @@ pub enum Request {
 }
 pub fn specification() -> Tool {
   Tool {
-    name: "blob".into(),
-    description: "Manage this session’s Wish Library: files, links and local websites. IDs and paths accept session environment aliases such as $WISH_BLOB_ID_0 and $WISH_BLOB_ROOT/$WISH_BLOB_ID_0. Markdown also accepts [file](wish://blob/$WISH_SESSION_ID_0/$WISH_BLOB_ID_0). list returns compact tabular JSON {columns,items,next,total} (includes hidden files by default); use show with id for full metadata (local_path, modified_at, available, folder, etc.). add copies a local file; link (symlink) records its local path without copying or modifying it. With Shell enabled, use website to add a site to the Library using its loopback HTTP(S) url and optional name. This saves the address, not the server. mention accepts a blob ID or local path (silently linked), returns a clickable user-facing reference and Markdown; optional page is a 1-based PDF page, and time is video/audio seconds. Optional line targets one 1-based text line and cannot be combined with page or time. Include the returned Markdown in your answer, or write [label](/absolute/path/file) directly without calling mention; append #line=N, #page=N or #time=SECONDS for a location. A line anchor is #line=N on wish://blob links too. add/link appear in the Library by default; mention alone does not add to the displayed Library. update sets visible/pinned. delete removes stored bytes or the link, NEVER the original linked file; refused for images required by current/standby context or pending input. Hiding is always available.".into(),
+    name: "library".into(),
+    description: "Manage this session’s Wish Library: files, links, Elicit documents and local websites. Elicit documents are registered automatically: mention their resource ID instead of adding a copy. IDs and paths accept session environment aliases such as $WISH_RESOURCE_ID_0 and $WISH_RESOURCE_ROOT/$WISH_RESOURCE_ID_0. Markdown also accepts [file](wish://resource/$WISH_SESSION_ID_0/$WISH_RESOURCE_ID_0). list returns compact tabular JSON {columns,items,next,total} (includes hidden files by default); use show with id for full metadata (local_path, modified_at, available, folder, etc.). add copies a local file; link (symlink) records its local path without copying or modifying it. With Shell enabled, use website to add a site to the Library using its loopback HTTP(S) url and optional name. This saves the address, not the server. Add a website only once. Reuse its ID with mention for subsequent previews or updates; if unsure, use list then show to check the URL. mention accepts a resource ID or local path (silently linked), returns a clickable user-facing reference and Markdown; optional page is a 1-based PDF page, and time is video/audio seconds. Optional line targets one 1-based text line and cannot be combined with page or time. Include the returned Markdown in your answer, or write [label](/absolute/path/file) directly without calling mention; append #line=N, #page=N or #time=SECONDS for a location. A line anchor is #line=N on wish://resource links too. add/link appear in the Library by default; mention alone does not add to the displayed Library. update sets visible/pinned. delete removes stored bytes or the link, NEVER the original linked file; refused for images required by current/standby context or pending input. Hiding is always available.".into(),
     input_schema: json!({"type":"object","required":["action"],"properties":{
       "action":{"type":"string","enum":["list","show","add","link","symlink","website","mention","update","delete"]},
       "all":{"type":"boolean"},"start":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":200},
-      "id":{"type":"string","description":"Session-local blob ID"},
+      "id":{"type":"string","description":"Session-local resource ID"},
       "path":{"type":"string","x-preserve-whitespace":true},
       "url":{"type":"string","description":"Development host loopback HTTP(S) URL for a website resource"},
-      "source":{"type":"string","description":"Blob ID or local file path, resolved relative to this session's working directory","x-preserve-whitespace":true},
+      "source":{"type":"string","description":"Resource ID or local file path, resolved relative to this session's working directory","x-preserve-whitespace":true},
       "name":{"type":"string"},"label":{"type":"string"},
       "page":{"type":"integer","minimum":1},"time":{"type":"number","minimum":0},
       "line":{"type":"integer","minimum":1,"maximum":MAX_MENTION_LINE,"description":"One 1-based text line for mention; cannot be combined with page or time"},
@@ -91,7 +91,7 @@ pub fn parse_request(arguments: &Value) -> Result<Request, ApplicationError> {
   let value = crate::tool::arguments::normalize(arguments, &specification().input_schema)
     .map_err(ApplicationError::invalid)?;
   let request = serde_json::from_value(value)
-    .map_err(|e| ApplicationError::invalid(format!("{e}; use wish blob --help")))?;
+    .map_err(|e| ApplicationError::invalid(format!("{e}; use wish library --help")))?;
   if matches!(
     &request,
     Request::Mention { line: Some(_), page: Some(_), .. }
@@ -124,28 +124,28 @@ pub async fn execute(
     Request::List { .. } | Request::Website { .. } => {}
   }
   let descriptor = slot.get_descriptor();
-  if !descriptor.tools.blob {
-    return Err(ApplicationError::conflict("blob is disabled for this session"));
+  if !descriptor.tools.library {
+    return Err(ApplicationError::conflict("library is disabled for this session"));
   }
   if !descriptor.tools.shell {
     use super::script::permissions::{LIST, READ};
-    let mask = descriptor.tools.script_permissions.blobs;
+    let mask = descriptor.tools.script_permissions.resources;
     let allowed = match &request {
       Request::List { .. } | Request::Show { .. } => mask & LIST != 0,
       Request::Mention { source, .. } => {
         mask & READ != 0
-          && (blobs::is_blob_id(source)
+          && (resources::is_resource_id(source)
             || std::path::Path::new(source)
               .strip_prefix(slot.aliases.root())
               .ok()
               .and_then(|p| p.to_str())
-              .is_some_and(blobs::is_blob_id))
+              .is_some_and(resources::is_resource_id))
       }
       _ => false,
     };
     if !allowed {
       return Err(ApplicationError::conflict(
-        "permission denied: blobs are read-only in script mode",
+        "permission denied: resources are read-only in script mode",
       ));
     }
   }
@@ -215,9 +215,9 @@ pub async fn execute(
         bytes.truncate(count);
         Ok(Some((bytes, file)))
       });
-      let blob =
+      let resource =
         attachments::upload_stream(app, &owner, stream, visible == Some(false), name).await?;
-      Ok(json!(blob))
+      Ok(json!(resource))
     }
     Request::Website { url, name } => Ok(json!(
       super::websites::create(app, &owner, super::websites::Website { url, name, parent: None })
@@ -234,7 +234,7 @@ pub async fn execute(
         app,
         &owner,
         &id,
-        blobs::library::Patch { visible, pinned, ..Default::default() }
+        resources::library::Patch { visible, pinned, ..Default::default() }
       )
       .await?
     )),
@@ -255,15 +255,15 @@ pub async fn execute(
         .strip_prefix(slot.aliases.root())
         .ok()
         .and_then(|path| path.to_str())
-        .filter(|id| blobs::is_blob_id(id))
+        .filter(|id| resources::is_resource_id(id))
         .map(str::to_owned)
         .unwrap_or(source);
-      let (id, file_name) = if blobs::is_blob_id(&source) {
+      let (id, file_name) = if resources::is_resource_id(&source) {
         (source, None)
       } else {
         let path = path(&slot, &source)?;
-        let blob = attachments::link(app, &owner, &path.to_string_lossy(), true).await?;
-        (blob.id, path.file_name().map(|s| s.to_string_lossy().into_owned()))
+        let resource = attachments::link(app, &owner, &path.to_string_lossy(), true).await?;
+        (resource.id, path.file_name().map(|s| s.to_string_lossy().into_owned()))
       };
       let metadata = serde_json::to_value(attachments::metadata(app, &owner, &id).await?)
         .map_err(ApplicationError::internal)?;
@@ -272,7 +272,7 @@ pub async fn execute(
           app,
           &owner,
           &id,
-          blobs::library::Patch { visible: Some(visible), pinned: None, ..Default::default() },
+          resources::library::Patch { visible: Some(visible), pinned: None, ..Default::default() },
         )
         .await?;
       }
@@ -280,10 +280,10 @@ pub async fn execute(
         .or(file_name)
         .or_else(|| metadata["name"].as_str().map(str::to_owned))
         .unwrap_or_else(|| id[..12].into());
-      let mut url = reqwest::Url::parse("wish://blob/").map_err(ApplicationError::internal)?;
+      let mut url = reqwest::Url::parse("wish://resource/").map_err(ApplicationError::internal)?;
       url
         .path_segments_mut()
-        .map_err(|_| ApplicationError::internal("blob URL"))?
+        .map_err(|_| ApplicationError::internal("resource URL"))?
         .clear()
         .push(&owner)
         .push(&id);

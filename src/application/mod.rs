@@ -5,7 +5,6 @@ pub(crate) mod app;
 pub(crate) mod archives;
 pub(crate) mod attachments;
 pub(crate) mod background_tools;
-pub(crate) mod blob_access;
 pub(crate) mod bridge;
 pub(crate) mod bridge_access;
 pub(crate) mod browser;
@@ -27,6 +26,7 @@ pub(crate) mod folder_access;
 pub(crate) mod history_queries;
 pub(crate) mod input;
 pub(crate) mod instructions;
+pub(crate) mod library_tool;
 pub(crate) mod mcp;
 pub(crate) mod mcp_access;
 pub(crate) mod model_observation;
@@ -63,8 +63,8 @@ pub mod tool_commands;
 
 pub mod command_trace;
 
-pub(crate) mod blob_preview;
 mod pagination;
+pub(crate) mod resource_preview;
 
 mod session_creation;
 mod session_reclaim;

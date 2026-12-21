@@ -1,11 +1,11 @@
-//! Configured image services: one paid submission, bounded polling, then session-local blobs.
+//! Configured image services: one paid submission, bounded polling, then session-local resources.
 use super::{
   accounts::{AccountConfig, AccountRegistry},
   config::ProxyConfig,
   error::ApplicationError,
 };
 use crate::extension_host::images::{self as wire, ImageProtocol, ImageSource};
-use crate::{protocol::attempt::Limits, storage::blobs, transport::ReqwestTransport};
+use crate::{protocol::attempt::Limits, storage::resources, transport::ReqwestTransport};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -333,19 +333,23 @@ impl ImageHub {
     }
     let overlay_id = mask.as_ref().or(markup.as_ref());
     if overlay_id.is_some_and(|id| {
-      !blobs::is_blob_id(id) || image_ids.is_empty() || !blobs::is_blob_id(&image_ids[0])
+      !resources::is_resource_id(id)
+        || image_ids.is_empty()
+        || !resources::is_resource_id(&image_ids[0])
     }) {
-      return Err("mask/markup requires session blob IDs and a local first source image".into());
+      return Err(
+        "mask/markup requires session resource IDs and a local first source image".into(),
+      );
     }
     if references.len() > 8
       || references.iter().any(|r| {
-        !blobs::is_blob_id(&r.image)
+        !resources::is_resource_id(&r.image)
           || !(0.0..=1.0).contains(&r.strength)
           || !(0.0..=1.0).contains(&r.fidelity)
       })
     {
       return Err(
-        "precise references require at most eight session blob IDs, with strength/fidelity in 0..1"
+        "precise references require at most eight session resource IDs, with strength/fidelity in 0..1"
           .into(),
       );
     }
@@ -436,8 +440,8 @@ impl ImageHub {
       }
       if image_ids.iter().any(|image| !spec.protocol.accepts_input(&service.config.model, image)) {
         let sources = match (capabilities.local_references, capabilities.remote_references) {
-          (true, true) => "session-owned image blob IDs or supported HTTPS URLs",
-          (true, false) => "session-owned image blob IDs",
+          (true, true) => "session-owned image resource IDs or supported HTTPS URLs",
+          (true, false) => "session-owned image resource IDs",
           (false, true) => "supported HTTPS URLs",
           (false, false) => "no reference images",
         };
@@ -469,7 +473,7 @@ impl ImageHub {
           } else {
             wire::EditOverlay::Markup(image)
           }),
-          _ => return Err("mask/markup must be a session image blob".into()),
+          _ => return Err("mask/markup must be a session image resource".into()),
         }
       } else {
         None
@@ -598,7 +602,7 @@ impl ImageHub {
       let mut stored = Vec::new();
       for bytes in decoded {
         stored.push(
-          blobs::save_upload(management, owner, directory, &bytes)
+          resources::save_upload(management, owner, directory, &bytes)
             .await
             .map_err(|e| e.to_string())?,
         );
@@ -644,12 +648,12 @@ async fn load_references(
       result.push(wire::ReferenceInput::Url(id.clone()));
       continue;
     }
-    let root = root.as_ref().ok_or("missing blob directory")?;
-    if !blobs::is_blob_id(id) {
-      return Err("reference image must be a session blob ID".into());
+    let root = root.as_ref().ok_or("missing resource directory")?;
+    if !resources::is_resource_id(id) {
+      return Err("reference image must be a session resource ID".into());
     }
     let path =
-      blobs::linked::resolve(management, owner, root, id).await.map_err(|e| e.to_string())?;
+      resources::linked::resolve(management, owner, root, id).await.map_err(|e| e.to_string())?;
     let file = tokio::fs::File::open(path).await.map_err(|e| e.to_string())?;
     if file.metadata().await.map_err(|e| e.to_string())?.len() > remaining {
       return Err("reference images exceed the combined 12 MiB limit".into());

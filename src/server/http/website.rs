@@ -200,7 +200,7 @@ pub async fn dispatch(State(proxy): State<Proxy>, mut req: Request, next: Next) 
   }
   let upstream_url = match &grant.source {
     websites::PreviewTarget::Upstream { url, .. } => url,
-    websites::PreviewTarget::StaticDir { .. } | websites::PreviewTarget::StaticBlob { .. } => {
+    websites::PreviewTarget::StaticDir { .. } | websites::PreviewTarget::StaticResource { .. } => {
       return serve_static(grant, req).await;
     }
   };

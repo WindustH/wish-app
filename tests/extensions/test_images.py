@@ -49,11 +49,11 @@ class ImageGenerationTests(ExtensionTestCase):
         self.api('PUT','/api/config',settings)
         sid=self.create(model='run-command',shell=True)
         self.api('PUT',f'/api/sessions/{sid}/tools',{'image_generate':True})
-        request = self.operator_request('POST', f'/api/sessions/{sid}/blobs', PNG,
+        request = self.operator_request('POST', f'/api/sessions/{sid}/resources', PNG,
                                         {'Authorization': 'Bearer test-secret'})
-        with urllib.request.urlopen(request) as response: blob=json.load(response)['id']
-        for images in [[],[blob],[blob,blob],['$WISH_BLOB_ID_0']]:
-            args={'prompt':'Keep $WISH_BLOB_ID_0 literal in the scene','reference_images':images}
+        with urllib.request.urlopen(request) as response: resource=json.load(response)['id']
+        for images in [[],[resource],[resource,resource],['$WISH_RESOURCE_ID_0']]:
+            args={'prompt':'Keep $WISH_RESOURCE_ID_0 literal in the scene','reference_images':images}
             code,text=self.run_command(sid,"wish image_generate call chatgpt_image --json '"+json.dumps(args)+"'")
             self.assertEqual(code,0,text)
             post=next(r for r in reversed(server.seen) if r[0]=='POST')
@@ -66,7 +66,7 @@ class ImageGenerationTests(ExtensionTestCase):
         self.assertEqual(code,0,text)
         self.assertIn('model',json.loads(text)['tool']['input_schema']['properties'])
         for override in ['gpt-image-2.6', 'custom-image-alias', None]:
-            args={'prompt':'Per-call override','reference_images':[blob]}
+            args={'prompt':'Per-call override','reference_images':[resource]}
             if override is not None: args['model']=override
             code,text=self.run_command(sid,"wish image_generate call chatgpt_image --json '"+json.dumps(args)+"'")
             self.assertEqual(code,0,text)
@@ -75,7 +75,7 @@ class ImageGenerationTests(ExtensionTestCase):
             self.assertEqual(json.loads(text)['model'],override or 'gpt-image-2')
             self.assertEqual(self.api('GET','/api/config')['config']['image_generation']['providers']['codex_images']['model'],'gpt-image-2')
         before_rejected=len(server.seen)
-        code,text=self.run_command(sid,"wish image_generate call chatgpt_image --json '"+json.dumps({'prompt':'test rejection','model':'rejected-image-alias','reference_images':[blob]})+"'")
+        code,text=self.run_command(sid,"wish image_generate call chatgpt_image --json '"+json.dumps({'prompt':'test rejection','model':'rejected-image-alias','reference_images':[resource]})+"'")
         self.assertNotEqual(code,0,text)
         self.assertEqual(len(server.seen),before_rejected+1,'upstream rejection must not cause retries or fallback')
         self.assertEqual(server.seen[-1][3]['model'],'rejected-image-alias')
@@ -89,23 +89,23 @@ class ImageGenerationTests(ExtensionTestCase):
             settings=self.api('GET','/api/config')
             settings['config']['image_generation']['providers']['codex_images']['model']=model
             self.api('PUT','/api/config',settings)
-            code,text=self.run_command(sid,"wish image_generate call chatgpt_image --json '"+json.dumps({'prompt':'edit','reference_images':[blob]})+"'")
+            code,text=self.run_command(sid,"wish image_generate call chatgpt_image --json '"+json.dumps({'prompt':'edit','reference_images':[resource]})+"'")
             self.assertEqual(code,0,text)
             post=next(r for r in reversed(server.seen) if r[0]=='POST')
             self.assertTrue(post[1].endswith('/images/edits'))
             self.assertEqual(post[3]['model'],model)
             self.assertEqual(post[3]['images'],[{'image_url':'data:image/png;base64,'+B64}])
         before=len(server.seen)
-        for images in [['https://example.com/photo.png'],['/tmp/photo.png'],['0'*64],[blob]*15]:
+        for images in [['https://example.com/photo.png'],['/tmp/photo.png'],['0'*64],[resource]*15]:
             code,text=self.run_command(sid,"wish image_generate call chatgpt_image --json '"+json.dumps({'service':'codex_images','prompt':'edit','reference_images':images})+"'")
             self.assertNotEqual(code,0,text)
             if images[0].startswith('https:'):
                 self.assertIn('codex_images',text)
-                self.assertIn('session-owned image blob IDs',text)
+                self.assertIn('session-owned image resource IDs',text)
                 self.assertNotIn('NovelAI',text)
         other=self.create(model='run-command',shell=True)
         self.api('PUT',f'/api/sessions/{other}/tools',{'image_generate':True})
-        code,text=self.run_command(other,"wish image_generate call chatgpt_image --json '"+json.dumps({'prompt':'edit','reference_images':[blob]})+"'")
+        code,text=self.run_command(other,"wish image_generate call chatgpt_image --json '"+json.dumps({'prompt':'edit','reference_images':[resource]})+"'")
         self.assertNotEqual(code,0,text)
         self.assertEqual(len(server.seen),before,'invalid and foreign images must fail before submission')
         preset=next(p for p in self.api('GET','/api/image-presets')['presets'] if p['id']=='codex_images')
@@ -235,4 +235,4 @@ class ImageGenerationTests(ExtensionTestCase):
                 for _, _, headers in server.seen[1:]:
                     self.assertTrue({'authorization', 'x-api-key'}.isdisjoint(key.lower() for key in headers))
         self.assertEqual(other_origin.unexpected, [], 'private redirect target was contacted')
-        self.assertEqual(self.api('GET', path + '/blobs')['items'], [])
+        self.assertEqual(self.api('GET', path + '/resources')['items'], [])

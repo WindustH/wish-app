@@ -670,18 +670,18 @@ class TasksTests(ServerTestCase):
                     if finished: break
                     time.sleep(.02)
                 self.assertTrue(finished, 'perceive must settle while the question remains open')
-                [blob] = self.api('GET', base + '/blobs?include_hidden=true')['items']
-                self.api('DELETE', base + '/blobs/' + blob['id'], expected=409)
+                [resource] = self.api('GET', base + '/resources?include_hidden=true')['items']
+                self.api('DELETE', base + '/resources/' + resource['id'], expected=409)
                 # Protection belongs to the retained image, not the entire long-lived batch.
                 unrelated = self.root / 'unrelated.txt'
                 unrelated.write_text('removable')
-                other = self.api('POST', base + '/blobs/link', {'path': str(unrelated)})
-                self.api('DELETE', base + '/blobs/' + other['id'])
+                other = self.api('POST', base + '/resources/link', {'path': str(unrelated)})
+                self.api('DELETE', base + '/resources/' + other['id'])
                 self.api('POST', base + '/answer', {'call_id': form['call_id'], 'answers': [{'text': 'done'}]})
                 self.wait_finished(sid, drain_queue=True)
-                self.api('DELETE', base + '/blobs/' + blob['id'], expected=409)
+                self.api('DELETE', base + '/resources/' + resource['id'], expected=409)
                 self.api('POST', base + '/context/clear')
-                self.api('DELETE', base + '/blobs/' + blob['id'])
+                self.api('DELETE', base + '/resources/' + resource['id'])
 
     def test_preemption_preserves_shell_hard_timeout(self):
         sid = self.preempt_session()
@@ -815,12 +815,12 @@ class TasksTests(ServerTestCase):
         self.wait_finished(sid, drain_queue=True)
         source = self.root / "outside-history.txt"
         source.write_text("library only")
-        linked = self.api("POST", path + "/blobs/link", {"path":str(source)})["id"]
-        self.api("PATCH", path + f"/blobs/{linked}/library", {"pinned":True, "visible":True})
+        linked = self.api("POST", path + "/resources/link", {"path":str(source)})["id"]
+        self.api("PATCH", path + f"/resources/{linked}/library", {"pinned":True, "visible":True})
         shell = {"program":"/bin/sh", "args":["-e", "-c"]}
         self.api("PUT", path + "/shell", shell)
         self.stop()
-        directory = self.root / "data" / "blobs" / sid
+        directory = self.root / "data" / "resources" / sid
         (directory / ".env-aliases.json").unlink()
         self.start()
         fork = self.api("POST", path + "/fork", expected=201)["session"]
@@ -829,7 +829,7 @@ class TasksTests(ServerTestCase):
         image_id = hashlib.sha256(base64.b64decode(encoded)).hexdigest()
         self.assertEqual((target / image_id).read_bytes(), (directory / image_id).read_bytes())
         # The catalog is a storage detail. Verify the pinned linked item via the public view.
-        entries = self.api("GET", f"/api/sessions/{copy}/blobs")["items"]
+        entries = self.api("GET", f"/api/sessions/{copy}/resources")["items"]
         self.assertTrue(any(item["id"] == linked and item["pinned"] for item in entries), entries)
         self.assertEqual(fork["shell_command"], shell)
         self.api("POST", f"/api/sessions/{copy}/run", expected=202)

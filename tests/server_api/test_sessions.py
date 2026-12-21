@@ -44,7 +44,7 @@ class SessionsTests(ServerTestCase):
             self.api("POST", f"/api/sessions/{sid}/input", {"text": str(i) + "汉" * 800}, expected=202)
             self.wait_finished(sid)
         self.stop()
-        library = self.root / "data" / "blobs" / sid / ".library.json"
+        library = self.root / "data" / "resources" / sid / ".library.json"
         library.unlink(missing_ok=True)
         self.start()
         url = f"/api/storage/sessions/{sid}/preview"
@@ -382,7 +382,7 @@ class SessionsTests(ServerTestCase):
         error = self.api("POST", "/api/sessions", body, expected=400)
         self.assertIn("convert", json.dumps(error))
         self.assertEqual(self.api("GET", "/api/sessions"), before)
-        self.assertFalse((self.root / "data" / "blobs" / request_id).exists())
+        self.assertFalse((self.root / "data" / "resources" / request_id).exists())
         first["attachments"][0]["kind"] = "file"
         first["text"] = "remember alpha"
         accepted = self.api("POST", "/api/sessions", body, expected=201)
@@ -407,7 +407,7 @@ class SessionsTests(ServerTestCase):
         data = b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00heicmif1"
         digest = hashlib.sha256(data).hexdigest()
         before = self.api("GET", "/api/sessions")
-        request = self.operator_request("POST", f"/api/session-drafts/{request_id}/blobs",
+        request = self.operator_request("POST", f"/api/session-drafts/{request_id}/resources",
             data=data, headers={"Authorization": "Bearer test-secret", "Content-Type": "application/octet-stream"})
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=5) as response:
             self.assertEqual(json.load(response)["id"], digest)
@@ -419,7 +419,7 @@ class SessionsTests(ServerTestCase):
                 {"kind": "file", "name": "misnamed.png", "placeholder": token, "id": digest}]}}, expected=201)
         self.assertEqual(result["session"]["id"], request_id)
         self.wait_finished(request_id, drain_queue=True)
-        self.assertEqual((self.root / "data" / "blobs" / request_id / digest).read_bytes(), data)
+        self.assertEqual((self.root / "data" / "resources" / request_id / digest).read_bytes(), data)
 
     def test_explicit_naming_is_stateless_and_first_message_has_no_agent_tools(self):
         sid = self.create(shell=True)
@@ -717,9 +717,9 @@ class SessionsTests(ServerTestCase):
         shared.write_text("shared file")
         separate = self.root / "recipient.txt"
         separate.write_text("recipient file")
-        shared_id = self.api("POST", f"/api/sessions/{sender}/blobs/link", {"path":str(shared)})["id"]
-        self.api("POST", f"/api/sessions/{target}/blobs/link", {"path":str(separate)})
-        text = "[Shared](wish://blob/$WISH_SESSION_ID_0/$WISH_BLOB_ID_0)\nhello\nworld"
+        shared_id = self.api("POST", f"/api/sessions/{sender}/resources/link", {"path":str(shared)})["id"]
+        self.api("POST", f"/api/sessions/{target}/resources/link", {"path":str(separate)})
+        text = "[Shared](wish://resource/$WISH_SESSION_ID_0/$WISH_RESOURCE_ID_0)\nhello\nworld"
         result = self.session_tool(sender, {"action":"send", "target":target, "input":{"text":text}})
         self.assertEqual(result["status"], "success", result)
         self.wait_finished(target, drain_queue=True)
@@ -730,8 +730,8 @@ class SessionsTests(ServerTestCase):
         recipient_env = self.api("GET", f"/api/sessions/{target}/environment")
         sender_name = next(key for key,value in recipient_env.items() if value == sender)
         shared_name = next(key for key,value in recipient_env.items() if value == shared_id)
-        self.assertNotEqual(shared_name, "WISH_BLOB_ID_0")
-        self.assertIn(f"wish://blob/${sender_name}/${shared_name}", rows[0][1])
+        self.assertNotEqual(shared_name, "WISH_RESOURCE_ID_0")
+        self.assertIn(f"wish://resource/${sender_name}/${shared_name}", rows[0][1])
         self.assertIn("$" + sender_name, rows[0][1])
         self.assertNotIn(sender, rows[0][1])
         self.assertEqual(self.history_texts(other, "User"), [])
@@ -756,13 +756,13 @@ class SessionsTests(ServerTestCase):
         sid = self.create(model="simple-command", shell=True)
         source = self.root / 'quoted "input".txt'
         source.write_text("content")
-        code, output = self.run_command(sid, "wish blob --output-json add " + shlex.quote(str(source)))
+        code, output = self.run_command(sid, "wish library --output-json add " + shlex.quote(str(source)))
         self.assertEqual(code, 0, output)
         value = json.loads(output)
-        self.assertIn("$WISH_BLOB_ROOT", json.dumps(value))
+        self.assertIn("$WISH_RESOURCE_ROOT", json.dumps(value))
         self.assertNotIn(str(directory), json.dumps(value))
-        self.assertIn("$WISH_BLOB_ID_0", json.dumps(value))
-        code, output = self.run_command(sid, "wish blob --output-json list")
+        self.assertIn("$WISH_RESOURCE_ID_0", json.dumps(value))
+        code, output = self.run_command(sid, "wish library --output-json list")
         self.assertEqual(code, 0, output)
         self.assertIsInstance(json.loads(output), dict)
 
@@ -784,13 +784,13 @@ class SessionsTests(ServerTestCase):
         scratch = Path(self.api("GET", path)["session"]["temp_dir"])
         self.stop()
         # A broken alias file prevents a cold open. Deletion needs only the owner record.
-        blobs = self.root / "data" / "blobs" / sid
-        (blobs / ".env-aliases.json").write_text("not-json")
+        resources = self.root / "data" / "resources" / sid
+        (resources / ".env-aliases.json").write_text("not-json")
         self.start()
         self.api("DELETE", path, expected=204)
         self.api("GET", path, expected=404)
         self.api("DELETE", path, expected=404)
-        self.assertFalse(blobs.exists())
+        self.assertFalse(resources.exists())
         self.assertFalse(scratch.exists())
 
     def test_restart_collects_detached_directories_and_preserves_live_sessions(self):
@@ -815,20 +815,20 @@ class SessionsTests(ServerTestCase):
         path = f"/api/sessions/{sid}"
         env = self.api("GET", path + "/environment")
         self.assertEqual(env["WISH_SESSION_ID_0"], sid)
-        self.assertEqual(env["WISH_BLOB_ROOT"], str(self.root / "data" / "blobs" / sid))
+        self.assertEqual(env["WISH_RESOURCE_ROOT"], str(self.root / "data" / "resources" / sid))
         self.assertNotIn("WISH_SESSION_TOKEN", env)
         self.assertNotIn("PATH", env)
         def upload(data):
-            return self.upload_blob(sid, data)["id"]
+            return self.upload_resource(sid, data)["id"]
         first, second = upload(b"first file"), upload(b"second file")
         env = self.api("GET", path + "/environment")
-        self.assertEqual([env["WISH_BLOB_ID_0"], env["WISH_BLOB_ID_1"]], [first, second])
-        code, output = self.run_command(sid, 'cat "$WISH_BLOB_ROOT/$WISH_BLOB_ID_0"')
+        self.assertEqual([env["WISH_RESOURCE_ID_0"], env["WISH_RESOURCE_ID_1"]], [first, second])
+        code, output = self.run_command(sid, 'cat "$WISH_RESOURCE_ROOT/$WISH_RESOURCE_ID_0"')
         self.assertEqual((code, output), (0, "first file"))
         # CLI output uses aliases; quoted literal aliases are resolved server-side too.
-        code, output = self.run_command(sid, "wish blob mention '$WISH_BLOB_ID_0' --label Document")
+        code, output = self.run_command(sid, "wish library mention '$WISH_RESOURCE_ID_0' --label Document")
         self.assertEqual(code, 0, output)
-        self.assertIn("$WISH_BLOB_ID_0", output)
+        self.assertIn("$WISH_RESOURCE_ID_0", output)
         self.assertIn("$WISH_SESSION_ID_0", output)
         self.assertNotIn(first, output)
         self.assertNotIn(sid, output)
@@ -858,28 +858,28 @@ class SessionsTests(ServerTestCase):
         self.assertTrue(any(event.get("arguments", {}).get("action") == "show" for event in uses))
         self.assertFalse(any(event.get("type") == "command_tool_result" for event in self.application_events(sid)))
         # A missing or private variable is rejected, not interpreted as process env or shell syntax.
-        code, output = self.run_command(sid, "wish blob mention '$WISH_SESSION_TOKEN'")
+        code, output = self.run_command(sid, "wish library mention '$WISH_SESSION_TOKEN'")
         self.assertNotEqual(code, 0)
-        self.api("DELETE", path + "/blobs/" + first)
+        self.api("DELETE", path + "/resources/" + first)
         third = upload(b"third file")
-        self.assertEqual(self.api("GET", path + "/environment")["WISH_BLOB_ID_2"], third)
+        self.assertEqual(self.api("GET", path + "/environment")["WISH_RESOURCE_ID_2"], third)
         for index in range(3, 37):
             identifier = upload(f"file {index}".encode())
             if index in (9,10,35,36):
                 suffix = {9:"9",10:"A",35:"Z",36:"10"}[index]
-                self.assertEqual(self.api("GET", path + "/environment")["WISH_BLOB_ID_" + suffix], identifier)
+                self.assertEqual(self.api("GET", path + "/environment")["WISH_RESOURCE_ID_" + suffix], identifier)
         self.stop(); self.start()
         restored = self.api("GET", path + "/environment")
-        self.assertEqual(restored["WISH_BLOB_ID_0"], first)
-        self.assertEqual(restored["WISH_BLOB_ID_2"], third)
+        self.assertEqual(restored["WISH_RESOURCE_ID_0"], first)
+        self.assertEqual(restored["WISH_RESOURCE_ID_2"], third)
         self.assertEqual(restored[alias], other)
         copy = self.api("POST", path + "/fork", expected=201)["session"]["id"]
         fork_env = self.api("GET", f"/api/sessions/{copy}/environment")
         self.assertEqual(fork_env["WISH_SESSION_ID_0"], copy)
-        self.assertEqual(fork_env["WISH_BLOB_ID_2"], third)
-        code, output = self.run_command(copy, 'cat "$WISH_BLOB_ROOT/$WISH_BLOB_ID_2"')
+        self.assertEqual(fork_env["WISH_RESOURCE_ID_2"], third)
+        code, output = self.run_command(copy, 'cat "$WISH_RESOURCE_ROOT/$WISH_RESOURCE_ID_2"')
         self.assertEqual((code, output), (0, "third file"))
-        code, output = self.run_command(sid, 'cat "$WISH_BLOB_ROOT/${WISH_BLOB_ID_2}"')
+        code, output = self.run_command(sid, 'cat "$WISH_RESOURCE_ROOT/${WISH_RESOURCE_ID_2}"')
         self.assertEqual((code, output), (0, "third file"))
 
     def test_session_temporary_directory_is_fixed_and_exposed(self):
@@ -1051,7 +1051,7 @@ class SessionsTests(ServerTestCase):
         sid = self.create(model="test")
         # Upload two plain files and one PNG image that will be referenced in a user message.
         def upload(name, data):
-            return self.upload_blob(sid, data, name)["id"]
+            return self.upload_resource(sid, data, name)["id"]
 
         f1 = upload("one.txt", b"file-one")
         f2 = upload("two.txt", b"file-two")
@@ -1063,7 +1063,7 @@ class SessionsTests(ServerTestCase):
         self.api("POST", f"/api/sessions/{sid}/messages", {
             "User": {
                 "content": [
-                    {"ImageRef": {"mime_type": "image/png", "blob_id": protected, "byte_count": len(png)}},
+                    {"ImageRef": {"mime_type": "image/png", "resource_id": protected, "byte_count": len(png)}},
                 ]
             }
         }, expected=201)
@@ -1074,13 +1074,13 @@ class SessionsTests(ServerTestCase):
 
         # Batch hide with duplicate + missing id.
         res = self.api("POST", f"/api/sessions/{sid}/library/batch", {
-            "ids": [f1, f1, f2, "not-a-blob"],
+            "ids": [f1, f1, f2, "not-a-resource"],
             "action": "hide",
         })
         self.assertEqual([item["id"] for item in res["succeeded"]], [f1, f2])
         self.assertTrue(all(not item["entry"]["visible"] and not item["entry"]["pinned"] for item in res["succeeded"]))
         self.assertEqual(len(res["failed"]), 1)
-        self.assertEqual(res["failed"][0]["id"], "not-a-blob")
+        self.assertEqual(res["failed"][0]["id"], "not-a-resource")
         self.assertEqual((res["failed"][0]["status"], res["failed"][0]["code"],
                           res["failed"][0]["details"]), (404, "request.not_found", None))
 
@@ -1106,7 +1106,7 @@ class SessionsTests(ServerTestCase):
                           failed_by_id[protected]["details"]), (409, "library.image_in_use", None))
         self.assertEqual(failed_by_id["0" * 64]["status"], 404)
 
-        remaining = {item["id"] for item in self.api("GET", f"/api/sessions/{sid}/blobs?include_hidden=true")["items"]}
+        remaining = {item["id"] for item in self.api("GET", f"/api/sessions/{sid}/resources?include_hidden=true")["items"]}
         self.assertNotIn(f1, remaining)
         self.assertNotIn(f2, remaining)
         self.assertIn(protected, remaining)

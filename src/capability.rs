@@ -4,7 +4,7 @@
 pub enum Capability {
   History,
   Perceive,
-  Blob,
+  Library,
   Sessions,
   Shell,
   Script,
@@ -23,7 +23,7 @@ impl Capability {
   pub const ALL: [Self; 15] = [
     Self::History,
     Self::Perceive,
-    Self::Blob,
+    Self::Library,
     Self::Sessions,
     Self::Shell,
     Self::Script,
@@ -41,7 +41,7 @@ impl Capability {
     Some(match name {
       "history_read" | "history_query" => Self::History,
       "perceive" => Self::Perceive,
-      "blob" => Self::Blob,
+      "library" => Self::Library,
       "session" => Self::Sessions,
       "shell" | "shell_start" | "shell_edit" | "shell_poll" | "shell_write" | "shell_kill" => {
         Self::Shell
@@ -81,11 +81,13 @@ impl Capability {
     Some(match self {
       Self::Sessions => "`wish session` — manage sessions",
       Self::Task => "`wish task` — background jobs and stdin",
-      Self::Blob => "`wish blob` — Wish Library: files, links and local websites",
+      Self::Library => {
+        "`wish library` — Wish Library: files, links, Elicit documents and local websites. Add a website only once; reuse its ID with `wish library mention ID`."
+      }
       Self::WebSearch => "`wish web_search 'query'`",
       Self::WebFetch => "`wish web_fetch 'URL'`",
       Self::ImageGenerate => {
-        "`wish image_generate 'prompt' [--reference BLOB_ID]` — paid; do not retry unknown outcomes"
+        "`wish image_generate 'prompt' [--reference RESOURCE_ID]` — paid; do not retry unknown outcomes"
       }
       Self::History => "`wish history` — read/query history",
       Self::Browser => "`wish browser` — browser control",

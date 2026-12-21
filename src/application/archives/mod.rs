@@ -118,7 +118,7 @@ pub async fn download(
   app: &Arc<App>,
   id: &str,
   export: bool,
-) -> Result<(super::attachments::BlobReader, String), Error> {
+) -> Result<(super::attachments::ResourceReader, String), Error> {
   if !export {
     let app = app.clone();
     let id = id.to_owned();
@@ -138,9 +138,9 @@ pub async fn download(
       let length = file.metadata().map_err(Error::internal)?.len();
       let name = filename(&m)?;
       Ok((
-        super::attachments::BlobReader {
+        super::attachments::ResourceReader {
           length,
-          content: super::attachments::BlobContent::File(tokio::fs::File::from_std(file)),
+          content: super::attachments::ResourceContent::File(tokio::fs::File::from_std(file)),
           path: root.join(relative),
           mime_type: "application/zip".into(),
           version: format!("\"{}\"", m["sha256"].as_str().unwrap_or(&id)),
@@ -157,9 +157,9 @@ pub async fn download(
   })?;
   let name = filename(&m)?;
   Ok((
-    super::attachments::BlobReader {
+    super::attachments::ResourceReader {
       length: file.metadata().await.map_err(Error::internal)?.len(),
-      content: super::attachments::BlobContent::File(file),
+      content: super::attachments::ResourceContent::File(file),
       path,
       mime_type: "application/zip".into(),
       version: format!("\"{}\"", m["sha256"].as_str().unwrap_or(id)),
@@ -354,19 +354,19 @@ pub(super) fn library_files(
   dir: &Path,
   ids: &[String],
 ) -> Result<(), Error> {
-  let snapshot = app.management.subset_blob_snapshot(owner, ids)?;
-  for blob in &snapshot.blobs {
-    if blob.kind == crate::storage::management::blobs::BlobKind::Link
-      && let Some(path) = &blob.source_path
+  let snapshot = app.management.subset_resource_snapshot(owner, ids)?;
+  for resource in &snapshot.resources {
+    if resource.kind == crate::storage::management::resources::ResourceKind::Link
+      && let Some(path) = &resource.source_path
       && let Some(links) = w.manifest["external_links"].as_array_mut()
     {
-      links.push(json!({"id":blob.blob_id,"path":path}));
+      links.push(json!({"id":resource.resource_id,"path":path}));
     }
   }
   for id in ids {
-    w.tree(dir, Path::new(id), "blobs")?;
+    w.tree(dir, Path::new(id), "resources")?;
   }
-  w.json("blobs/.blobs.json", &serde_json::to_value(&snapshot).map_err(Error::internal)?)
+  w.json("resources/.resources.json", &serde_json::to_value(&snapshot).map_err(Error::internal)?)
 }
 
 pub(super) fn usage(app: &App, path: &Path) -> Result<(i64, i64, Value), Error> {

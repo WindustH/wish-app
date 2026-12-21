@@ -82,9 +82,9 @@ class SubagentArchiveTests(ServerTestCase):
         assets = {}
         for sid in relationships:
             data = f"owned file {sid}".encode()
-            status, blob = self.request("POST", f"/api/sessions/{sid}/blobs", data, content_type="application/octet-stream")
-            self.assertEqual(status, 200, blob)
-            assets[sid] = (blob["id"], data)
+            status, resource = self.request("POST", f"/api/sessions/{sid}/resources", data, content_type="application/octet-stream")
+            self.assertEqual(status, 200, resource)
+            assets[sid] = (resource["id"], data)
 
         export = self.api("POST", f"/api/sessions/{parent}/export")
         status, raw = self.request("GET", export["download_url"])
@@ -126,10 +126,10 @@ class SubagentArchiveTests(ServerTestCase):
                 self.assertEqual((management["id"], management.get("parent_id")), (sid, relationships[sid]))
                 self.assertIn(f"{text} transcript".encode(), z.read(prefix + "transcript.md"))
                 self.assertIn(f"{text} transcript".encode(), z.read(prefix + "storage/items.jsonl"))
-                blob, data = assets[sid]
-                self.assertEqual(z.read(prefix + "blobs/" + blob), data)
+                resource, data = assets[sid]
+                self.assertEqual(z.read(prefix + "resources/" + resource), data)
                 self.api("GET", f"/api/sessions/{sid}", expected=404)
-                self.assertFalse((self.root / "data/blobs" / sid).exists())
+                self.assertFalse((self.root / "data/resources" / sid).exists())
         self.api("GET", f"/api/sessions/{survivor}")
         self.api("DELETE", f"/api/archives/{aid}", expected=204)
         self.assertEqual(self.upstream.requests, [])
@@ -315,7 +315,7 @@ class SubagentArchiveTests(ServerTestCase):
         data = self.root / "data"
         with closing(sqlite3.connect(data / "management.sqlite")) as db, db:
             for sid in [root, leaf]:
-                directory = data / "blobs" / sid
+                directory = data / "resources" / sid
                 directory.mkdir(parents=True)
                 (directory / "recover").write_text("retained source")
                 db.execute("INSERT INTO session_releases(id,pending) VALUES(?,?)",
@@ -325,12 +325,12 @@ class SubagentArchiveTests(ServerTestCase):
         package.write_bytes(b"corrupt")
         self.start()
         for sid in [root, leaf]:
-            self.assertTrue((data / "blobs" / sid / "recover").is_file())
+            self.assertTrue((data / "resources" / sid / "recover").is_file())
         self.api("DELETE", f"/api/archives/{aid}", expected=409)
         self.stop()
         package.write_bytes(original)
         self.start()
         for sid in [root, leaf]:
-            self.assertFalse((data / "blobs" / sid).exists())
+            self.assertFalse((data / "resources" / sid).exists())
             self.api("GET", f"/api/sessions/{sid}", expected=404)
         self.api("DELETE", f"/api/archives/{aid}", expected=204)

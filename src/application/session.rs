@@ -16,7 +16,7 @@ pub(super) mod status;
 mod tool_settings;
 mod tools;
 mod working_directory;
-pub(crate) use tools::{BlobPublication, PublishedOutcome};
+pub(crate) use tools::{PublishedOutcome, ResourcePublication};
 
 pub use super::capabilities::{ToolChanges, ToolSwitches};
 use crate::storage::management::ManagementStore;
@@ -204,8 +204,8 @@ pub struct SessionSlot {
   pub(super) tools: SessionTools,
   /// The command this session's shell tool starts, whether or not the tool is on.
   effective_shell: Arc<RwLock<ShellCommand>>,
-  /// The session's blobs: attachments, generated media and transcripts.
-  pub(super) blob_dir: PathBuf,
+  /// The session's resources: attachments, generated media and transcripts.
+  pub(super) resource_dir: PathBuf,
   /// What this session's shell shows the MCP bridge; made anew each time the session opens, since
   /// its shells do not outlive the process.
   pub(super) bridge_token: String,
@@ -213,7 +213,7 @@ pub struct SessionSlot {
   pub(super) app: Weak<App>,
   pub(super) aliases: Arc<super::env_aliases::Aliases>,
   /// Upload/link publication (including visible membership) must finish before reclamation.
-  pub(super) blob_publication: Arc<tokio::sync::RwLock<()>>,
+  pub(super) resource_publication: Arc<tokio::sync::RwLock<()>>,
   /// Separate from file publication: cleanup and export do not close tool admission.
   pub(super) admission: Arc<tokio::sync::RwLock<()>>,
   /// This session's live events, for `GET /sessions/{id}/events`.
@@ -263,9 +263,9 @@ impl SessionSlot {
     // Set whatever the switches say: the bridge checks them, and the environment stays as it is.
     shell_config.env.extend(app.bridge.shell_environment(&descriptor.id, &bridge_token));
     shell_config.env.insert("WISH_TMPDIR".into(), temp_dir.to_string_lossy().into_owned());
-    let blob_dir = std::path::absolute(app.data_dir.blobs(&descriptor.id))
+    let resource_dir = std::path::absolute(app.data_dir.resources(&descriptor.id))
       .map_err(ApplicationError::internal)?;
-    let alias_directory = blob_dir.clone();
+    let alias_directory = resource_dir.clone();
     let aliases = blocking(move || super::env_aliases::Aliases::open(&alias_directory)).await?;
     aliases
       .environment
@@ -308,9 +308,9 @@ impl SessionSlot {
       session: Arc::new(AsyncMutex::new(session)),
       update_lock: Arc::new(AsyncMutex::new(())),
       effective_shell,
-      blob_dir,
+      resource_dir,
       aliases,
-      blob_publication: Default::default(),
+      resource_publication: Default::default(),
       admission: Default::default(),
       bridge_token,
       tasks: app.lifecycle.tasks.clone(),
@@ -552,7 +552,7 @@ impl SessionSlot {
     let admission = self.admit()?;
     let slot = self.clone();
     let owner = self.get_descriptor().id;
-    super::model_images::retain_input(&self.management, &owner, &self.blob_dir, &mut message)
+    super::model_images::retain_input(&self.management, &owner, &self.resource_dir, &mut message)
       .await?;
     blocking(move || {
       let _guards = (admission, publication);
@@ -583,7 +583,7 @@ impl SessionSlot {
     &self,
   ) -> Result<tokio::sync::OwnedRwLockReadGuard<()>, ApplicationError> {
     self.check_admission()?;
-    let publication = self.blob_publication.clone().read_owned().await;
+    let publication = self.resource_publication.clone().read_owned().await;
     self.require_live()?;
     Ok(publication)
   }

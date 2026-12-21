@@ -42,15 +42,15 @@ Each conversation is an independent **session** with its own working directory, 
 
 ### Lean tools via `wish` commands
 
-Instead of stuffing dozens of JSON tool schemas into every prompt—which inflates context and breaks prompt caching whenever you add an integration—Wish exposes most capabilities as subcommands of the `wish` CLI inside the session's shell: `wish skill`, `wish mcp`, `wish web_search`, `wish web_fetch`, `wish image_generate`, `wish task`, `wish blob`, `wish history`, `wish ask_user`, and `wish session`. The model discovers and calls them only when a task calls for them.
+Instead of stuffing dozens of JSON tool schemas into every prompt—which inflates context and breaks prompt caching whenever you add an integration—Wish exposes most capabilities as subcommands of the `wish` CLI inside the session's shell: `wish skill`, `wish mcp`, `wish web_search`, `wish web_fetch`, `wish image_generate`, `wish task`, `wish library`, `wish history`, `wish ask_user`, and `wish session`. The model discovers and calls them only when a task calls for them.
 
 If you turn off a session's shell (or switch a specific capability to direct tool mode), Wish advertises the enabled tools directly in the model request instead.
 
 ### Session files and local links
 
-Every session has a file library (`$WISH_BLOB_ROOT` in its shell) alongside a scratch directory (`$WISH_TMPDIR`). You can upload files into a session or link existing files on your machine without duplicating bytes. When the model cites a file using a Markdown link or `wish://blob/...` reference, clicking it in the web app opens the image, jumps to the referenced PDF page, seeks to the timestamp in audio or video, or opens a text preview at the cited line.
+Every session has a file library (`$WISH_RESOURCE_ROOT` in its shell) alongside a scratch directory (`$WISH_TMPDIR`). You can upload files into a session or link existing files on your machine without duplicating bytes. When the model cites a file using a Markdown link or `wish://resource/...` reference, clicking it in the web app opens the image, jumps to the referenced PDF page, seeks to the timestamp in audio or video, or opens a text preview at the cited line.
 
-Use `wish blob mention 'notes #1.txt' --line 42` to generate a link to one 1-based text line, or write `[notes](/absolute/path/notes%20%231.txt#line=42)` directly in Markdown. The command accepts literal paths (`#` in the filename stays part of the filename); Markdown paths use URL encoding. A line anchor is `#line=42` for both paths and `wish://blob/OWNER/ID` references. PDF and audio/video links keep their existing page/time syntax (`#page=N` or `#time=SECONDS` on paths, `?page=N` or `?time=SECONDS` on blob URLs). Do not combine a line with a page or time. Mentioning a line checks the coordinate, not whether the file currently has that many lines.
+Use `wish library mention 'notes #1.txt' --line 42` to generate a link to one 1-based text line, or write `[notes](/absolute/path/notes%20%231.txt#line=42)` directly in Markdown. The command accepts literal paths (`#` in the filename stays part of the filename); Markdown paths use URL encoding. A line anchor is `#line=42` for both paths and `wish://resource/OWNER/ID` references. PDF and audio/video links keep their existing page/time syntax (`#page=N` or `#time=SECONDS` on paths, `?page=N` or `?time=SECONDS` on resource URLs). Do not combine a line with a page or time. Mentioning a line checks the coordinate, not whether the file currently has that many lines.
 
 ## Built-in offline manual
 
@@ -67,7 +67,7 @@ Run `wish docs` for the chapter index, `wish docs configuration` for configurati
 wish web_search 'Rust documentation'
 wish web_fetch 'https://example.org/'
 wish image_generate 'A watercolor landscape'
-wish image_generate 'Make it winter' --reference "$WISH_BLOB_ID_0"
+wish image_generate 'Make it winter' --reference "$WISH_RESOURCE_ID_0"
 ```
 
 These commands use the first compatible enabled service in configured priority order. Add `--service ID` to select one. Run `wish web_search list`, `wish web_fetch list` or `wish image_generate list` to see the tools and service IDs for that command. For example, if the second service ID is `studio`, use `wish image_generate 'A lake' --service studio`. An unavailable selection fails rather than silently switching providers. For long pages follow the printed cursor command. For provider-specific options use the same command's `inspect` and `call` subcommands, e.g. `wish image_generate inspect openai_image`, then `wish image_generate call openai_image --json '{"prompt":"A lake","service":"studio"}'`. Use `--` before a literal query or prompt named `list`, `inspect` or `call`. Image generation can incur charges; do not retry a submission whose outcome is unknown. With Shell off the matching JavaScript commands are `web_search`, `web_fetch` and `image_generate`; use `wish.help(name)` for arguments.

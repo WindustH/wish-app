@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 const SEARCH: &str =
   "wish web_search 'query' [--service ID]\nExample: wish web_search 'Rust documentation'";
 const FETCH: &str = "wish web_fetch URL [--service ID]\nwish web_fetch --cursor CURSOR --service ID\nExample: wish web_fetch 'https://example.org/'";
-const IMAGE: &str = "wish image_generate 'prompt' [--reference BLOB_ID ...] [--service ID]\nRepeat --reference for multiple inputs. Paid: do not resubmit an unknown outcome.\nExample: wish image_generate 'A paper crane'";
+const IMAGE: &str = "wish image_generate 'prompt' [--reference RESOURCE_ID ...] [--service ID]\nRepeat --reference for multiple inputs. Paid: do not resubmit an unknown outcome.\nExample: wish image_generate 'A paper crane'";
 pub async fn run(command: &str, args: Vec<String>) -> i32 {
   let (key, help, permission, tag) = match command {
     "web_search" => ("query", SEARCH, Permission::WebSearch, "search"),

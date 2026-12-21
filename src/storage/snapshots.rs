@@ -24,7 +24,7 @@ impl SnapshotStore {
       return Err(RepositoryError::internal("snapshot exceeds 8 MiB limit"));
     }
     tokio::fs::create_dir_all(&self.directory).await.map_err(RepositoryError::internal)?;
-    super::blobs::atomic_write(&self.directory.join(format!("{id}.json")), &bytes)
+    super::resources::atomic_write(&self.directory.join(format!("{id}.json")), &bytes)
       .await
       .map_err(RepositoryError::internal)?;
     Ok(id)

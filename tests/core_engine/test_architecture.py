@@ -29,7 +29,7 @@ class ArchitectureTests(unittest.TestCase):
             (core / "src/application").mkdir()
             aliases = core / "src/application/env_aliases.rs"
             for source in (
-                "use crate::{session::ToolOutcome, storage::blobs};",
+                "use crate::{session::ToolOutcome, storage::resources};",
                 "use crate::{application::{error}, session::{ToolOutcome}};",
                 "use super::{other::{session}, error};",
             ):
@@ -39,7 +39,7 @@ class ArchitectureTests(unittest.TestCase):
             for source in (
                 "type Host = super :: session :: SessionSlot;",
                 "use crate::application::session as runtime;",
-                "use crate::{storage::blobs, application::{error, session::{SessionSlot as Host}}};",
+                "use crate::{storage::resources, application::{error, session::{SessionSlot as Host}}};",
                 "pub use super::{error, session::{self as runtime, SessionSlot}};",
             ):
                 with self.subTest(source=source):
@@ -95,20 +95,20 @@ class ArchitectureTests(unittest.TestCase):
                     self.assertEqual(check_architecture(core), [
                         "application/account_pool.rs must not depend on the concrete model provider"])
 
-    def test_blobs_use_the_mime_definition_not_the_publisher(self):
+    def test_resources_use_the_mime_definition_not_the_publisher(self):
         with tempfile.TemporaryDirectory() as directory:
             core = Path(directory)
             (core / "src/protocol").mkdir(parents=True)
             (core / "src/storage").mkdir()
-            blobs = core / "src/storage/blobs.rs"
-            blobs.write_text("use crate::{utils::media_format::mime, storage::repository_error::RepositoryError};")
+            resources = core / "src/storage/resources.rs"
+            resources.write_text("use crate::{utils::media_format::mime, storage::repository_error::RepositoryError};")
             self.assertEqual(check_architecture(core), [])
             for source in (
-                "use crate::{utils, storage::{blobs, media::mime as sniff}};",
+                "use crate::{utils, storage::{resources, media::mime as sniff}};",
                 "use super::{media as artifact, repository_error};",
                 "fn f() { super :: media :: mime(&[]); }",
             ):
                 with self.subTest(source=source):
-                    blobs.write_text(source)
+                    resources.write_text(source)
                     self.assertEqual(check_architecture(core), [
-                        "storage/blobs.rs must not take MIME detection from the artifact publisher"])
+                        "storage/resources.rs must not take MIME detection from the artifact publisher"])

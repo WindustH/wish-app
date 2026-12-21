@@ -115,7 +115,7 @@ pub(super) fn create_stage(app: &App, intent: &RestoreIntent) -> Result<PathBuf,
 }
 pub(super) fn prepare(app: &App, intent: &RestoreIntent, path: &Path) -> Result<(), Error> {
   for id in &intent.targets {
-    mark(&path.join("blobs").join(id), &intent.nonce)?;
+    mark(&path.join("resources").join(id), &intent.nonce)?;
     mark(&path.join("shell").join(id), &intent.nonce)?;
     let workspace = path.join("workspace").join(id);
     if exists(&workspace)? {
@@ -131,7 +131,7 @@ pub(super) fn install(app: &App, intent: &RestoreIntent, path: &Path) -> Result<
     return Ok(());
   }
   for (sub, root) in [
-    ("blobs", app.data_dir.blob_root()),
+    ("resources", app.data_dir.resource_root()),
     ("shell", app.data_dir.shell_root()),
     ("workspace", app.data_dir.workspace_root()),
   ] {
@@ -199,7 +199,7 @@ pub(super) fn remove_stage(app: &App, intent: &RestoreIntent) -> Result<(), Erro
 }
 pub(super) fn rollback(app: &App, intent: &RestoreIntent) -> Result<(), Error> {
   for id in &intent.targets {
-    remove_owned(&app.data_dir.blobs(id), &intent.nonce, false, MARKER)?;
+    remove_owned(&app.data_dir.resources(id), &intent.nonce, false, MARKER)?;
     remove_owned(&app.data_dir.shell(id), &intent.nonce, false, MARKER)?;
     crate::application::workspace::check_root(&app.data_dir)?;
     remove_owned(

@@ -41,5 +41,5 @@ Serialized types under Core’s `src/session/` and `protocol/src/protocol/` are 
 - [Protocol Layer](protocol.md) — `ModelUseProtocol` dialects, interrupted stream replay rules, `Endpoint`, `Error`, and auxiliary protocols.
 - [Session Engine](session.md) — Single-owner `Session` model, durable queue, context generations, crash settlement, history search, and call records.
 - [Executor & Compaction](executor.md) — Run loop, selection boundaries, cancellation scopes, output continuation, and local/upstream compaction.
-- [Storage & Migrations](storage-and-migration.md) — Single-writer SQLite engine, `StoredValue::KIND`, blobs/aliases, and startup format migrations.
+- [Storage & Migrations](storage-and-migration.md) — Single-writer SQLite engine, `StoredValue::KIND`, resources/aliases, and startup format migrations.
 - [Tools & Extensions](tools-and-extensions.md) — Capability delivery, shell/task supervision, supplier extension isolation, MCP, skills, peers, and folders.

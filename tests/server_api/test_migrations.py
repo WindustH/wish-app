@@ -7,10 +7,68 @@ import string
 import sqlite3
 import subprocess
 import time
+import unittest
+from pathlib import Path
 
 from wish_test.server import ServerTestCase
 
 class MigrationsTests(ServerTestCase):
+    def test_a_new_data_directory_is_marked_current(self):
+        latest = self.format_version()
+        self.assertEqual(latest, 26)
+        with contextlib.closing(sqlite3.connect(self.root / "data" / "management.sqlite")) as db:
+            self.assertTrue(db.execute("SELECT 1 FROM sqlite_master WHERE name='resources'").fetchone())
+        self.stop(); self.start()
+        self.assertEqual(self.format_version(), latest)
+        self.assertFalse((self.root / "data" / "backups").exists())
+
+    def test_old_storage_requires_offline_conversion_before_writing(self):
+        self.create()
+        self.stop()
+        data = self.root / 'data'
+        marker = data / 'format.json'
+        for version in (25, 24, 0):
+            marker.write_text(json.dumps({'version': version}))
+            original = self.config.read_bytes()
+            result = self.run_binary()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('resource cutover required', result.stderr)
+            self.assertEqual(self.format_version(), version)
+            self.assertEqual(self.config.read_bytes(), original)
+
+
+# These historical fixtures use the old wire protocol. Do not send v5 requests
+# to a v6 server. Run them in the format-25 checkout before the offline step.
+@unittest.skipUnless(os.environ.get('WISH_FORMAT25_BIN'), 'requires WISH_FORMAT25_BIN for pre-cutover formats')
+class Format25Fixtures(ServerTestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.binary = Path(os.environ['WISH_FORMAT25_BIN']).resolve(strict=True)
+
+    def operator_request(self, method, path, data=None, headers=None):
+        return super().operator_request(method, path, data, {**(headers or {}), 'X-Wish-Api-Contract': '5'})
+
+    def test_offline_resource_cutover(self):
+        sid = self.create(shell=True)
+        base = f'/api/sessions/{sid}'
+        self.api('POST', base + '/elicit', {'action':'create', 'title':'Trial', 'nodes':[
+            {'id':'a','question':'Where?', 'options':['city','farm']}]})
+        old = self.api('GET', base + '/blobs')['items'][0]['id']
+        self.stop()
+        src = self.root / 'data'
+        dst = self.root / 'stage'
+        script = Path(__file__).resolve().parents[2] / 'tools/migrate_resources.py'
+        subprocess.run(['python3','-B',str(script),str(src),str(self.config),str(dst),str(dst)],check=True)
+        self.assertEqual(self.format_version(), 25)
+        self.assertEqual(json.loads((dst/'format.json').read_text())['version'], 26)
+        with contextlib.closing(sqlite3.connect(dst/'management.sqlite')) as db:
+            rid, path = db.execute('SELECT resource_id,source_path FROM resources WHERE owner_id=?',(sid,)).fetchone()
+            self.assertNotEqual(rid, old)
+            self.assertTrue(Path(path).is_file())
+            self.assertTrue(Path(path).is_relative_to(dst/'resources'))
+            self.assertNotIn(old, (dst/'resources'/sid/'.env-aliases.json').read_text())
+
+
     def test_retired_memory_migration_keeps_only_unrelated_grants(self):
         granted, denied, old = [self.create() for _ in range(3)]
         self.stop()
@@ -200,15 +258,6 @@ class MigrationsTests(ServerTestCase):
         # A switch already there stays as it was.
         self.assertFalse(self.api("GET", f"/api/sessions/{off}")["session"]["tools"]["skills"])
         self.assertTrue(json.loads(self.config.read_text())["defaults"]["tools"]["skills"])
-
-    def test_a_new_data_directory_is_marked_current(self):
-        latest = self.format_version()
-        self.assertEqual(latest, 25)
-        with contextlib.closing(sqlite3.connect(self.root / "data" / "management.sqlite")) as db:
-            self.assert_session_parent_index(db)
-        self.stop(); self.start()
-        self.assertEqual(self.format_version(), latest)
-        self.assertFalse((self.root / "data" / "backups").exists())
 
     def test_migration_switches_mcp_on_and_keeps_a_copy(self):
         sid = self.mcp_session(mcp=False)

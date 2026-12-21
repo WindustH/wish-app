@@ -9,13 +9,13 @@ use std::{
 #[derive(serde::Deserialize, Clone, Copy)]
 #[serde(default, deny_unknown_fields)]
 pub struct Include {
-  pub include_blobs: bool,
+  pub include_resources: bool,
   pub include_shell: bool,
   pub include_transcript: bool,
 }
 impl Default for Include {
   fn default() -> Self {
-    Self { include_blobs: true, include_shell: true, include_transcript: true }
+    Self { include_resources: true, include_shell: true, include_transcript: true }
   }
 }
 
@@ -45,10 +45,10 @@ fn transcript(w: &mut Writer, raw: &[u8]) -> Result<(), Error> {
       for part in content {
         if let Some(text) = part.pointer("/Text/text").and_then(Value::as_str) {
           w.bytes(text.as_bytes())?;
-        } else if let Some(id) = part.pointer("/ImageRef/blob_id").and_then(Value::as_str) {
-          w.bytes(format!("![image](blobs/{id})").as_bytes())?;
-        } else if let Some(id) = part.pointer("/MediaRef/blob_id").and_then(Value::as_str) {
-          w.bytes(format!("[media](blobs/{id})").as_bytes())?;
+        } else if let Some(id) = part.pointer("/ImageRef/resource_id").and_then(Value::as_str) {
+          w.bytes(format!("![image](resources/{id})").as_bytes())?;
+        } else if let Some(id) = part.pointer("/MediaRef/resource_id").and_then(Value::as_str) {
+          w.bytes(format!("[media](resources/{id})").as_bytes())?;
         } else {
           w.bytes(b"[media]")?;
         }
@@ -216,22 +216,22 @@ pub(super) fn write_session(
     }
     w.manifest["folder_path"] = placement["folder_path"].clone();
     w.manifest["model"] = record["status"]["config"]["model"].clone();
-    w.manifest["included"] = json!({"blobs":include.include_blobs,"shell":include.include_shell,"transcript":include.include_transcript});
+    w.manifest["included"] = json!({"resources":include.include_resources,"shell":include.include_shell,"transcript":include.include_transcript});
   }
   if record["session"]["has_workspace"] == true {
     w.workspace(app, id)?;
   }
   w.json("management.json", &record)?;
   records(app, id, w, None, include.include_transcript)?;
-  if include.include_blobs {
-    w.tree(&app.data_dir.blobs(id), Path::new(""), "blobs")?;
-    let snapshot = app.management.owner_blob_snapshot(id)?;
+  if include.include_resources {
+    w.tree(&app.data_dir.resources(id), Path::new(""), "resources")?;
+    let snapshot = app.management.owner_resource_snapshot(id)?;
     if let Some(links) = w.manifest["external_links"].as_array_mut() {
-      for blob in &snapshot.blobs {
-        if blob.kind == crate::storage::management::blobs::BlobKind::Link
-          && let Some(path) = &blob.source_path
+      for resource in &snapshot.resources {
+        if resource.kind == crate::storage::management::resources::ResourceKind::Link
+          && let Some(path) = &resource.source_path
         {
-          links.push(json!({"id":blob.blob_id,"path":path}));
+          links.push(json!({"id":resource.resource_id,"path":path}));
         }
       }
       for folder in &snapshot.folders {
@@ -240,9 +240,14 @@ pub(super) fn write_session(
         }
       }
     }
-    if !snapshot.blobs.is_empty() || !snapshot.folders.is_empty() || !snapshot.bookmarks.is_empty()
+    if !snapshot.resources.is_empty()
+      || !snapshot.folders.is_empty()
+      || !snapshot.bookmarks.is_empty()
     {
-      w.json("blobs/.blobs.json", &serde_json::to_value(&snapshot).map_err(Error::internal)?)?;
+      w.json(
+        "resources/.resources.json",
+        &serde_json::to_value(&snapshot).map_err(Error::internal)?,
+      )?;
     }
   }
   if include.include_shell {

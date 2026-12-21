@@ -355,7 +355,7 @@ class HistoryTests(ServerTestCase):
 
     def test_storage_lists_what_each_session_keeps(self):
         talked, quiet = self.create(), self.create()
-        self.upload_blob(talked, b"x" * 5000)
+        self.upload_resource(talked, b"x" * 5000)
         self.api("POST", f"/api/sessions/{talked}/input", {"text": "hello"}, expected=202)
         self.wait_finished(talked, drain_queue=True)
         found = self.api("GET", "/api/storage/sessions")
@@ -365,9 +365,9 @@ class HistoryTests(ServerTestCase):
         self.assertEqual(busy["messages"], {"user": 1, "assistant": 1, "tool_calls": 0})
         self.assertEqual(idle["messages"], {"user": 0, "assistant": 0, "tool_calls": 0})
         self.assertGreaterEqual(busy["bytes"]["attachments"], 5000)
-        files = [path for path in (self.root / "data/blobs" / quiet).rglob("*") if path.is_file()]
+        files = [path for path in (self.root / "data/resources" / quiet).rglob("*") if path.is_file()]
         self.assertEqual(idle["bytes"]["attachments"], sum(path.stat().st_size for path in files))
-        self.assertEqual(self.api("GET", f"/api/sessions/{quiet}/blobs")["items"], [])
+        self.assertEqual(self.api("GET", f"/api/sessions/{quiet}/resources")["items"], [])
         self.assertGreater(busy["bytes"]["history"], idle["bytes"]["history"])
         for row in rows.values():
             self.assertEqual(row["bytes"]["total"], row["bytes"]["history"] + row["bytes"]["attachments"] + row["bytes"]["shell"])
@@ -432,10 +432,10 @@ class HistoryTests(ServerTestCase):
     def test_prune_history_then_files(self):
         sid = self.create(model='run-command',shell=True)
         base = f'/api/sessions/{sid}'
-        blob = self.upload_blob(sid,b'kept for later')['id']
-        self.api('POST',base+'/input',{'text':'printf sample', 'attachments':[{'kind':'file','id':blob,'name':'file.txt'}]},expected=202)
+        resource = self.upload_resource(sid,b'kept for later')['id']
+        self.api('POST',base+'/input',{'text':'printf sample', 'attachments':[{'kind':'file','id':resource,'name':'file.txt'}]},expected=202)
         self.wait_finished(sid,drain_queue=True)
-        self.api('PATCH',base+'/blobs/'+blob+'/library',{'visible':False})
+        self.api('PATCH',base+'/resources/'+resource+'/library',{'visible':False})
         self.api('POST',base+'/context/clear')
         def prune(scope, **opts):
             return self.api('POST','/api/storage/prune',{'sessions':[sid],'scope':scope,**opts})
@@ -444,7 +444,7 @@ class HistoryTests(ServerTestCase):
         self.assertEqual(result['files'],0)
         self.assertEqual(prune('shell',before=1,dry_run=True)['files'],0)
         self.assertEqual(prune('shell')['files'],1)
-        self.api('GET',base+'/blobs/'+blob+'/meta')
+        self.api('GET',base+'/resources/'+resource+'/meta')
         self.assertEqual(prune('attachments')['files'],1)
         self.assertEqual(prune('attachments')['files'],0)
 
@@ -459,7 +459,7 @@ class HistoryTests(ServerTestCase):
             self.wait_finished(sid, drain_queue=True)
         def history():
             return self.api("GET", base + "/history?limit=200&order=asc")["items"]
-        ids = {name: self.upload_blob(sid, name.encode())["id"] for name in
+        ids = {name: self.upload_resource(sid, name.encode())["id"] for name in
                ("old.txt", "visible.txt", "shared.txt", "active.txt", "recent.txt")}
         turn("printf before-cut", ["old.txt", "visible.txt", "shared.txt", "active.txt"])
         time.sleep(.02)
@@ -468,9 +468,9 @@ class HistoryTests(ServerTestCase):
         turn("printf after-cut", ["shared.txt", "recent.txt"])
         self.api("POST", base + "/context/clear")
         turn("printf active", ["active.txt"])
-        for name, blob in ids.items():
+        for name, resource in ids.items():
             if name != "visible.txt":
-                self.api("PATCH", f"{base}/blobs/{blob}/library", {"visible": False})
+                self.api("PATCH", f"{base}/resources/{resource}/library", {"visible": False})
         shell = self.root / "data/shell" / sid
         outputs = list(shell.iterdir())
         self.assertEqual(len(outputs), 3)
@@ -481,20 +481,20 @@ class HistoryTests(ServerTestCase):
         preview = prune(before=cut, dry_run=True)
         self.assertEqual((preview["files"], preview["messages"], preview["events"]), (1, 0, 0))
         self.assertEqual(preview["bytes"], {"history": 0, "files": 7, "total": 7})
-        self.api("GET", f"{base}/blobs/{ids['old.txt']}/meta")
+        self.api("GET", f"{base}/resources/{ids['old.txt']}/meta")
         self.assertEqual(prune(before=cut), preview)
         self.assertEqual(prune(before=cut)["files"], 0)
         self.assertEqual(history(), previous)
         self.assertEqual([x for row in self.display_history(sid) for x in row.get('missing_attachments',[])], [ids['old.txt']])
         self.assertCountEqual(shell.iterdir(), outputs)
-        for name, blob in ids.items():
-            self.api("GET", f"{base}/blobs/{blob}/meta", expected=404 if name == "old.txt" else 200)
+        for name, resource in ids.items():
+            self.api("GET", f"{base}/resources/{resource}/meta", expected=404 if name == "old.txt" else 200)
         self.assertEqual(prune(dry_run=True)["files"], 2)
 
     def test_prune_releases_history_the_context_no_longer_uses(self):
         sid = self.create(model="run-command", shell=True)
         def upload(data):
-            return self.upload_blob(sid, data)["id"]
+            return self.upload_resource(sid, data)["id"]
         def history():
             return self.api("GET", f"/api/sessions/{sid}/history?limit=200&order=asc")["items"]
         def turn(command, attachments=()):
@@ -513,7 +513,7 @@ class HistoryTests(ServerTestCase):
         hidden = upload(b"hidden attachment")
         turn("printf first-output")
         turn("echo attached #", [{"id": attached, "kind": "file", "name": "notes.txt"}, {"id": hidden, "kind": "file", "name": "hidden.txt"}])
-        self.api("PATCH", f"/api/sessions/{sid}/blobs/{hidden}/library", {"visible": False})
+        self.api("PATCH", f"/api/sessions/{sid}/resources/{hidden}/library", {"visible": False})
         time.sleep(.02)
         cut = int(time.time() * 1000)
         time.sleep(.02)
@@ -542,9 +542,9 @@ class HistoryTests(ServerTestCase):
         self.assertNotIn("notes.txt", text)
         self.assertIn("second-output", text)
         self.assertIn("kept-output", text)
-        self.api("GET", f"/api/sessions/{sid}/blobs/{hidden}/meta", expected=404)
-        self.assertEqual(self.api("GET", f"/api/sessions/{sid}/blobs/{attached}/meta")["name"], "notes.txt")
-        self.api("GET", f"/api/sessions/{sid}/blobs/{draft}/meta")
+        self.api("GET", f"/api/sessions/{sid}/resources/{hidden}/meta", expected=404)
+        self.assertEqual(self.api("GET", f"/api/sessions/{sid}/resources/{attached}/meta")["name"], "notes.txt")
+        self.api("GET", f"/api/sessions/{sid}/resources/{draft}/meta")
         self.assertEqual(len(executions()), 2)
 
         # Without a cut everything outside the context goes; what is in it keeps its place.

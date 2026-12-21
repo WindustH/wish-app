@@ -1,4 +1,4 @@
-"""Synthetic audio/video bytes for blob upload, download, and playback tests."""
+"""Synthetic audio/video bytes for resource upload, download, and playback tests."""
 import io
 import wave
 

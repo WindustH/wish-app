@@ -49,11 +49,14 @@ pub async fn generate(
   let (mut request, descriptor) = blocking(move || prepare(&owner, input)).await?;
   let provider = app.get_provider(&descriptor.provider)?;
   // No with_history or conversation retry observer: this request must not become a chat turn.
-  let model =
-    SessionModel::new(provider, app.management.clone(), id.clone(), app.data_dir.blobs(&id), |c| {
-      c.clone().with_session_id(id.clone())
-    })
-    .with_media_rejection(slot.rejected_media.clone());
+  let model = SessionModel::new(
+    provider,
+    app.management.clone(),
+    id.clone(),
+    app.data_dir.resources(&id),
+    |c| c.clone().with_session_id(id.clone()),
+  )
+  .with_media_rejection(slot.rejected_media.clone());
   crate::executor::model::stateless::constrain_text_call(&model, &mut request);
   let response = app
     .lifecycle

@@ -536,10 +536,10 @@ class Upstream(BaseHTTPRequestHandler):
                 finish = "tool_calls"
             else:
                 message, finish = {"role":"assistant", "content":"priority input received"}, "stop"
-        elif body["model"] in ("session-request", "blob-request") and messages[-1]["role"] == "user":
+        elif body["model"] in ("session-request", "resource-request") and messages[-1]["role"] == "user":
             content = messages[-1]["content"]
             arguments = content if isinstance(content, str) else "".join(p.get("text", "") for p in content)
-            message = {"role":"assistant", "tool_calls":[{"id":f"session-{len(messages)}", "type":"function", "function":{"name":"blob" if body["model"] == "blob-request" else "session", "arguments":arguments}}]}
+            message = {"role":"assistant", "tool_calls":[{"id":f"session-{len(messages)}", "type":"function", "function":{"name":"library" if body["model"] == "resource-request" else "session", "arguments":arguments}}]}
             finish = "tool_calls"
         elif body["model"] == "task-list" and messages[-1]["role"] == "user":
             message = {"role":"assistant", "tool_calls":[{"id":"task-direct", "type":"function", "function":{"name":"task", "arguments":json.dumps({"action":"list"})}}]}

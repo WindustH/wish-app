@@ -1,4 +1,4 @@
-//! Short-lived, single-blob read grants for native media elements (which cannot set auth headers).
+//! Short-lived, single-resource read grants for native media elements (which cannot set auth headers).
 use super::*;
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256};
@@ -14,13 +14,13 @@ fn signature(key: &str, path: &str, expires: u64, version: Option<&str>) -> Hmac
 }
 pub async fn grant(
   State(app): State<Arc<App>>,
-  axum::extract::Path((owner, blob)): axum::extract::Path<(String, String)>,
+  axum::extract::Path((owner, resource)): axum::extract::Path<(String, String)>,
 ) -> Result<Json<Value>, crate::server::error::ApiError> {
-  let source = crate::application::attachments::open(&app, &owner, &blob).await?;
+  let source = crate::application::attachments::open(&app, &owner, &resource).await?;
   // Native media elements can reuse decoded data for an identical URL even after
   // remounting. A versioned grant gives changed local files a fresh resource URL.
   let version = hex::encode(&Sha256::digest(source.version.as_bytes())[..16]);
-  let path = format!("/sessions/{owner}/blobs/{blob}");
+  let path = format!("/sessions/{owner}/resources/{resource}");
   let expires = crate::utils::time::unix_seconds() + TTL;
   let path = format!(
     "{path}?expires={expires}&v={version}&signature={}",
@@ -45,11 +45,11 @@ pub fn authorized(request: &Request, key: &str) -> bool {
   // to the API so a gateway or existing signed download may retain its prefix.
   let path = uri.strip_prefix("/api").filter(|p| p.starts_with('/')).unwrap_or(uri);
   let parts: Vec<_> = path.split('/').collect();
-  let blob = matches!(parts.as_slice(),["","sessions",owner,"blobs",id] if uuid::Uuid::parse_str(owner).is_ok() && crate::storage::blobs::is_blob_id(id));
+  let resource = matches!(parts.as_slice(),["","sessions",owner,"resources",id] if uuid::Uuid::parse_str(owner).is_ok() && crate::storage::resources::is_resource_id(id));
   let export = matches!(parts.as_slice(),["","exports",id] if uuid::Uuid::parse_str(id).is_ok());
   let archive =
     matches!(parts.as_slice(),["","archives",id,"download"] if uuid::Uuid::parse_str(id).is_ok());
-  if !blob && !export && !archive {
+  if !resource && !export && !archive {
     return false;
   }
   let Some(query) = request.uri().query().filter(|q| q.len() < 200) else {

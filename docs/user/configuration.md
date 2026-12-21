@@ -266,7 +266,7 @@ Each capability has an enable toggle and, for CLI-capable tools, a delivery mode
 | Capability | Default enabled | Delivery field | Default delivery |
 | --- | --- | --- | --- |
 | `shell` | `true` | `task_delivery` | `"command"` |
-| `blob` | `true` | `blob_delivery` | `"command"` |
+| `library` | `true` | `library_delivery` | `"command"` |
 | `history_search` | `true` | `history_search_delivery` | `"command"` |
 | `ask_user` | `true` | `ask_user_delivery` | `"command"` |
 | `web_search` | `true` | `web_search_delivery` | `"command"` |
@@ -287,10 +287,10 @@ Optional provider token counting and native compaction may incur charges.
 Edit **Script permissions** in the global tool settings, new-session settings, or a session's tool settings. Each new session copies the defaults. Later changes are not retroactive. The session tools API accepts the same object as `script_permissions`; replace the complete object, not individual bits. Example:
 
 ```json
-{"blobs":7,"shell":7,"workspace":63,"directories":[],"mcp":false,"skills":false}
+{"resources":7,"shell":7,"workspace":63,"directories":[],"mcp":false,"skills":false}
 ```
 
-Sum the permitted bits: list/stat **1**, search **2**, read **4**, create **8**, modify **16**, delete **32**. Content search also requires read, and directory traversal requires list. `/blobs` and `/shell` are read-only at most. `/workspace` is session-private, even with a custom shell working directory. There is no automatic shared directory. Use a workspace for private notes. To grant a separate host directory, add e.g. `{"path":"/srv/project","permissions":7}` to `directories`. The first entry maps to `/allowed/1`. Up to 32 existing non-overlapping absolute directories are supported. Wish data, configuration, system pseudo-filesystems, symlinks, multiply linked files and nested mounts are excluded. Grant only trusted directories. Script permissions do **not** sandbox Shell, an operator terminal, or independently authorized services like Browser.
+Sum the permitted bits: list/stat **1**, search **2**, read **4**, create **8**, modify **16**, delete **32**. Content search also requires read, and directory traversal requires list. `/resources` and `/shell` are read-only at most. `/workspace` is session-private, even with a custom shell working directory. There is no automatic shared directory. Use a workspace for private notes. To grant a separate host directory, add e.g. `{"path":"/srv/project","permissions":7}` to `directories`. The first entry maps to `/allowed/1`. Up to 32 existing non-overlapping absolute directories are supported. Wish data, configuration, system pseudo-filesystems, symlinks, multiply linked files and nested mounts are excluded. Grant only trusted directories. Script permissions do **not** sandbox Shell, an operator terminal, or independently authorized services like Browser.
 
 With Shell off, the MCP and Skill switches set `script_permissions.mcp` and `script_permissions.skills`. Both default to false, including for existing sessions. They do not inherit or change the Shell switches. MCP can call enabled servers, which have their own permissions outside the script sandbox. Binary results use `/shell/mcp/` and require the `/shell` read permission. Skill only lists, searches and reads available instructions, not arbitrary files or programs.
 
@@ -353,7 +353,7 @@ as a tool. See [the HTTP API](api.md#parent-sessions-and-subagents) for details.
 ## Proxy and shell
 
 - **`proxy`**: `mode` can be `"environment"` (reads `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`/`NO_PROXY`), `"manual"` (`url` plus optional `username` and `password`), or `"direct"`. Manual proxy URLs support HTTP, HTTPS, SOCKS5 (local DNS) and SOCKS5H (proxy DNS). Individual providers, accounts, extension services, and HTTP MCP servers can opt out via `proxy_enabled: false`.
-- **`shell`**: Set `program` to an absolute path (empty picks the OS default) and optionally override `args` (omitted picks defaults for that shell family, such as `["-lc"]` for `bash`/`zsh`). Each session shell receives `$WISH_TMPDIR` and `$WISH_BLOB_*` / `$WISH_SESSION_ID_*` aliases automatically.
+- **`shell`**: Set `program` to an absolute path (empty picks the OS default) and optionally override `args` (omitted picks defaults for that shell family, such as `["-lc"]` for `bash`/`zsh`). Each session shell receives `$WISH_TMPDIR` and `$WISH_RESOURCE_*` / `$WISH_SESSION_ID_*` aliases automatically.
 
 `shell.env` is a map of preset environment variables for new commands, layered over the server process's inherited environment. Values are passed literally, including spaces and newlines; `$NAME` is not expanded. Names must match `[A-Za-z_][A-Za-z0-9_]*`; `WISH_*` names are reserved. Removing a preset restores the inherited value, while an empty string sets an empty value. Existing processes retain their environment.
 
@@ -393,7 +393,7 @@ Built-in video generation, audio generation, and speech-to-text are no longer av
 
 Keep secrets in environment variables (`bearer_token_env`, `api_key_env`, `credentials_env`, or `${ENV_VAR}` in headers). When reading `/api/config`, Wish masks stored secrets as `"<redacted>"`; sending `"<redacted>"` back preserves the saved values on disk.
 
-Inside `data_dir`, Wish keeps `wish.sqlite`, `management.sqlite`, `blobs/<session_id>/`, `shell/<session_id>/`, `bin/wish`, `backups/`, and `format.json`.
+Inside `data_dir`, Wish keeps `wish.sqlite`, `management.sqlite`, `resources/<session_id>/`, `shell/<session_id>/`, `bin/wish`, `backups/`, and `format.json`.
 
 ## Interactive terminal in the Web sidebar
 

@@ -489,8 +489,8 @@ impl Default for Defaults {
       tools: ToolSwitches {
         context: false,
         script_permissions: Default::default(),
-        blob: true,
-        blob_delivery: ToolDelivery::Command,
+        library: true,
+        library_delivery: ToolDelivery::Command,
         history_search: true,
         history_search_delivery: ToolDelivery::Command,
         task_delivery: ToolDelivery::Command,

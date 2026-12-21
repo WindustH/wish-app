@@ -19,15 +19,15 @@ class ContractPaths(ServerTestCase):
 
     def test_discovery_and_stable_routes(self):
         version = self.raw('GET', '/api/version')[1]
-        self.assertEqual(version['api_contract'], 5)
+        self.assertEqual(version['api_contract'], 6)
         self.assertEqual(self.raw('GET', '/api/version', '3'), (200, version))
         self.assertEqual(self.raw('GET', '/version', auth=False), (200, version))
         self.assertEqual(self.raw('GET', '/health', auth=False), (200, {'status': 'ok'}))
         self.assertTrue({'input_request_id', 'input_queue_mode', 'session_custom_instructions'}.isdisjoint(version))
         self.assertEqual(self.raw('GET', '/api/version', auth=False)[0], 401)
-        self.assertEqual(self.raw('GET', '/api/status', '5')[0], 200)
-        self.assertEqual(self.raw('GET', '/api/v1/status', '5')[0], 404)
-        for versions in [(), ('1',), ('2',), ('3',), ('4',), ('5', '5'), ('3, 4',)]:
+        self.assertEqual(self.raw('GET', '/api/status', '6')[0], 200)
+        self.assertEqual(self.raw('GET', '/api/v1/status', '6')[0], 404)
+        for versions in [(), ('1',), ('2',), ('3',), ('4',), ('5',), ('6', '6'), ('3, 4',)]:
             code, body = self.raw('POST', '/api/sessions', *versions)
             self.assert_contract_mismatch(code, body)
         self.assert_contract_mismatch(*self.raw('POST', '/api/sessions/example/parent', '3'))
@@ -35,7 +35,7 @@ class ContractPaths(ServerTestCase):
     def assert_contract_mismatch(self, code, body):
         self.assertEqual(code, 409)
         self.assertEqual(body['error']['code'], 'client.api_contract_mismatch')
-        self.assertEqual(body['error']['details'], {'expected': 5})
+        self.assertEqual(body['error']['details'], {'expected': 6})
 
     def test_removed_media_routes_and_config_pair_truthfully(self):
         retired = ('video_generation', 'audio_generation', 'audio_transcription')
@@ -45,13 +45,13 @@ class ContractPaths(ServerTestCase):
         for method, path in routes:
             with self.subTest(method=method, path=path):
                 self.assert_contract_mismatch(*self.raw(method, path, '3'))
-                status, body = self.raw(method, path, '5')
+                status, body = self.raw(method, path, '6')
                 self.assertEqual((status, body['error']['code']), (404, 'request.not_found'))
                 self.assertEqual(self.raw(method, path, '3', auth=False)[0], 401)
 
         self.assert_contract_mismatch(*self.raw('GET', '/api/config', '3'))
         self.assert_contract_mismatch(*self.raw('PUT', '/api/config', '3'))
-        status, body = self.raw('GET', '/api/config', '5')
+        status, body = self.raw('GET', '/api/config', '6')
         self.assertEqual(status, 200)
         self.assertTrue(set(retired).isdisjoint(body['config']))
         self.assertIn('image_generation', body['config'])

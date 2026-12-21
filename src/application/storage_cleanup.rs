@@ -12,9 +12,9 @@ use crate::{
 use crate::{
   session::resources::is_execution_id,
   storage::{
-    blobs::is_blob_id,
     data_dir::DataDir,
     files::{ResourceFiles, release_resources, size, with_suffix},
+    resources::is_resource_id,
   },
 };
 use futures_util::{StreamExt, stream};
@@ -158,7 +158,7 @@ pub async fn prune(app: Arc<App>, input: PruneRequest) -> Result<Value, Applicat
           let Some(session) = slot.lock_idle().await else {
             return Ok(Outcome::Skipped(json!({"id":id,"reason":"running"})));
           };
-          let Ok(publication) = slot.blob_publication.clone().try_write_owned() else {
+          let Ok(publication) = slot.resource_publication.clone().try_write_owned() else {
             return Ok(Outcome::Skipped(json!({"id":id,"reason":"uploading"})));
           };
           (Some(session), Some(publication))
@@ -200,7 +200,10 @@ pub async fn prune(app: Arc<App>, input: PruneRequest) -> Result<Value, Applicat
               if !cold.get_state().is_stable() {
                 return Ok(None);
               }
-              (&mut cold, super::env_aliases::Aliases::snapshot_existing(&data_dir.blobs(&target))?)
+              (
+                &mut cold,
+                super::env_aliases::Aliases::snapshot_existing(&data_dir.resources(&target))?,
+              )
             };
           let sender = session.create_sender();
           let _frozen = sender.freeze_publication()?;
@@ -234,7 +237,7 @@ pub async fn prune(app: Arc<App>, input: PruneRequest) -> Result<Value, Applicat
                 .iter()
                 .filter(|name| {
                   (is_execution_id(name) && data_dir.shell(&target).join(name).is_dir())
-                    || (is_blob_id(name) && data_dir.blobs(&target).join(name).is_file())
+                    || (is_resource_id(name) && data_dir.resources(&target).join(name).is_file())
                 })
                 .cloned()
                 .collect();
@@ -293,12 +296,12 @@ pub async fn prune(app: Arc<App>, input: PruneRequest) -> Result<Value, Applicat
             slot.as_ref().and_then(|s| s.tools.tasks()),
           )
           .map_err(ApplicationError::internal)?;
-          let dir = data_dir.blobs(&target);
+          let dir = data_dir.resources(&target);
           let mut archive = None;
           let package_lock;
           let _package_guard;
           if let Some(batch) = batch_id {
-            let hidden = crate::storage::blobs::library::release_hidden(
+            let hidden = crate::storage::resources::library::release_hidden(
               &worker.management,
               &target,
               &dir,
@@ -336,7 +339,7 @@ pub async fn prune(app: Arc<App>, input: PruneRequest) -> Result<Value, Applicat
                   ResourceFiles::Directory { path } | ResourceFiles::File { path, .. } => path,
                 };
                 if let Ok(relative) = path.strip_prefix(&dir) {
-                  w.tree(&dir, relative, "blobs")?;
+                  w.tree(&dir, relative, "resources")?;
                 } else {
                   w.tree(
                     &shell,
@@ -365,10 +368,10 @@ pub async fn prune(app: Arc<App>, input: PruneRequest) -> Result<Value, Applicat
           let released = {
             let released =
               release_resources(&plan.resources, apply).map_err(ApplicationError::internal)?;
-            let blobs = if plan.candidates.is_empty() {
+            let resources = if plan.candidates.is_empty() {
               Default::default()
             } else {
-              crate::storage::blobs::library::release_hidden(
+              crate::storage::resources::library::release_hidden(
                 &worker.management,
                 &target,
                 &dir,
@@ -379,7 +382,7 @@ pub async fn prune(app: Arc<App>, input: PruneRequest) -> Result<Value, Applicat
             if apply && !deferred.is_empty() {
               worker.management.finish_cleanup(
                 &target,
-                blobs.ids.iter().map(String::as_str).chain(
+                resources.ids.iter().map(String::as_str).chain(
                   history
                     .resources
                     .intersection(&deferred)
@@ -395,10 +398,10 @@ pub async fn prune(app: Arc<App>, input: PruneRequest) -> Result<Value, Applicat
               shell.forget_removed();
             }
             CleanupSummary {
-              files: released.resources + blobs.unused_hidden,
-              stale_entries: blobs.stale_entries,
+              files: released.resources + resources.unused_hidden,
+              stale_entries: resources.stale_entries,
               unreadable_jobs: plan.unreadable_jobs,
-              file_bytes: released.bytes + blobs.bytes,
+              file_bytes: released.bytes + resources.bytes,
               ..Default::default()
             }
           };
@@ -492,7 +495,7 @@ fn plan_files(
   scope: Scope,
   shell: Option<&crate::task::TaskManager>,
 ) -> std::io::Result<FilePlan> {
-  let blobs = data_dir.blobs(id);
+  let resources = data_dir.resources(id);
   let executions = data_dir.shell(id);
   if scope == Scope::Shell {
     let mut resources = Vec::new();
@@ -515,11 +518,11 @@ fn plan_files(
   let attachments_only = scope == Scope::Attachments;
   let mut job_resources = Vec::new();
   let mut retained_artifacts = protected.clone();
-  let unreadable_jobs = super::legacy_media_jobs::visit(&blobs, |path, job| {
+  let unreadable_jobs = super::legacy_media_jobs::visit(&resources, |path, job| {
     if !attachments_only && job.terminal() && job.id.as_ref().is_some_and(|id| names.contains(id)) {
       job_resources.push(ResourceFiles::File { path, companions: vec![] });
     } else {
-      retained_artifacts.extend(job.blob_ids());
+      retained_artifacts.extend(job.resource_ids());
     }
   })?;
   // Keep recoverable job records alongside their artifacts when ownership could
@@ -531,13 +534,15 @@ fn plan_files(
   // metadata with the bytes. A concurrent add-to-Library operation cannot be lost.
   let candidates = names
     .iter()
-    .filter(|name| unreadable_jobs == 0 && is_blob_id(name) && !retained_artifacts.contains(*name))
+    .filter(|name| {
+      unreadable_jobs == 0 && is_resource_id(name) && !retained_artifacts.contains(*name)
+    })
     .cloned()
     .collect();
   if attachments_only {
     return Ok(FilePlan { resources: vec![], candidates, unreadable_jobs });
   }
-  // MCP results use hash.ext rather than the regular blob directory.
+  // MCP results use hash.ext rather than the regular resource directory.
   if let Ok(entries) = std::fs::read_dir(data_dir.mcp_files(id)) {
     for entry in entries.flatten() {
       let path = entry.path();

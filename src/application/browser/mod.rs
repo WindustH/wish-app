@@ -325,7 +325,7 @@ impl Room {
 pub(crate) async fn execute(
   slot: &Arc<SessionSlot>,
   a: &Value,
-  publication: Option<super::session::BlobPublication>,
+  publication: Option<super::session::ResourcePublication>,
 ) -> Result<ToolOutcome> {
   let action = actions::string(a, "action")?;
   let readonly = matches!(action, "observe" | "read" | "screenshot" | "wait" | "tabs");
@@ -384,7 +384,7 @@ pub(crate) async fn execute(
   };
   let app = slot.app.upgrade().ok_or_else(Error::shutting_down)?;
   let stream = futures_util::stream::once(async { Ok::<_, std::io::Error>(bytes) });
-  let blob = attachments::upload_published(
+  let resource = attachments::upload_published(
     &app,
     &slot.get_descriptor().id,
     stream,
@@ -394,14 +394,15 @@ pub(crate) async fn execute(
     None,
   )
   .await?;
-  let output = json!({"blob":blob.id,"name":name,"bytes":blob.byte_count,"path":blob.path});
+  let output =
+    json!({"resource":resource.id,"name":name,"bytes":resource.byte_count,"path":resource.path});
   Ok(if let Some((mime, dimensions)) = image_info {
     ToolOutcome::SuccessWithInput {
       output,
       input: vec![ContentBlock::ImageRef {
         mime_type: mime.into(),
-        blob_id: blob.id,
-        byte_count: blob.byte_count,
+        resource_id: resource.id,
+        byte_count: resource.byte_count,
         dimensions: Some(dimensions),
       }],
       model_text: None,

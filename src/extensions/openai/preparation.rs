@@ -8,7 +8,7 @@ pub(crate) fn prepare_overlay(
   overlay: EditOverlay,
 ) -> Result<EditOverlay, String> {
   let Some(ReferenceInput::Inline(source)) = images.first_mut() else {
-    return Err("mask/markup requires the first source to be a local image blob".into());
+    return Err("mask/markup requires the first source to be a local image resource".into());
   };
   let decoded_source = decode(source, true)?;
   if overlay.image().mime != "image/png" {

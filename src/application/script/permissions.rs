@@ -18,7 +18,7 @@ pub struct Mount {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, try_from = "Wire")]
 pub struct Permissions {
-  pub blobs: u8,
+  pub resources: u8,
   pub shell: u8,
   pub workspace: u8,
   // Independent of the default-on shell switches. Old grants authorize neither.
@@ -28,13 +28,13 @@ pub struct Permissions {
 }
 impl Default for Permissions {
   fn default() -> Self {
-    Self { blobs: RO, shell: RO, workspace: RW, mcp: false, skills: false, directories: vec![] }
+    Self { resources: RO, shell: RO, workspace: RW, mcp: false, skills: false, directories: vec![] }
   }
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Wire {
-  blobs: u8,
+  resources: u8,
   shell: u8,
   workspace: u8,
   // Read legacy grants without exposing or granting them to new sessions.
@@ -50,7 +50,7 @@ struct Wire {
 impl TryFrom<Wire> for Permissions {
   type Error = &'static str;
   fn try_from(w: Wire) -> Result<Self, Self::Error> {
-    if w.blobs > RO || w.shell > RO || w.workspace > RW || w.directories.len() > 32 {
+    if w.resources > RO || w.shell > RO || w.workspace > RW || w.directories.len() > 32 {
       return Err("invalid script permissions");
     }
     for (i, m) in w.directories.iter().enumerate() {
@@ -67,7 +67,7 @@ impl TryFrom<Wire> for Permissions {
       }
     }
     Ok(Self {
-      blobs: w.blobs,
+      resources: w.resources,
       shell: w.shell,
       workspace: w.workspace,
       mcp: w.mcp,

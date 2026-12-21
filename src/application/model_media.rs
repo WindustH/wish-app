@@ -13,7 +13,7 @@ use crate::{
       },
     },
   },
-  storage::{blobs, management::ManagementStore},
+  storage::{management::ManagementStore, resources},
 };
 pub(super) use prepare::{prepare, signature};
 use serde_json::{Value, json};
@@ -75,7 +75,7 @@ impl Policy {
       .filter_map(Value::as_str)
       .map(str::to_owned)
       .collect();
-    let scope = blobs::blob_id(
+    let scope = resources::resource_id(
       json!([provider.id, c.protocol, c.base_url, c.path, c.effective_credential_ids()])
         .to_string()
         .as_bytes(),
@@ -103,7 +103,7 @@ impl Policy {
   }
   // A probe is authorized for the selected model only, not a sibling on the same route.
   fn probe_scope(&self, kind: Kind) -> String {
-    blobs::blob_id(
+    resources::resource_id(
       json!([format!("perceive.{}", kind.id()), self.scope, self.model]).to_string().as_bytes(),
     )
   }
@@ -234,10 +234,11 @@ impl Prepared {
       if policy.needs_probe(kind) { policy.probe_scope(kind) } else { policy.scope.clone() };
     let (db, owner, dir) = (db.clone(), owner.to_owned(), dir.to_owned());
     crate::utils::blocking::io(move || {
-      let path = blobs::save_input_bytes(&db, &owner, &dir, &bytes).map_err(|e| e.to_string())?;
-      let id = blobs::blob_id(&bytes);
+      let path =
+        resources::save_input_bytes(&db, &owner, &dir, &bytes).map_err(|e| e.to_string())?;
+      let id = resources::resource_id(&bytes);
       super::env_aliases::Aliases::open(&dir)
-        .and_then(|a| a.blob(&id))
+        .and_then(|a| a.resource(&id))
         .map_err(|e| e.to_string())?;
       details["kind"] = json!(kind.id());
       details["mime_type"] = json!(mime);
@@ -248,7 +249,7 @@ impl Prepared {
         ContentBlock::MediaRef {
           provider: scope,
           mime_type: mime.into(),
-          blob_id: id,
+          resource_id: id,
           byte_count: bytes.len(),
           units,
           label,

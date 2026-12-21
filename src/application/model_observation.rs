@@ -67,7 +67,7 @@ impl InstructionObserver {
           let id = delivery.path.file_name().and_then(|name| name.to_str()).ok_or_else(invalid)?;
           let aliases = super::env_aliases::Aliases::open(directory)
             .map_err(|error| crate::session::SessionError::Storage(crate::storage::StorageError::Corrupt(error.to_string())))?;
-          aliases.blob(id).map_err(|error| crate::session::SessionError::Storage(crate::storage::StorageError::Corrupt(error.to_string())))?;
+          aliases.resource(id).map_err(|error| crate::session::SessionError::Storage(crate::storage::StorageError::Corrupt(error.to_string())))?;
           let quote = |path: &str| serde_json::json!(aliases.shorten(path));
           let text = if included && let Some(reason) = delivery.reason {
             let source = delivery.source_path.as_deref().unwrap_or(&path);

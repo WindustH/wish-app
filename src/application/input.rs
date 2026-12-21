@@ -1,12 +1,12 @@
-//! Ordered user content. Editor tokens refer to session-local uploaded blobs;
+//! Ordered user content. Editor tokens refer to session-local uploaded resources;
 //! original text and the display order remain in metadata for queue editing.
 use crate::{
   application::error::ApplicationError,
   protocol::{ContentBlock, Message},
   session::InputMode,
   storage::{
-    blobs::{self, is_blob_id},
-    management::{ManagementStore, blobs::BlobKind},
+    management::{ManagementStore, resources::ResourceKind},
+    resources::{self, is_resource_id},
   },
 };
 use base64::Engine;
@@ -47,7 +47,7 @@ pub struct InputReference {
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub end: Option<u64>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
-  pub blob: Option<String>,
+  pub resource: Option<String>,
   #[serde(default, skip_serializing_if = "Option::is_none", rename = "fileName")]
   pub file_name: Option<String>,
   #[serde(default, skip_serializing_if = "Option::is_none", rename = "lineStart")]
@@ -113,7 +113,7 @@ fn validate_references(owner: &str, references: &[InputReference]) -> Result<(),
   }
   let mut ids = HashSet::new();
   for r in references {
-    if !is_blob_id(&r.id) || !ids.insert(r.id.as_str()) {
+    if !is_resource_id(&r.id) || !ids.insert(r.id.as_str()) {
       return Err(ApplicationError::invalid("invalid or duplicate reference id"));
     }
     if r.session != owner {
@@ -128,10 +128,10 @@ fn validate_references(owner: &str, references: &[InputReference]) -> Result<(),
     if r.label.len() > 2048 || r.text.encode_utf16().count() > 16000 {
       return Err(ApplicationError::invalid("reference label or text exceeds limit"));
     }
-    if r.blob.as_deref().is_some_and(|id| !is_blob_id(id)) {
-      return Err(ApplicationError::invalid("invalid reference blob id"));
+    if r.resource.as_deref().is_some_and(|id| !is_resource_id(id)) {
+      return Err(ApplicationError::invalid("invalid reference resource id"));
     }
-    if r.image_id.as_deref().is_some_and(|id| !is_blob_id(id)) {
+    if r.image_id.as_deref().is_some_and(|id| !is_resource_id(id)) {
       return Err(ApplicationError::invalid("invalid reference image id"));
     }
     if r.seq.is_some_and(|v| v > MAX_JS_SAFE_INT) || r.block.is_some_and(|v| v > MAX_JS_SAFE_INT) {
@@ -181,7 +181,7 @@ fn ordered_parts(input: &Input) -> Result<Vec<Part>, ApplicationError> {
       let prefix = format!("<{}-", attachment.kind);
       let digest = token.strip_prefix(&prefix).and_then(|s| s.strip_suffix('>'));
       if !matches!(attachment.kind.as_str(), "image" | "file")
-        || !digest.is_some_and(|s| is_blob_id(s) && s == attachment.id)
+        || !digest.is_some_and(|s| is_resource_id(s) && s == attachment.id)
         || !tokens.insert(token.clone())
       {
         return Err(ApplicationError::invalid("invalid or duplicate attachment placeholder"));
@@ -236,32 +236,32 @@ fn ordered_parts(input: &Input) -> Result<Vec<Part>, ApplicationError> {
 async fn render_reference(
   management: &Arc<ManagementStore>,
   owner: &str,
-  blob_dir: &Path,
+  resource_dir: &Path,
   reference: &InputReference,
   uses: usize,
   expanded_bytes: &mut usize,
 ) -> Result<Vec<ContentBlock>, ApplicationError> {
-  let file_spec = if let Some(blob_id) = &reference.blob {
+  let file_spec = if let Some(resource_id) = &reference.resource {
     let db = management.clone();
     let owner_id = owner.to_owned();
-    let id = blob_id.clone();
-    let directory = blob_dir.to_path_buf();
+    let id = resource_id.clone();
+    let directory = resource_dir.to_path_buf();
     super::error::blocking(move || {
-      let Some(record) = db.get_blob(&owner_id, &id)? else {
+      let Some(record) = db.get_resource(&owner_id, &id)? else {
         return Ok(Some(format!("file={id}")));
       };
       let aliases = super::env_aliases::Aliases::open(&directory)?;
-      let alias = aliases.blob(&id)?;
+      let alias = aliases.resource(&id)?;
       let spec = match record.kind {
-        BlobKind::Website => match record.url {
+        ResourceKind::Website => match record.url {
           Some(url) => format!("file={alias}; url={}", json!(url)),
           None => format!("file={alias}"),
         },
-        BlobKind::Link => match record.source_path {
+        ResourceKind::Link => match record.source_path {
           Some(path) => format!("file={alias}; path={}", json!(path)),
           None => format!("file={alias}"),
         },
-        BlobKind::File => format!("file={alias}"),
+        ResourceKind::File => format!("file={alias}"),
       };
       Ok(Some(spec))
     })
@@ -282,25 +282,26 @@ async fn render_reference(
       ),
     }];
     if let Some(image_id) = &reference.image_id {
-      let blob = blobs::read_description(management, owner, blob_dir, image_id).await?;
-      *expanded_bytes = expanded_bytes.saturating_add(blob.byte_count.saturating_mul(uses.max(1)));
+      let resource = resources::read_description(management, owner, resource_dir, image_id).await?;
+      *expanded_bytes =
+        expanded_bytes.saturating_add(resource.byte_count.saturating_mul(uses.max(1)));
       if *expanded_bytes > 128 * 1024 * 1024 {
         return Err(ApplicationError::invalid("expanded input images exceed 128 MiB"));
       }
-      if !blob.mime_type.starts_with("image/") {
+      if !resource.mime_type.starts_with("image/") {
         return Err(ApplicationError::invalid("reference image is not a supported image"));
       }
-      let prepared = crate::utils::model_image::prepare_file(std::path::Path::new(&blob.path))
+      let prepared = crate::utils::model_image::prepare_file(std::path::Path::new(&resource.path))
         .await
         .map_err(ApplicationError::invalid)?;
-      let directory = blob_dir.to_path_buf();
+      let directory = resource_dir.to_path_buf();
       let db = management.clone();
       let owner_id = owner.to_owned();
       let image_block = crate::utils::blocking::io(move || {
-        blobs::save_input_bytes(&db, &owner_id, &directory, &prepared.bytes)?;
+        resources::save_input_bytes(&db, &owner_id, &directory, &prepared.bytes)?;
         Ok::<_, crate::storage::repository_error::RepositoryError>(ContentBlock::ImageRef {
           mime_type: prepared.mime.into(),
-          blob_id: blobs::blob_id(&prepared.bytes),
+          resource_id: resources::resource_id(&prepared.bytes),
           byte_count: prepared.bytes.len(),
           dimensions: Some(prepared.output_dimensions),
         })
@@ -343,11 +344,11 @@ async fn render_reference(
   Ok(vec![ContentBlock::Text { text: format!("{header}\n{quoted}\n") }])
 }
 
-/// The message an input makes, its attachments read from the session's blobs.
+/// The message an input makes, its attachments read from the session's resources.
 pub(super) async fn message(
   management: &Arc<ManagementStore>,
   owner: &str,
-  blob_dir: &Path,
+  resource_dir: &Path,
   mut input: Input,
   policy: Option<&super::model_media::Policy>,
 ) -> Result<Message, ApplicationError> {
@@ -366,10 +367,11 @@ pub(super) async fn message(
   let mut native = std::collections::HashMap::new();
   let mut automatic = std::collections::HashMap::new();
   for attachment in &mut input.attachments {
-    if !is_blob_id(&attachment.id) {
+    if !is_resource_id(&attachment.id) {
       return Err(ApplicationError::invalid("invalid attachment id"));
     }
-    let blob = blobs::read_description(management, owner, blob_dir, &attachment.id).await?;
+    let resource =
+      resources::read_description(management, owner, resource_dir, &attachment.id).await?;
     let uses = parts
       .iter()
       .filter(|part| matches!(part, Part::Attachment { index } if *index == attachments.len()))
@@ -377,13 +379,14 @@ pub(super) async fn message(
     // Files stay references unless native input was explicitly requested.
     // Count one retained copy even when a removed editor token no longer references the image.
     if attachment.kind == "image" {
-      expanded_bytes = expanded_bytes.saturating_add(blob.byte_count.saturating_mul(uses.max(1)));
+      expanded_bytes =
+        expanded_bytes.saturating_add(resource.byte_count.saturating_mul(uses.max(1)));
       if expanded_bytes > 128 * 1024 * 1024 {
         return Err(ApplicationError::invalid("expanded input images exceed 128 MiB"));
       }
     }
     if attachment.perceive {
-      if attachment.kind != "file" || uses == 0 || blob.path.is_empty() {
+      if attachment.kind != "file" || uses == 0 || resource.path.is_empty() {
         return Err(ApplicationError::invalid("native input requires a referenced local file"));
       }
       if native.len() >= 8 {
@@ -391,48 +394,49 @@ pub(super) async fn message(
       }
       let policy =
         policy.ok_or_else(|| ApplicationError::invalid("select a model for native media"))?;
-      let sel = crate::tool::perceive::Selection::whole(std::path::PathBuf::from(&blob.path));
+      let sel = crate::tool::perceive::Selection::whole(std::path::PathBuf::from(&resource.path));
       let prepared =
         super::model_media::prepare(&sel, policy).await.map_err(ApplicationError::invalid)?;
       let (block, _) = prepared
-        .store(management, owner, blob_dir, policy)
+        .store(management, owner, resource_dir, policy)
         .await
         .map_err(ApplicationError::invalid)?;
       native.insert(attachments.len(), block);
     } else if attachment.auto_perceive
       && attachment.kind == "file"
       && uses > 0
-      && !blob.path.is_empty()
+      && !resource.path.is_empty()
       && automatic.len() < 8
       && let Some(policy) = policy
-      && policy.may_prepare(&blob.mime_type)
+      && policy.may_prepare(&resource.mime_type)
     {
       // Defer expensive preparation until required media have claimed their budget.
       automatic.insert(
         attachments.len(),
-        crate::tool::perceive::Selection::whole(blob.path.clone().into()),
+        crate::tool::perceive::Selection::whole(resource.path.clone().into()),
       );
     }
-    attachment.byte_count = Some(blob.byte_count);
+    attachment.byte_count = Some(resource.byte_count);
     let block = match attachment.kind.as_str() {
       "image" => {
-        if !blob.mime_type.starts_with("image/") {
+        if !resource.mime_type.starts_with("image/") {
           return Err(ApplicationError::invalid(
             "attachment is not a supported image; supported formats: PNG, JPEG, GIF, WebP, BMP, TIFF; convert HEIF/HEIC and AVIF with a compatible decoder first",
           ));
         }
-        let prepared = crate::utils::model_image::prepare_file(std::path::Path::new(&blob.path))
-          .await
-          .map_err(ApplicationError::invalid)?;
+        let prepared =
+          crate::utils::model_image::prepare_file(std::path::Path::new(&resource.path))
+            .await
+            .map_err(ApplicationError::invalid)?;
         attachment.dimensions = Some(prepared.dimensions);
-        let directory = blob_dir.to_path_buf();
+        let directory = resource_dir.to_path_buf();
         let db = management.clone();
         let owner_id = owner.to_owned();
         crate::utils::blocking::io(move || {
-          blobs::save_input_bytes(&db, &owner_id, &directory, &prepared.bytes)?;
+          resources::save_input_bytes(&db, &owner_id, &directory, &prepared.bytes)?;
           Ok::<_, crate::storage::repository_error::RepositoryError>(ContentBlock::ImageRef {
             mime_type: prepared.mime.into(),
-            blob_id: blobs::blob_id(&prepared.bytes),
+            resource_id: resources::resource_id(&prepared.bytes),
             byte_count: prepared.bytes.len(),
             dimensions: Some(prepared.output_dimensions),
           })
@@ -441,15 +445,15 @@ pub(super) async fn message(
         .map_err(ApplicationError::internal)??
       }
       "file" => {
-        let directory = blob_dir.to_path_buf();
+        let directory = resource_dir.to_path_buf();
         let id = attachment.id.clone();
-        if blob.mime_type == blobs::WEBSITE_MIME {
+        if resource.mime_type == resources::WEBSITE_MIME {
           let alias = super::error::blocking(move || {
             let aliases = super::env_aliases::Aliases::open(&directory)?;
-            aliases.blob(&id)
+            aliases.resource(&id)
           })
           .await?;
-          let url = blob.url.as_deref().unwrap_or("");
+          let url = resource.url.as_deref().unwrap_or("");
           ContentBlock::Text {
             text: format!(
               "[Website {alias}] Attached website {}: {}",
@@ -458,10 +462,10 @@ pub(super) async fn message(
             ),
           }
         } else {
-          let path = blob.path.clone();
+          let path = resource.path.clone();
           let (alias, path) = super::error::blocking(move || {
             let aliases = super::env_aliases::Aliases::open(&directory)?;
-            Ok((aliases.blob(&id)?, aliases.shorten(&path)))
+            Ok((aliases.resource(&id)?, aliases.shorten(&path)))
           })
           .await?;
           ContentBlock::Text {
@@ -484,7 +488,8 @@ pub(super) async fn message(
       .filter(|part| matches!(part, Part::Reference { index: i } if *i == index))
       .count();
     rendered_references.push(
-      render_reference(management, owner, blob_dir, reference, uses, &mut expanded_bytes).await?,
+      render_reference(management, owner, resource_dir, reference, uses, &mut expanded_bytes)
+        .await?,
     );
   }
   // Preserve image and explicit native input semantics. Optional media are
@@ -528,7 +533,7 @@ pub(super) async fn message(
           && let Some(selection) = automatic.remove(index)
           && let Some(policy) = policy
           && let Ok(prepared) = super::model_media::prepare(&selection, policy).await
-          && let Ok((block, _)) = prepared.store(management, owner, blob_dir, policy).await
+          && let Ok((block, _)) = prepared.store(management, owner, resource_dir, policy).await
           && budget.reserve(policy, &block, &mut remaining).is_ok()
         {
           content.push(block);
@@ -554,7 +559,7 @@ pub(super) async fn message(
   let owner_id = owner.to_owned();
   let library_metadata = metadata.clone();
   super::error::blocking(move || {
-    Ok(blobs::library::record_input(
+    Ok(resources::library::record_input(
       &db,
       &owner_id,
       super::library::attachments(&library_metadata),
@@ -562,7 +567,7 @@ pub(super) async fn message(
   })
   .await?;
   let mut message = Message::User { content, metadata };
-  super::model_images::retain_input(management, owner, blob_dir, &mut message).await?;
+  super::model_images::retain_input(management, owner, resource_dir, &mut message).await?;
   Ok(message)
 }
 
@@ -599,15 +604,15 @@ impl InitialInput {
   ) -> Result<Message, ApplicationError> {
     let mut attachments = Vec::new();
     for item in self.attachments {
-      let blob = match (item.id, item.data_base64) {
-        (Some(id), None) if is_blob_id(&id) => {
-          blobs::read_description(management, owner, directory, &id).await?
+      let resource = match (item.id, item.data_base64) {
+        (Some(id), None) if is_resource_id(&id) => {
+          resources::read_description(management, owner, directory, &id).await?
         }
         (None, Some(data)) => {
           let bytes = base64::engine::general_purpose::STANDARD
             .decode(&data)
             .map_err(|_| ApplicationError::invalid("attachment data is not valid base64"))?;
-          blobs::save_upload(management, owner, directory, &bytes).await?
+          resources::save_upload(management, owner, directory, &bytes).await?
         }
         _ => {
           return Err(ApplicationError::invalid(
@@ -616,13 +621,13 @@ impl InitialInput {
         }
       };
       attachments.push(Attachment {
-        id: blob.id,
+        id: resource.id,
         kind: item.kind,
         perceive: item.perceive,
         auto_perceive: item.auto_perceive,
         name: item.name,
         placeholder: item.placeholder,
-        byte_count: Some(blob.byte_count),
+        byte_count: Some(resource.byte_count),
         dimensions: None,
       });
     }

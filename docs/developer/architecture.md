@@ -18,9 +18,9 @@ second process is required. The diagram below is a logical call graph, not crate
 
 ## Startup sequence
 
-`src/main.rs` hands off to `server::run` (unless invoked internally with `--blob-worker`, which runs a bounded image/PDF extraction subprocess in `application::blob_preview::worker` and exits).
+`src/main.rs` hands off to `server::run` (unless invoked internally with `--resource-worker`, which runs a bounded image/PDF extraction subprocess in `application::resource_preview::worker` and exits).
 
-Before touching configuration or databases, `server::run` handles `--help`, `--version`, and session bridge CLI subcommands (`ask_user`, `extension`, `history`, `task`, `blob`, `mcp`, `skill`, `session`). For normal server startup, it proceeds in order:
+Before touching configuration or databases, `server::run` handles `--help`, `--version`, and session bridge CLI subcommands (`ask_user`, `extension`, `history`, `task`, `library`, `mcp`, `skill`, `session`). For normal server startup, it proceeds in order:
 
 1. Locate `--config <path>` or create a default user config (`server/user_dirs.rs`).
 2. Acquire an exclusive `.wish.lock` inside `data_dir`.
@@ -43,7 +43,7 @@ HTTP / SSE / CLI
        ├──────────────────────────┬──────────────────────┐
     executor/                  session/               storage/
     run loop, boundaries,      state machine,         SQLite engine, LRU,
-    continuation, side calls   queue, history, stats  blobs, snapshots, management index
+    continuation, side calls   queue, history, stats  resources, snapshots, management index
        │
     client/          upstream binding, renewal handles, retry loops
        │
@@ -66,4 +66,4 @@ Async I/O runs on Tokio workers, while blocking filesystem work, SQLite waits, a
 
 Service HTTP clients (`ReqwestTransport`) live for the duration of an applied configuration, pooling up to 8 idle connections per origin. Fetch configuration snapshots sit behind `Arc` and swap atomically on config saves so active reads complete against their starting snapshot.
 
-Image thumbnails and single-page PDF extractions (`application/blob_preview/`) run in isolated `--blob-worker` subprocesses (up to 2 concurrent slots, 30 s timeout) feeding a bounded 128 MiB / 128-entry cache. Periodic background maintenance evicts idle media and preview caches after 10 minutes.
+Image thumbnails and single-page PDF extractions (`application/resource_preview/`) run in isolated `--resource-worker` subprocesses (up to 2 concurrent slots, 30 s timeout) feeding a bounded 128 MiB / 128-entry cache. Periodic background maintenance evicts idle media and preview caches after 10 minutes.

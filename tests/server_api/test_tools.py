@@ -111,14 +111,14 @@ class ToolsTests(ServerTestCase):
         delivery["elicit"] = True
         delivery["elicit_delivery"] = "command"
         delivery["history_search"] = True
-        delivery["blob"] = True
-        delivery["blob_delivery"] = "command"
+        delivery["library"] = True
+        delivery["library_delivery"] = "command"
         delivery["browser"] = False
         delivery["browser_delivery"] = "command"
         delivery["image_generate"] = False
         delivery["image_generate_delivery"] = "tool"
         delivery["context"] = False
-        delivery["script_permissions"] = dict(blobs=7, shell=7, workspace=63, mcp=False, skills=False, directories=[])
+        delivery["script_permissions"] = dict(resources=7, shell=7, workspace=63, mcp=False, skills=False, directories=[])
         self.assertEqual(self.api("GET", "/api/defaults")["defaults"]["tools"], {**delivery, "shell": True, "ask_user": True, "mcp": True, "web_search": True, "web_fetch": True, "skills": True, "sessions": True})
         created = self.api("POST", "/api/sessions", {"provider": "mock", "cwd": str(self.root), "tools": {"ask_user": False},
             "config": {"model": "test", "stream": False, "tools": [], "run": {"tools": "Serial"}}}, 201)
@@ -233,26 +233,26 @@ class ToolsTests(ServerTestCase):
         self.assertEqual(messages[1]["content"], "I will run both commands.")
         self.assertEqual([call["id"] for call in messages[1]["tool_calls"]], ["call_a", "call_b"])
 
-    def test_blob_switch_delivery_and_permission(self):
+    def test_resource_switch_delivery_and_permission(self):
         names = lambda view: {tool["name"] for tool in view["status"]["config"]["tools"]}
         for enabled, shell, delivery in ((True, True, "command"), (True, True, "tool"),
                                          (False, True, "tool"), (False, False, "command"),
                                          (True, False, "command")):
             with self.subTest(enabled=enabled, shell=shell, delivery=delivery):
                 view = self.api("POST", "/api/sessions", {"provider": "mock", "cwd": str(self.root),
-                    "tools": {"blob": enabled, "shell": shell, "blob_delivery": delivery},
-                    "config": {"model": "blob-request", "stream": False, "tools": [], "run": {"tools": "Serial"}}}, 201)
+                    "tools": {"library": enabled, "shell": shell, "library_delivery": delivery},
+                    "config": {"model": "resource-request", "stream": False, "tools": [], "run": {"tools": "Serial"}}}, 201)
                 sid = view["session"]["id"]
                 path = f"/api/sessions/{sid}"
-                self.assertEqual("blob" in names(view), enabled and delivery == "tool")
-                self.assertEqual("`wish blob`" in json.dumps(self.active_messages(sid)), enabled and shell and delivery == "command")
+                self.assertEqual("library" in names(view), enabled and delivery == "tool")
+                self.assertEqual("`wish library`" in json.dumps(self.active_messages(sid)), enabled and shell and delivery == "command")
                 instructions = json.dumps(self.active_messages(sid))
-                self.assertNotIn("wish blob website", instructions)
+                self.assertNotIn("wish library website", instructions)
                 self.assertNotIn("(库)", json.dumps(self.active_messages(sid), ensure_ascii=False))
                 if enabled and shell:
-                    source = instructions if delivery == "command" else next(t["description"] for t in view["status"]["config"]["tools"] if t["name"] == "blob")
+                    source = instructions if delivery == "command" else next(t["description"] for t in view["status"]["config"]["tools"] if t["name"] == "library")
                     self.assertIn("Wish Library", source)
-                    self.assertIn("website", source)
+                    self.assertIn("Add a website only once", source)
                 self.assertEqual("[label](/absolute/path/file)" in instructions, enabled and shell)
                 self.assertEqual("[label]($WISH_WORKSPACE/file)" in instructions, enabled and not shell)
                 self.assertEqual("#line=42" in instructions, enabled)
@@ -263,72 +263,78 @@ class ToolsTests(ServerTestCase):
                 if not enabled:
                     self.assertIn("disabled", json.dumps(result))
         command = self.create(model="simple-command", shell=True)
-        code, output = self.run_command(command, "wish blob website 'http://localhost:5173/demo' --name 'Listening Room'")
+        code, output = self.run_command(command, "wish library website 'http://localhost:5173/demo' --name 'Listening Room'")
         self.assertEqual(code, 0, output)
         self.assertEqual(json.loads(output)["url"], "http://localhost:5173/demo")
-        [entry] = self.api("GET", f"/api/sessions/{command}/blobs")["items"]
+        [entry] = self.api("GET", f"/api/sessions/{command}/resources")["items"]
+        code, shown = self.run_command(command, "wish library show "+entry["id"])
+        self.assertEqual(json.loads(shown)["url"],"http://localhost:5173/demo")
+        code, mention = self.run_command(command, "wish library mention "+entry["id"])
+        alias=json.loads(mention)["mention"]["id"]
+        self.assertEqual(self.api("GET",f"/api/sessions/{command}/environment")[alias.lstrip("$")],entry["id"])
+        self.assertEqual(self.api("GET", f"/api/sessions/{command}/resources")["total"],1)
         self.assertEqual(entry["mime_type"], "application/vnd.wish.website")
-        self.api("PUT", f"/api/sessions/{command}/tools", {"blob": False})
-        code, output = self.run_command(command, "wish blob list")
+        self.api("PUT", f"/api/sessions/{command}/tools", {"library": False})
+        code, output = self.run_command(command, "wish library list")
         self.assertNotEqual(code, 0, output)
         self.assertIn("disabled", output)
-        self.api("PUT", path + "/tools", {"blob": False, "blob_delivery": "tool"})
+        self.api("PUT", path + "/tools", {"library": False, "library_delivery": "tool"})
         self.assertEqual(self.session_tool(sid, {"action": "list"})["status"], "failed")
-        self.assertIn("blob / wish blob: Wish command in script -> disabled", json.dumps(self.active_messages(sid)))
+        self.assertIn("library / wish library: Wish command in script -> disabled", json.dumps(self.active_messages(sid)))
         self.stop(); self.start()
         settings = self.api("GET", path)["session"]["tools"]
-        self.assertFalse(settings["blob"])
-        self.assertEqual(settings["blob_delivery"], "tool")
+        self.assertFalse(settings["library"])
+        self.assertEqual(settings["library_delivery"], "tool")
 
-    def test_blob_older_records_preserve_delivery(self):
+    def test_resource_older_records_preserve_delivery(self):
         sid = self.create(shell=True)
         config = self.api("GET", "/api/config")["config"]
         self.stop()
         with contextlib.closing(sqlite3.connect(self.root / "data" / "management.sqlite")) as db:
             record = json.loads(db.execute("SELECT record FROM sessions WHERE id=?", (sid,)).fetchone()[0])
-            record["session"]["tools"].pop("blob", None)
-            record["session"]["tools"].pop("blob_delivery", None)
+            record["session"]["tools"].pop("library", None)
+            record["session"]["tools"].pop("library_delivery", None)
             db.execute("UPDATE sessions SET record=? WHERE id=?", (json.dumps(record), sid))
             db.commit()
-        for key in ("blob", "blob_delivery"):
+        for key in ("library", "library_delivery"):
             config["defaults"]["tools"].pop(key, None)
         self.config.write_text(json.dumps(config))
         self.start()
         for settings in (self.api("GET", f"/api/sessions/{sid}")["session"]["tools"],
                          self.api("GET", "/api/defaults")["defaults"]["tools"]):
-            self.assertTrue(settings["blob"])
-            self.assertEqual(settings["blob_delivery"], "command")
+            self.assertTrue(settings["library"])
+            self.assertEqual(settings["library_delivery"], "command")
         self.stop()
-        config["defaults"]["tools"].update(blob=False, blob_delivery="tool")
+        config["defaults"]["tools"].update(library=False, library_delivery="tool")
         self.config.write_text(json.dumps(config))
         self.start()
         new = self.create(shell=True)
         settings = self.api("GET", f"/api/sessions/{new}")["session"]["tools"]
-        self.assertFalse(settings["blob"])
-        self.assertEqual(settings["blob_delivery"], "tool")
-        self.assertTrue(self.api("GET", f"/api/sessions/{sid}")["session"]["tools"]["blob"])
+        self.assertFalse(settings["library"])
+        self.assertEqual(settings["library_delivery"], "tool")
+        self.assertTrue(self.api("GET", f"/api/sessions/{sid}")["session"]["tools"]["library"])
 
-    def test_peer_prose_preserves_unknown_variables_and_shares_blob_paths(self):
+    def test_peer_prose_preserves_unknown_variables_and_shares_resource_paths(self):
         sender = self.create(model="session-request")
         target = self.create()
         source = self.root / 'shared "file".txt'
         source.write_text("shared content")
-        blob = self.api("POST", f"/api/sessions/{sender}/blobs/link", {"path":str(source)})["id"]
-        examples = ["$WISH_URL $WISH_SESSION $WISH_SESSION_TOKEN $WISH_TASK_ID $WISH_UNKNOWN", "${FOO", "${WISH_UNKNOWN", "WISH_TMPDIR", "WISH_BLOB_ROOT"]
+        resource = self.api("POST", f"/api/sessions/{sender}/resources/link", {"path":str(source)})["id"]
+        examples = ["$WISH_URL $WISH_SESSION $WISH_SESSION_TOKEN $WISH_TASK_ID $WISH_UNKNOWN", "${FOO", "${WISH_UNKNOWN", "WISH_TMPDIR", "WISH_RESOURCE_ROOT"]
         for text in examples:
             result = self.session_tool(sender, {"action":"send", "target":target, "input":{"text":text}})
             self.assertEqual(result["status"], "success", result)
             self.wait_finished(target, drain_queue=True)
             messages = [row[1] for row in self.history_texts(target, "User") if row[2].get("source") == "session_message"]
             self.assertEqual(messages[-1].split("\n", 1)[1], text)
-        result = self.session_tool(sender, {"action":"send", "target":target, "input":{"text":"Read $WISH_BLOB_ROOT/$WISH_BLOB_ID_0"}})
+        result = self.session_tool(sender, {"action":"send", "target":target, "input":{"text":"Read $WISH_RESOURCE_ROOT/$WISH_RESOURCE_ID_0"}})
         self.assertEqual(result["status"], "success", result)
         self.wait_finished(target, drain_queue=True)
         env = self.api("GET", f"/api/sessions/{target}/environment")
-        self.assertEqual(env["WISH_BLOB_ID_0"], blob)
-        self.assertEqual(self.api("GET", f"/api/sessions/{target}/blobs/{blob}/meta")["byte_count"], len("shared content"))
+        self.assertEqual(env["WISH_RESOURCE_ID_0"], resource)
+        self.assertEqual(self.api("GET", f"/api/sessions/{target}/resources/{resource}/meta")["byte_count"], len("shared content"))
         message = [row[1] for row in self.history_texts(target, "User") if row[2].get("source") == "session_message"][-1]
-        self.assertTrue(message.endswith("Read $WISH_BLOB_ROOT/$WISH_BLOB_ID_0"), message)
+        self.assertTrue(message.endswith("Read $WISH_RESOURCE_ROOT/$WISH_RESOURCE_ID_0"), message)
         self.assertNotIn(sender, message)
 
     def test_delivery_defaults_are_snapshotted_per_session(self):

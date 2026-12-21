@@ -127,7 +127,7 @@ class ExtensionCliTests(ServerTestCase):
         self.invoke(sid, 'jina_fetch', {'cursor':second['next_cursor'],'service':'deepseek_second'}, ok=False)
         self.assertEqual(len(self.upstream.searches), count, 'reusing a service ID must not transfer snapshot ownership')
 
-    def test_image_extension_stores_blob_and_rejects_cross_service(self):
+    def test_image_extension_stores_resource_and_rejects_cross_service(self):
         import threading
         from http.server import ThreadingHTTPServer
         from wish_test.image import ImageUpstream, PNG
@@ -245,11 +245,11 @@ class ExtensionCliTests(ServerTestCase):
         sid=self.create(model='run-command',shell=True)
         self.api('PUT',f'/api/sessions/{sid}/tools',{'image_generate':True})
         pixels=solid_png(color=bytes([10,20,30,0]))
-        req = self.operator_request('POST', f'/api/sessions/{sid}/blobs', pixels,
+        req = self.operator_request('POST', f'/api/sessions/{sid}/resources', pixels,
                                     {'Authorization': 'Bearer test-secret'})
-        with urllib.request.urlopen(req) as response:blob=json.load(response)['id']
+        with urllib.request.urlopen(req) as response:resource=json.load(response)['id']
         for model in [None,'other-fill-alias']:
-            args={'prompt':'Fill transparent area','source_image':blob}
+            args={'prompt':'Fill transparent area','source_image':resource}
             if model:args['model']=model
             result=self.invoke(sid,'bfl_fill',args)
             self.assertEqual(result['model'],model or 'my-fill-alias')

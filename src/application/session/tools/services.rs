@@ -57,7 +57,7 @@ pub(super) fn make_image_generate(slot: Weak<SessionSlot>) -> crate::tool::image
           &app.get_service_accounts(),
           &app.management,
           &owner_id,
-          &owner.blob_dir,
+          &owner.resource_dir,
         )
         .await
     })

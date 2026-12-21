@@ -44,6 +44,7 @@ mod m0022_blob_metadata_sqlite;
 mod m0023_dedup_events_and_reasoning;
 mod m0024_promote_legacy_references;
 mod m0025_script_memory;
+mod m0026_resources;
 
 use crate::utils::atomic_file;
 use rusqlite::Connection;
@@ -108,6 +109,7 @@ const STEPS: &[Step] = &[
   Step::data(m0023_dedup_events_and_reasoning::SUMMARY, m0023_dedup_events_and_reasoning::apply),
   Step::data(m0024_promote_legacy_references::SUMMARY, m0024_promote_legacy_references::apply),
   Step::data(m0025_script_memory::SUMMARY, m0025_script_memory::apply),
+  Step::fence(m0026_resources::SUMMARY, m0026_resources::apply),
 ];
 
 /// The format this build reads.
@@ -125,10 +127,14 @@ pub fn run(config_path: &Path) -> Result<(), String> {
   let Ok(source) = std::fs::read(config_path) else { return Ok(()) };
   let Ok(mut config) = serde_json::from_slice::<Value>(&source) else { return Ok(()) };
   let data_dir = PathBuf::from(config.get("data_dir").and_then(Value::as_str).unwrap_or("data"));
+  if !data_dir.join(FORMAT_FILE).exists() {
+    m0026_resources::require_offline_cutover(&data_dir, &config)?;
+  }
   let Some(from) = plan(&data_dir)? else {
     m0015_remove_groups::cleanup(&data_dir)?;
     return m0022_blob_metadata_sqlite::cleanup(&data_dir);
   };
+  m0026_resources::require_offline_cutover(&data_dir, &config)?;
   eprintln!("migrating {} from format {from} to {LATEST}:", data_dir.display());
   for (index, step) in STEPS.iter().enumerate().skip(from as usize) {
     eprintln!("  {}: {}", index + 1, step.summary);

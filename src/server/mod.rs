@@ -18,7 +18,7 @@ pub(crate) async fn run() -> Result<(), Box<dyn std::error::Error>> {
   match std::env::args().nth(1).as_deref() {
     Some("--help" | "-h" | "help") => {
       println!(
-        "Wish: agent service and session commands\n\nServer: wish [--config PATH]\nCommands: docs, web_search, web_fetch, image_generate, history, task, blob, browser, ask_user, elicit, mcp, skill, session\nRun wish <command> --help for its manual. Session commands run inside a Wish session shell.\nOffline manual: wish docs (no server or configuration needed)."
+        "Wish: agent service and session commands\n\nServer: wish [--config PATH]\nCommands: docs, web_search, web_fetch, image_generate, history, task, library, browser, ask_user, elicit, mcp, skill, session\nRun wish <command> --help for its manual. Session commands run inside a Wish session shell.\nOffline manual: wish docs (no server or configuration needed)."
       );
       return Ok(());
     }
@@ -34,7 +34,7 @@ pub(crate) async fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     Some("history") => std::process::exit(cli::history::run(args.skip(1).collect()).await),
     Some("task") => std::process::exit(cli::tasks::run(args.skip(1).collect()).await),
-    Some("blob") => std::process::exit(cli::blobs::run(args.skip(1).collect()).await),
+    Some("library") => std::process::exit(cli::library::run(args.skip(1).collect()).await),
     Some("mcp") => std::process::exit(cli::mcp::run(args.skip(1).collect()).await),
     Some("skill") => std::process::exit(cli::skills::run(args.skip(1).collect()).await),
     Some("session") => std::process::exit(cli::sessions::run(args.skip(1).collect()).await),

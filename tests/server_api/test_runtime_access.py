@@ -60,7 +60,7 @@ class RuntimeAccess(ServerTestCase):
         with closing(http.client.HTTPConnection('127.0.0.1', self.port, timeout=4)) as conn:
             conn.request('GET' if body is None else 'POST', '/api/' + path,
                          None if body is None else json.dumps(body),
-                         {'Authorization': 'Bearer ' + (key or self.key), 'X-Wish-Api-Contract': '5',
+                         {'Authorization': 'Bearer ' + (key or self.key), 'X-Wish-Api-Contract': '6',
                           'Content-Type': 'application/json'})
             response = conn.getresponse()
             result = response.read()

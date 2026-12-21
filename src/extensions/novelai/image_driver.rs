@@ -64,14 +64,14 @@ impl ImageDriver for NovelaiImages {
       let source = match images.first() {
         Some(ReferenceInput::Inline(image)) => Some(image),
         None => None,
-        _ => return Err(Error::Build("NovelAI requires a session image blob".into())),
+        _ => return Err(Error::Build("NovelAI requires a session image resource".into())),
       };
       super::wire::with_references(model, prompt, parameters, source, references)
     } else {
       match images.first() {
         None => self.submission(model, prompt, parameters),
         Some(ReferenceInput::Inline(image)) => super::wire::edit(model, prompt, parameters, image),
-        _ => Err(Error::Build("NovelAI requires a session image blob".into())),
+        _ => Err(Error::Build("NovelAI requires a session image resource".into())),
       }
     }
   }

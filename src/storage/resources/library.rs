@@ -1,8 +1,8 @@
 //! The user's Library metadata, backed by `management.sqlite`.
-//! Unknown/model-produced blobs stay hidden. Atomic SQLite transactions preserve user choices
+//! Unknown/model-produced resources stay hidden. Atomic SQLite transactions preserve user choices
 //! across repeated uploads, concurrent requests and process restarts.
-use super::{RepositoryError, is_blob_id};
-use crate::storage::management::{ManagementStore, blobs::BlobKind};
+use super::{RepositoryError, is_resource_id};
+use crate::storage::management::{ManagementStore, resources::ResourceKind};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::Path};
 
@@ -53,7 +53,7 @@ pub fn item(
   owner: &str,
   id: &str,
 ) -> Result<(Entry, Option<String>), RepositoryError> {
-  match management.get_blob(owner, id)? {
+  match management.get_resource(owner, id)? {
     Some(record) => Ok((record.entry(), record.folder_id)),
     None => Ok((Entry::default(), None)),
   }
@@ -67,7 +67,7 @@ pub fn record_upload(
   name: Option<String>,
   temporary: bool,
 ) -> Result<(), RepositoryError> {
-  management.record_blob_library(owner, id, name, temporary, None, None)
+  management.record_resource_library(owner, id, name, temporary, None, None)
 }
 
 pub fn check_parent(
@@ -85,7 +85,7 @@ pub fn record_in_folder(
   name: Option<String>,
   parent: Option<String>,
 ) -> Result<(), RepositoryError> {
-  management.record_blob_library(owner, id, name, false, None, Some(parent))
+  management.record_resource_library(owner, id, name, false, None, Some(parent))
 }
 
 pub fn record_link_preview(
@@ -95,7 +95,7 @@ pub fn record_link_preview(
   name: Option<String>,
   display_name: Option<String>,
 ) -> Result<(), RepositoryError> {
-  management.record_blob_library(owner, id, name, true, display_name, None)
+  management.record_resource_library(owner, id, name, true, display_name, None)
 }
 
 pub fn record_input(
@@ -103,7 +103,7 @@ pub fn record_input(
   owner: &str,
   additions: BTreeMap<String, Entry>,
 ) -> Result<(), RepositoryError> {
-  management.record_input_blobs(owner, additions)
+  management.record_input_resources(owner, additions)
 }
 
 pub fn update(
@@ -112,10 +112,10 @@ pub fn update(
   id: &str,
   patch: Patch,
 ) -> Result<Entry, RepositoryError> {
-  management.update_blob_library(owner, id, patch)
+  management.update_resource_library(owner, id, patch)
 }
 
-/// Delete only the owner's metadata row and (for `BlobKind::File`) its stored disk bytes,
+/// Delete only the owner's metadata row and (for `ResourceKind::File`) its stored disk bytes,
 /// NEVER a linked source file.
 pub fn delete(
   management: &ManagementStore,
@@ -123,13 +123,13 @@ pub fn delete(
   directory: &Path,
   id: &str,
 ) -> Result<(), RepositoryError> {
-  if !is_blob_id(id) {
+  if !is_resource_id(id) {
     return Err(RepositoryError::not_found());
   }
-  let Some(record) = management.delete_blob_row(owner, id)? else {
+  let Some(record) = management.delete_resource_row(owner, id)? else {
     return Err(RepositoryError::not_found());
   };
-  if record.kind == BlobKind::File {
+  if record.kind == ResourceKind::File {
     match std::fs::remove_file(directory.join(id)) {
       Ok(()) => {}
       Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -147,7 +147,7 @@ pub fn update_batch(
   ids: &[String],
   patch: Patch,
 ) -> Result<BatchOutcome<(String, Entry)>, RepositoryError> {
-  management.update_blob_library_batch(owner, ids, patch)
+  management.update_resource_library_batch(owner, ids, patch)
 }
 
 pub fn delete_batch(

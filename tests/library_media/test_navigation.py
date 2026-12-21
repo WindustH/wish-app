@@ -24,9 +24,9 @@ class LibraryNavigationTests(ServerTestCase):
         self.api('POST', resources, {'url': 'https://example.org/'}, expected=400)
         descriptor = self.api('POST', resources, {'url': address, 'name': 'Playground', 'parent': parent})
         self.assertEqual(descriptor['mime_type'], 'application/vnd.wish.website')
-        item, = self.api('GET', self.base + '/blobs?folder=' + parent)['items']
+        item, = self.api('GET', self.base + '/resources?folder=' + parent)['items']
         self.assertEqual((item['id'], item['name']), (descriptor['id'], 'Playground'))
-        resource = self.base + '/blobs/' + item['id']
+        resource = self.base + '/resources/' + item['id']
         endpoint = resource + '/website'
         self.api('POST', endpoint, {}, auth=False, expected=401)
 
@@ -57,8 +57,8 @@ class LibraryNavigationTests(ServerTestCase):
         file = self.source / 'chapter' / 'README.md'
         linked = self.api('POST', url, {'path': str(file)})
         self.assertEqual(linked['kind'], 'file')
-        self.assertTrue(linked['blob']['linked'])
-        self.api('PATCH', self.base + '/blobs/' + linked['blob']['id'] + '/library', {'display_name': 'Notes'})
+        self.assertTrue(linked['resource']['linked'])
+        self.api('PATCH', self.base + '/resources/' + linked['resource']['id'] + '/library', {'display_name': 'Notes'})
         folder = self.api('POST', url, {'path': str(self.source)})
         self.assertEqual(folder['kind'], 'folder')
         folder_id = folder['folder']['id']
@@ -68,9 +68,9 @@ class LibraryNavigationTests(ServerTestCase):
         retry = self.api('POST', url, {'path': str(alias)})
         self.assertEqual(retry['folder']['id'], folder_id)
         self.assertEqual(retry['folder']['name'], 'My project')
-        self.assertEqual(self.api('POST', url, {'path': str(file)})['blob']['id'], linked['blob']['id'])
+        self.assertEqual(self.api('POST', url, {'path': str(file)})['resource']['id'], linked['resource']['id'])
         self.stop(); self.start()
-        page = self.api('GET', self.base + '/blobs')
+        page = self.api('GET', self.base + '/resources')
         self.assertEqual(page['total'], 1, 'linking a folder does not import its contents')
         self.assertEqual(len(page['folders']), 1)
         self.assertEqual(page['items'][0]['display_name'], 'Notes')
@@ -81,21 +81,21 @@ class LibraryNavigationTests(ServerTestCase):
         url = self.base + '/library/link'
         parent = self.api('POST', self.base + '/library/folders', {'name': 'Collection'})['id']
         file = self.source / 'chapter' / 'README.md'
-        linked = self.api('POST', url, {'path': str(file), 'parent': parent})['blob']
+        linked = self.api('POST', url, {'path': str(file), 'parent': parent})['resource']
         folder = self.api('POST', url, {'path': str(self.source), 'parent': parent})['folder']
-        page = self.api('GET', self.base + '/blobs?folder=' + parent)
+        page = self.api('GET', self.base + '/resources?folder=' + parent)
         self.assertEqual(page['items'][0]['folder'], parent)
         self.assertEqual(folder['parent'], parent)
-        self.assertEqual(self.api('GET', self.base + '/blobs?folder=/')['total'], 0)
+        self.assertEqual(self.api('GET', self.base + '/resources?folder=/')['total'], 0)
         missing = self.source / 'new.txt'
         missing.write_text('keep source')
         for target, status in [('folder_missing', 404), (folder['id'], 400)]:
             self.api('POST', url, {'path': str(missing), 'parent': target}, expected=status)
             self.api('POST', url, {'path': str(self.source / 'chapter'), 'parent': target}, expected=status)
-        self.assertEqual(self.api('GET', self.base + '/blobs?include_hidden=true')['total'], 1,
+        self.assertEqual(self.api('GET', self.base + '/resources?include_hidden=true')['total'], 1,
                          'invalid destinations cannot publish even hidden files')
         self.api('POST', url, {'path': str(file), 'parent': None})
-        self.assertEqual(self.api('GET', self.base + '/blobs?folder=/')['items'][0]['id'], linked['id'])
+        self.assertEqual(self.api('GET', self.base + '/resources?folder=/')['items'][0]['id'], linked['id'])
 
     def test_unified_link_validates_paths_and_owner_before_publication(self):
         import os
@@ -108,7 +108,7 @@ class LibraryNavigationTests(ServerTestCase):
         self.api('POST', url, {'path': str(self.source)}, auth=False, expected=401)
         self.api('POST', '/api/sessions/00000000-0000-0000-0000-000000000000/library/link',
                  {'path': str(self.source)}, expected=404)
-        page = self.api('GET', self.base + '/blobs?include_hidden=true')
+        page = self.api('GET', self.base + '/resources?include_hidden=true')
         self.assertEqual(page['total'], 0)
         self.assertEqual(page['folders'], [])
 
@@ -127,19 +127,19 @@ class LibraryNavigationTests(ServerTestCase):
         folder = self.link()['id']
         self.assertEqual(self.children(folder)['items'][0]['path'], 'chapter')
         self.assertTrue(self.children(folder)['items'][0]['directory'])
-        self.assertEqual(self.api('GET', self.base + '/blobs?include_hidden=true')['total'], 0,
+        self.assertEqual(self.api('GET', self.base + '/resources?include_hidden=true')['total'], 0,
                          'browsing directories does not import every child')
         (self.source / 'chapter' / 'later.txt').write_text('new file')
         page = self.children(folder, 'chapter', limit=1)
         self.assertEqual(page['items'][0]['name'], 'README.md')
         self.assertEqual(self.children(folder, 'chapter', after=page['next'])['items'][0]['name'], 'later.txt')
-        blob = self.api('POST', self.base + f'/library/folders/{folder}/open', {'path': 'chapter/README.md'})
-        self.assertTrue(blob['linked'])
-        self.assertEqual(self.api('GET', self.base + '/blobs')['total'], 0, 'preview alone stays hidden')
-        self.api('DELETE', self.base + '/blobs/' + blob['id'])
+        resource = self.api('POST', self.base + f'/library/folders/{folder}/open', {'path': 'chapter/README.md'})
+        self.assertTrue(resource['linked'])
+        self.assertEqual(self.api('GET', self.base + '/resources')['total'], 0, 'preview alone stays hidden')
+        self.api('DELETE', self.base + '/resources/' + resource['id'])
         self.api('DELETE', self.base + '/library/folders/' + folder)
         self.assertEqual((self.source / 'chapter' / 'README.md').read_text(), '# Original\nHello')
-        self.assertEqual(self.api('GET', self.base + '/blobs')['folders'], [])
+        self.assertEqual(self.api('GET', self.base + '/resources')['folders'], [])
 
     def test_link_boundary_and_read_only_children(self):
         folder = self.link()['id']
@@ -169,28 +169,28 @@ class LibraryNavigationTests(ServerTestCase):
         folder = self.link()['id']
         self.api('PATCH', self.base + f'/library/folders/{folder}', {'name': 'Course'})
         self.api('PATCH', self.base + f'/library/folders/{folder}/children', {'path': 'chapter/README.md', 'name': '阅读说明'})
-        blob = self.api('POST', self.base + f'/library/folders/{folder}/open', {'path': 'chapter/README.md'})
+        resource = self.api('POST', self.base + f'/library/folders/{folder}/open', {'path': 'chapter/README.md'})
         self.assertEqual(self.children(folder, 'chapter')['items'][0]['display_name'], '阅读说明')
-        metadata = self.api('GET', self.base + '/blobs/' + blob['id'] + '/meta')
+        metadata = self.api('GET', self.base + '/resources/' + resource['id'] + '/meta')
         self.assertEqual((metadata['name'], metadata['display_name']), ('README.md', '阅读说明'))
         self.assertIsNone(metadata['folder'])
         virtual = self.api('POST', self.base + '/library/folders', {'name': 'Reading'})['id']
-        self.api('POST', self.base + '/library/move', {'ids': [blob['id']], 'folder': virtual})
-        self.assertEqual(self.api('GET', self.base + '/blobs/' + blob['id'] + '/meta')['folder'], virtual)
-        self.api('PATCH', self.base + '/blobs/' + blob['id'] + '/library', {'display_name': '  Notes  ', 'visible': True})
-        self.api('POST', self.base + '/blobs/link', {'path': str(self.source / 'chapter' / 'README.md')})
+        self.api('POST', self.base + '/library/move', {'ids': [resource['id']], 'folder': virtual})
+        self.assertEqual(self.api('GET', self.base + '/resources/' + resource['id'] + '/meta')['folder'], virtual)
+        self.api('PATCH', self.base + '/resources/' + resource['id'] + '/library', {'display_name': '  Notes  ', 'visible': True})
+        self.api('POST', self.base + '/resources/link', {'path': str(self.source / 'chapter' / 'README.md')})
         self.stop(); self.start()
-        page = self.api('GET', self.base + '/blobs')
+        page = self.api('GET', self.base + '/resources')
         self.assertEqual(next(f for f in page['folders'] if f['id'] == folder)['name'], 'Course')
         self.assertEqual(page['items'][0]['display_name'], 'Notes', 'link retry must not overwrite a custom name')
         self.assertEqual(page['items'][0]['name'], 'README.md')
         self.api('POST', self.base + f'/library/folders/{folder}/open', {'path': 'chapter/README.md'})
         self.assertEqual(self.children(folder, 'chapter')['items'][0]['display_name'], 'Notes', 'preview never resets a newer name')
-        self.assertEqual(self.api('GET', self.base + '/blobs/' + blob['id'] + '/meta')['display_name'], 'Notes')
+        self.assertEqual(self.api('GET', self.base + '/resources/' + resource['id'] + '/meta')['display_name'], 'Notes')
         self.assertEqual((self.source / 'chapter' / 'README.md').read_text(), '# Original\nHello')
         self.assertFalse((self.source / 'chapter' / 'Notes').exists())
         for name in ['', '  ', 'bad\nname']:
-            self.api('PATCH', self.base + '/blobs/' + blob['id'] + '/library', {'display_name': name}, expected=400)
+            self.api('PATCH', self.base + '/resources/' + resource['id'] + '/library', {'display_name': name}, expected=400)
 
     def test_whole_and_excerpt_bookmarks_persist_deduplicate_and_rename(self):
         seq = self.message_sequence('Alpha 😀 beta **same** and **same**.')

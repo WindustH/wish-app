@@ -1,4 +1,4 @@
-use crate::application::{app::App, blob_preview::image};
+use crate::application::{app::App, resource_preview::image};
 use crate::server::error::ApiError;
 use axum::{
   body::Body,
@@ -18,11 +18,11 @@ pub struct Size {
 }
 pub async fn preview(
   State(app): State<Arc<App>>,
-  Path((owner, blob)): Path<(String, String)>,
+  Path((owner, resource)): Path<(String, String)>,
   Query(size): Query<Size>,
   request: HeaderMap,
 ) -> Result<Response, ApiError> {
-  let source = image::prepare(&app, &owner, &blob, size.width).await?;
+  let source = image::prepare(&app, &owner, &resource, size.width).await?;
   let mut headers = HeaderMap::new();
   headers.insert(header::CONTENT_TYPE, "image/webp".parse().unwrap());
   headers.insert(header::CACHE_CONTROL, "private, no-cache".parse().unwrap());

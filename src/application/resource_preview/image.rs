@@ -39,13 +39,13 @@ pub struct Preview {
 pub async fn prepare(
   app: &Arc<App>,
   owner: &str,
-  blob: &str,
+  resource: &str,
   width: u32,
 ) -> Result<Source, ApplicationError> {
   if ![384, 768, 1536].contains(&width) {
     return Err(ApplicationError::invalid("Image preview width must be 384, 768 or 1536"));
   }
-  let opened = attachments::open(app, owner, blob).await?;
+  let opened = attachments::open(app, owner, resource).await?;
   if !matches!(
     opened.mime_type.as_str(),
     "image/png" | "image/jpeg" | "image/webp" | "image/gif" | "image/bmp" | "image/tiff"

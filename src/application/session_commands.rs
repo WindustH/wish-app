@@ -479,7 +479,8 @@ pub async fn submit_input(
     None
   };
   let mut message =
-    input::message(&app.management, &id, &app.data_dir.blobs(&id), input, policy.as_ref()).await?;
+    input::message(&app.management, &id, &app.data_dir.resources(&id), input, policy.as_ref())
+      .await?;
   if let Some(binding) = binding {
     binding.mark(&mut message);
   }

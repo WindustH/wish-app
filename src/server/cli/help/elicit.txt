@@ -8,6 +8,10 @@ wish elicit — build an interactive preference document with the user
 When the user's intent is vague, offer concrete alternatives to help them
 clarify what they want. Each choice reveals relevant follow-up questions.
 
+Documents are registered in the session Library automatically. Use the returned
+resource ID with wish library mention ID to share the live document. Use the
+separate document id with wish elicit read or plan. Do not re-add the file.
+
 Use create with title and nodes. Anticipate MANY paths in advance: each option
 can have several children and grandchildren; add independent roots for new
 facets only. For substantial projects prepare dozens (e.g. 30–80) up front.

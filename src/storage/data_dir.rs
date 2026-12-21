@@ -24,13 +24,13 @@ impl DataDir {
   pub fn management_database(&self) -> PathBuf {
     self.0.join("management.sqlite")
   }
-  /// Every session's blobs.
-  pub fn blob_root(&self) -> PathBuf {
-    self.0.join("blobs")
+  /// Every session's resources.
+  pub fn resource_root(&self) -> PathBuf {
+    self.0.join("resources")
   }
-  /// A session's blobs: uploaded attachments and the images its conversation holds.
-  pub fn blobs(&self, session: &str) -> PathBuf {
-    self.blob_root().join(session)
+  /// A session's resources: uploaded attachments and the images its conversation holds.
+  pub fn resources(&self, session: &str) -> PathBuf {
+    self.resource_root().join(session)
   }
   pub fn workspace_root(&self) -> PathBuf {
     self.0.join("workspaces")

@@ -488,7 +488,7 @@ fn replies() {
           metadata: Value::Null,
           content: vec![ContentBlock::ImageRef {
             mime_type: "image/png".into(),
-            blob_id: "a".repeat(64),
+            resource_id: "a".repeat(64),
             byte_count: 128,
             dimensions: None,
           }],

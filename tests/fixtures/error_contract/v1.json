@@ -251,12 +251,12 @@
     "library": {
       "succeeded": [
         {
-          "id": "blob-a"
+          "id": "resource-a"
         }
       ],
       "failed": [
         {
-          "id": "missing-blob",
+          "id": "missing-resource",
           "status": 404,
           "code": "request.not_found",
           "error": "not found",

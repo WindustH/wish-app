@@ -355,9 +355,9 @@ class PerceiveTests(ServerTestCase):
         audio, video = samples(self.root)
         items = []
         for file in (video, audio):
-            req = urllib.request.Request(f'http://127.0.0.1:{self.port}/api/sessions/{sid}/blobs',
+            req = urllib.request.Request(f'http://127.0.0.1:{self.port}/api/sessions/{sid}/resources',
                 data=file.read_bytes(), headers={'Authorization':'Bearer test-secret',
-                'X-Wish-Api-Contract':'5', 'Content-Type':'application/octet-stream'})
+                'X-Wish-Api-Contract':'6', 'Content-Type':'application/octet-stream'})
             with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req) as response:
                 key = json.load(response)['id']
             items.append({'id':key, 'name':file.name, 'kind':'file', 'placeholder':f'<file-{key}>', 'auto_perceive':True})

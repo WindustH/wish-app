@@ -190,7 +190,7 @@ impl SessionSlot {
       provider.clone(),
       self.management.clone(),
       session_id.clone(),
-      self.blob_dir.clone(),
+      self.resource_dir.clone(),
       decorate,
     )
     .with_media_rejection(self.rejected_media.clone())

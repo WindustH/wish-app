@@ -186,8 +186,9 @@ fn project_item(
     }
   }
   for block in body["content"].as_array().into_iter().flatten() {
-    if let Some(id) =
-      block["ImageRef"]["blob_id"].as_str().or_else(|| block["MediaRef"]["blob_id"].as_str())
+    if let Some(id) = block["ImageRef"]["resource_id"]
+      .as_str()
+      .or_else(|| block["MediaRef"]["resource_id"].as_str())
     {
       ids.insert(id);
     }
@@ -198,9 +199,9 @@ fn project_item(
   }
   let mut missing = Vec::new();
   for id in ids {
-    if crate::storage::blobs::is_blob_id(id)
-      && !app.management.blob_exists(owner, id)?
-      && app.data_dir.blobs(owner).join(id).try_exists().is_ok_and(|exists| !exists)
+    if crate::storage::resources::is_resource_id(id)
+      && !app.management.resource_exists(owner, id)?
+      && app.data_dir.resources(owner).join(id).try_exists().is_ok_and(|exists| !exists)
     {
       missing.push(id.to_owned());
     }

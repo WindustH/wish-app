@@ -19,7 +19,7 @@ def content(text):
 
 class CompactionInstructionsTests(ServerTestCase):
     def api(self, method, path, body=None, expected=200, auth=True, *, headers=None):
-        headers = {'X-Wish-Api-Contract': '5', 'Content-Type': 'application/json', **(headers or {})}
+        headers = {'X-Wish-Api-Contract': '6', 'Content-Type': 'application/json', **(headers or {})}
         if auth:
             headers['Authorization'] = 'Bearer test-secret'
         with closing(http.client.HTTPConnection('127.0.0.1', self.port, timeout=5)) as conn:

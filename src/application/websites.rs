@@ -6,8 +6,8 @@ use super::{
   error::{ApplicationError, blocking},
 };
 use crate::storage::{
-  blobs,
-  management::{ManagementStore, blobs::BlobKind},
+  management::{ManagementStore, resources::ResourceKind},
+  resources,
 };
 use reqwest::Url;
 use serde::Deserialize;
@@ -56,9 +56,9 @@ pub async fn create(
   app: &Arc<App>,
   owner: &str,
   input: Website,
-) -> Result<blobs::Blob, ApplicationError> {
+) -> Result<resources::Resource, ApplicationError> {
   let url = address(&input.url)?;
-  let name = blobs::library::display_name(
+  let name = resources::library::display_name(
     input
       .name
       .as_deref()
@@ -69,24 +69,26 @@ pub async fn create(
   attachments::require_owner(app, owner).await?;
   let slot = app.get_session(owner).await?;
   let owner_id = owner.to_owned();
-  let guard = slot.blob_publication.clone().read_owned().await;
+  let guard = slot.resource_publication.clone().read_owned().await;
   blocking(move || {
     let _guard = guard;
     slot.require_live()?;
-    let blob = blobs::save_website(&slot.management, &owner_id, url.as_str(), name, input.parent)?;
-    if let Err(error) = slot.aliases.blob(&blob.id) {
-      let _ = blobs::library::delete(&slot.management, &owner_id, &slot.blob_dir, &blob.id);
+    let resource =
+      resources::save_website(&slot.management, &owner_id, url.as_str(), name, input.parent)?;
+    if let Err(error) = slot.aliases.resource(&resource.id) {
+      let _ =
+        resources::library::delete(&slot.management, &owner_id, &slot.resource_dir, &resource.id);
       return Err(error);
     }
-    Ok(blob)
+    Ok(resource)
   })
   .await
 }
 
 pub enum PreviewTarget {
-  Upstream { url: Url, management: Arc<ManagementStore>, owner: String, blob_id: String },
+  Upstream { url: Url, management: Arc<ManagementStore>, owner: String, resource_id: String },
   StaticDir { root: PathBuf, entry: PathBuf, entry_path: String },
-  StaticBlob { file: PathBuf },
+  StaticResource { file: PathBuf },
 }
 
 pub(crate) struct StaticFile {
@@ -106,7 +108,7 @@ impl PreviewTarget {
     match self {
       Self::Upstream { .. } => "upstream",
       Self::StaticDir { .. } => "static_dir",
-      Self::StaticBlob { .. } => "static_blob",
+      Self::StaticResource { .. } => "static_resource",
     }
   }
 
@@ -114,27 +116,29 @@ impl PreviewTarget {
     match self {
       Self::Upstream { url, .. } => &url[url::Position::BeforePath..],
       Self::StaticDir { entry_path, .. } => entry_path.as_str(),
-      Self::StaticBlob { .. } => "/",
+      Self::StaticResource { .. } => "/",
     }
   }
 
   pub async fn available(&self) -> bool {
     match self {
-      Self::Upstream { management, owner, blob_id, .. } => {
+      Self::Upstream { management, owner, resource_id, .. } => {
         let management = management.clone();
         let owner = owner.clone();
-        let blob_id = blob_id.clone();
-        blocking(move || Ok(management.blob_exists(&owner, &blob_id)?)).await.unwrap_or(false)
+        let resource_id = resource_id.clone();
+        blocking(move || Ok(management.resource_exists(&owner, &resource_id)?))
+          .await
+          .unwrap_or(false)
       }
       Self::StaticDir { entry, .. } => tokio::fs::try_exists(entry).await.unwrap_or(false),
-      Self::StaticBlob { file } => tokio::fs::try_exists(file).await.unwrap_or(false),
+      Self::StaticResource { file } => tokio::fs::try_exists(file).await.unwrap_or(false),
     }
   }
 
   pub(crate) async fn open_static(&self, raw_path: &str) -> Result<StaticFile, StaticError> {
     match self {
       Self::Upstream { .. } => Err(StaticError::NotFound),
-      Self::StaticBlob { file } => {
+      Self::StaticResource { file } => {
         if raw_path != "/" {
           return Err(StaticError::NotFound);
         }
@@ -222,7 +226,7 @@ async fn open_regular_file(
     let mut prefix = [0u8; 512];
     let count = file.read(&mut prefix).await.map_err(|_| StaticError::Internal)?;
     file.rewind().await.map_err(|_| StaticError::Internal)?;
-    blobs::sniff_mime_type(&prefix[..count]).to_owned()
+    resources::sniff_mime_type(&prefix[..count]).to_owned()
   };
   let version = format!("\"st-{length}-{modified}\"");
   Ok(StaticFile { file, length, version, mime_type })
@@ -315,27 +319,27 @@ pub async fn read(
   id: &str,
 ) -> Result<PreviewTarget, ApplicationError> {
   attachments::require_owner(app, owner).await?;
-  if !blobs::is_blob_id(id) {
+  if !resources::is_resource_id(id) {
     return Err(ApplicationError::not_found());
   }
   let management = app.management.clone();
   let owner_id = owner.to_owned();
-  let blob_id = id.to_owned();
-  let record = blocking(move || Ok(management.get_blob(&owner_id, &blob_id)?))
+  let resource_id = id.to_owned();
+  let record = blocking(move || Ok(management.get_resource(&owner_id, &resource_id)?))
     .await?
     .ok_or_else(ApplicationError::not_found)?;
-  if record.kind == BlobKind::Website {
+  if record.kind == ResourceKind::Website {
     let raw =
       record.url.as_deref().ok_or_else(|| ApplicationError::invalid("Invalid website resource"))?;
     return Ok(PreviewTarget::Upstream {
       url: address(raw)?,
       management: app.management.clone(),
       owner: owner.to_owned(),
-      blob_id: id.to_owned(),
+      resource_id: id.to_owned(),
     });
   }
   let source = attachments::open(app, owner, id).await?;
-  let linked = record.kind == BlobKind::Link;
+  let linked = record.kind == ResourceKind::Link;
   let is_html = if source.mime_type == "text/html" {
     true
   } else if matches!(
@@ -374,7 +378,7 @@ pub async fn read(
     );
     return Ok(PreviewTarget::StaticDir { root, entry: canonical, entry_path });
   }
-  Ok(PreviewTarget::StaticBlob { file: source.path })
+  Ok(PreviewTarget::StaticResource { file: source.path })
 }
 
 pub(crate) struct Preview {
@@ -383,7 +387,7 @@ pub(crate) struct Preview {
   pub client_script: String,
   pub secret: String,
   owner: String,
-  blob: String,
+  resource: String,
   stop: CancellationToken,
   expires: Instant,
   pub secure_cookies: std::sync::atomic::AtomicBool,
@@ -407,14 +411,14 @@ impl Previews {
   pub async fn issue(
     app: &Arc<App>,
     owner: String,
-    blob: String,
+    resource: String,
     client_script: String,
   ) -> Result<(String, String, &'static str), ApplicationError> {
     app.lifecycle.require_open()?;
     let slot = app.get_session(&owner).await?;
-    let _publication = slot.blob_publication.read().await;
+    let _publication = slot.resource_publication.read().await;
     slot.require_live()?;
-    let source = read(app, &owner, &blob).await?;
+    let source = read(app, &owner, &resource).await?;
     let kind = source.kind();
     let label = format!("ws-{}", uuid::Uuid::new_v4().simple());
     let secret = uuid::Uuid::new_v4().simple().to_string();
@@ -435,7 +439,7 @@ impl Previews {
             client_script,
             secret: secret.clone(),
             owner,
-            blob,
+            resource,
             stop: app.lifecycle.stop.child_token(),
             secure_cookies: false.into(),
             expires: Instant::now() + Duration::from_secs(3600),
@@ -452,17 +456,17 @@ impl Previews {
       .filter(|g| g.expires > Instant::now() && !g.stop.is_cancelled())
       .cloned()
   }
-  pub(crate) fn close(&self, owner: &str, blob: &str, label: &str) {
+  pub(crate) fn close(&self, owner: &str, resource: &str, label: &str) {
     let mut grants = self.grants();
-    if grants.get(label).is_some_and(|g| g.owner == owner && g.blob == blob)
+    if grants.get(label).is_some_and(|g| g.owner == owner && g.resource == resource)
       && let Some(grant) = grants.remove(label)
     {
       grant.stop.cancel();
     }
   }
-  pub(super) fn revoke(&self, owner: &str, blob: Option<&str>) {
+  pub(super) fn revoke(&self, owner: &str, resource: Option<&str>) {
     self.grants().retain(|_, grant| {
-      if grant.owner == owner && blob.is_none_or(|id| id == grant.blob) {
+      if grant.owner == owner && resource.is_none_or(|id| id == grant.resource) {
         grant.stop.cancel();
         false
       } else {

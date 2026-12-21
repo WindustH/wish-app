@@ -22,7 +22,7 @@ pub(super) fn command(capability: Capability) -> Option<Tool> {
     ),
     Capability::ImageGenerate => (
       "image_generate",
-      "Generate an image. For edits include source blob IDs in reference_images. Paid: never retry an unknown outcome.",
+      "Generate an image. For edits include source resource IDs in reference_images. Paid: never retry an unknown outcome.",
       json!({"prompt":{"type":"string"},"reference_images":{"type":"array","items":{"type":"string"}}}),
       json!(["prompt"]),
     ),

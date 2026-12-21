@@ -122,7 +122,7 @@ pub(crate) fn fill(
   mask: Option<&crate::extensions::shared::images::ReferenceImage>,
 ) -> Result<Draft, Error> {
   let [ReferenceInput::Inline(image)] = images else {
-    return Err(Error::Build("BFL Fill requires exactly one session image blob".into()));
+    return Err(Error::Build("BFL Fill requires exactly one session image resource".into()));
   };
   let mut args = parameters.clone();
   args.insert("prompt".into(), json!(prompt));

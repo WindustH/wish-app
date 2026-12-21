@@ -1,6 +1,6 @@
 //! User-requested Library reclamation, with context and background-work ownership checks.
 use super::{app::App, error::ApplicationError};
-use crate::{protocol::Message, storage::blobs::library};
+use crate::{protocol::Message, storage::resources::library};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -35,11 +35,11 @@ fn collect_aliases(
 ) {
   match value {
     Value::String(text) => {
-      if environment.is_empty() || !text.contains("WISH_BLOB_ID_") {
+      if environment.is_empty() || !text.contains("WISH_RESOURCE_ID_") {
         return;
       }
       for token in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
-        if token.starts_with("WISH_BLOB_ID_")
+        if token.starts_with("WISH_RESOURCE_ID_")
           && let Some(id) = environment.get(token)
         {
           found.insert(id.clone());
@@ -60,7 +60,7 @@ pub(super) fn references(
   move |message: &Message, found: &mut HashSet<String>| {
     if let Ok(value) = serde_json::to_value(message) {
       crate::session::resources::collect(&value, found);
-      // Both managed prompts use the first blob alias as a syntax example. Only
+      // Both managed prompts use the first resource alias as a syntax example. Only
       // ignore their aliases, never concrete resource IDs or user-authored text.
       let metadata = message.get_metadata();
       let managed = matches!(message, Message::System { .. })
@@ -85,9 +85,9 @@ pub async fn cleanup(
   if request
     .ids
     .as_ref()
-    .is_some_and(|ids| ids.iter().any(|id| !crate::storage::blobs::is_blob_id(id)))
+    .is_some_and(|ids| ids.iter().any(|id| !crate::storage::resources::is_resource_id(id)))
   {
-    return Err(ApplicationError::invalid("invalid blob id"));
+    return Err(ApplicationError::invalid("invalid resource id"));
   }
   let slot = app.get_session(owner).await?;
   slot.check_admission()?;
@@ -95,11 +95,11 @@ pub async fn cleanup(
     .lock_idle()
     .await
     .ok_or_else(|| ApplicationError::conflict("session is running").with_code("session.running"))?;
-  let publication = slot.blob_publication.clone().try_write_owned().map_err(|_| {
+  let publication = slot.resource_publication.clone().try_write_owned().map_err(|_| {
     ApplicationError::conflict("files are being added to this session")
       .with_code("session.files_pending")
   })?;
-  let directory = app.data_dir.blobs(owner);
+  let directory = app.data_dir.resources(owner);
   let app = app.clone();
   let owner = owner.to_owned();
   let permit =
@@ -126,7 +126,7 @@ pub async fn cleanup(
     let mut retained = session.resource_dependencies(references(slot.aliases.snapshot()))?;
     let unreadable_jobs = super::legacy_media_jobs::visit(&directory, |_, job| {
       if !job.terminal() {
-        retained.extend(job.blob_ids());
+        retained.extend(job.resource_ids());
       }
     })
     .map_err(ApplicationError::internal)?;

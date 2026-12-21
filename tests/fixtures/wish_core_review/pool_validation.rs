@@ -20,7 +20,7 @@ pub(super) async fn review_validation(root: std::path::PathBuf) {
   for block in [
     json!({"Text": {"text": "probe"}}),
     json!({"ImageRef": {
-      "blob_id": "a".repeat(64), "byte_count": 4, "mime_type": "image/png"
+      "resource_id": "a".repeat(64), "byte_count": 4, "mime_type": "image/png"
     }}),
   ] {
     let request: Request =

@@ -11,7 +11,7 @@ struct Request {
   parameters: serde_json::Map<String, Value>,
 }
 fn specification() -> crate::protocol::Tool {
-  crate::protocol::Tool{name:"together_image".into(),description:"together_image generation. Uses only this extension's services; images are stored as session-owned blobs and their paths are returned. Do not repeat a submission with an unknown outcome.".into(),input_schema:json!({"type": "object", "additionalProperties": false, "properties": {"prompt": {"type": "string", "minLength": 1}, "service": {"type": "string", "description": "Configured service ID; omit to use configured priority for this extension."}, "parameters": {"type": "object", "description": "Provider-specific overrides. Unsupported parameters are rejected before submission."}}, "required": ["prompt"]})}
+  crate::protocol::Tool{name:"together_image".into(),description:"together_image generation. Uses only this extension's services; images are stored as session-owned resources and their paths are returned. Do not repeat a submission with an unknown outcome.".into(),input_schema:json!({"type": "object", "additionalProperties": false, "properties": {"prompt": {"type": "string", "minLength": 1}, "service": {"type": "string", "description": "Configured service ID; omit to use configured priority for this extension."}, "parameters": {"type": "object", "description": "Provider-specific overrides. Unsupported parameters are rejected before submission."}}, "required": ["prompt"]})}
 }
 pub const REGISTRATION: Registration = Registration {
   extension: "together",

@@ -21,8 +21,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   if std::env::args_os().nth(1).is_some_and(|arg| arg == "--script-worker") {
     return application::script::worker::run();
   }
-  if std::env::args_os().nth(1).is_some_and(|arg| arg == "--blob-worker") {
-    return application::blob_preview::worker::run();
+  if std::env::args_os().nth(1).is_some_and(|arg| arg == "--resource-worker") {
+    return application::resource_preview::worker::run();
   }
   utils::memory::configure();
   let workers = std::thread::available_parallelism().map_or(4, |count| count.get().clamp(2, 8));

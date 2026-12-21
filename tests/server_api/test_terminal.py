@@ -466,7 +466,7 @@ const ws=new WebSocket(base.replace('http','ws')+'/api/sessions/'+sid+'/terminal
 const timer=setTimeout(()=>process.exit(2),5000);
 ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.type==='output')ws.send(JSON.stringify({type:'ack',offset:m.output.next_offset}));};
 ws.onopen=async()=>{
- const response=await fetch(base+'/api/sessions/'+sid+'/tools',{method:'PUT',headers:{Authorization:'Bearer test-secret','Content-Type':'application/json','X-Wish-Api-Contract':'5'},body:JSON.stringify({shell:false})});
+ const response=await fetch(base+'/api/sessions/'+sid+'/tools',{method:'PUT',headers:{Authorization:'Bearer test-secret','Content-Type':'application/json','X-Wish-Api-Contract':'6'},body:JSON.stringify({shell:false})});
  if(!response.ok)process.exit(3);
  ws.send(new TextEncoder().encode('touch '+marker+'\n'));
 };

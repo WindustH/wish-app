@@ -46,7 +46,7 @@ pub struct SessionModel {
   provider: Arc<Provider>,
   clients: Vec<Mutex<ModelClient>>,
   sticky_account: super::account_pool::Affinity,
-  /// The session's blobs, where its images are saved for the model to be pointed at.
+  /// The session's resources, where its images are saved for the model to be pointed at.
   media: MediaStore,
   /// Set once the upstream refused an image.
   rejected_images: AtomicBool,
@@ -63,7 +63,7 @@ impl SessionModel {
     provider: Arc<Provider>,
     management: Arc<crate::storage::management::ManagementStore>,
     owner: String,
-    blob_dir: PathBuf,
+    resource_dir: PathBuf,
     decorate: impl Fn(&ModelClient) -> ModelClient,
   ) -> Self {
     let clients = if provider.accounts.is_empty() {
@@ -75,7 +75,7 @@ impl SessionModel {
       provider,
       clients,
       sticky_account: Default::default(),
-      media: MediaStore { blob_dir, owner, management },
+      media: MediaStore { resource_dir, owner, management },
       rejected_images: AtomicBool::new(false),
       rejected_media: Default::default(),
       history: Default::default(),
@@ -277,7 +277,7 @@ impl ModelCaller for SessionModel {
     }
     let (mut request, _, _) = self.prepare_projection(request, InputProjection::Inspect).await?;
     // Compaction validates message structure, tool pairing and protocol capabilities.
-    // Blob integrity is checked when sending; no file reads/Base64 are needed to probe a cut.
+    // Resource integrity is checked when sending; no file reads/Base64 are needed to probe a cut.
     for message in &mut request.conversation {
       let content = match message {
         Message::User { content, .. }

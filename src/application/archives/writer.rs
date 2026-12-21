@@ -65,9 +65,9 @@ pub struct Writer {
   pub manifest: Value,
   pub original: u64,
   prefix: String,
-  blob_count: u64,
+  resource_count: u64,
   task_count: u64,
-  blob_bytes: u64,
+  resource_bytes: u64,
   shell_bytes: u64,
   workspace_bytes: u64,
   export: bool,
@@ -112,9 +112,9 @@ impl Writer {
       manifest,
       original: 0,
       prefix: String::new(),
-      blob_count: 0,
+      resource_count: 0,
       task_count: 0,
-      blob_bytes: 0,
+      resource_bytes: 0,
       shell_bytes: 0,
       workspace_bytes: 0,
       stop: app.lifecycle.stop.clone(),
@@ -212,7 +212,7 @@ impl Writer {
             || name.starts_with("terminal-login-") && name.ends_with(".sh")
             || (relative.as_os_str().is_empty()
               && (name == ".restore-owner"
-                || (prefix == "blobs" && name == ".elicit-pending.json")
+                || (prefix == "resources" && name == ".elicit-pending.json")
                 || (prefix == "shell" && name == ".restore-workdir"))))
         {
           continue;
@@ -228,12 +228,12 @@ impl Writer {
     } else if meta.is_file() {
       let mut file = open_owned(root, relative).map_err(Error::internal)?;
       let len = file.metadata().map_err(Error::internal)?.len();
-      if prefix == "blobs" {
-        self.blob_bytes += len;
+      if prefix == "resources" {
+        self.resource_bytes += len;
         if relative.parent() == Some(Path::new(""))
-          && relative.to_str().is_some_and(crate::storage::blobs::is_blob_id)
+          && relative.to_str().is_some_and(crate::storage::resources::is_resource_id)
         {
-          self.blob_count += 1;
+          self.resource_count += 1;
         }
       } else if prefix == "shell" {
         self.shell_bytes += len;
@@ -245,7 +245,7 @@ impl Writer {
       }
       let mut buf = vec![0; 65536];
       let count = file.read(&mut buf[..512]).map_err(Error::internal)?;
-      let mime = crate::storage::blobs::sniff_mime_type(&buf[..count]);
+      let mime = crate::storage::resources::sniff_mime_type(&buf[..count]);
       let stored = mime.starts_with("audio/")
         || mime.starts_with("video/")
         || (mime.starts_with("image/") && mime != "image/svg+xml")
@@ -282,8 +282,8 @@ impl Writer {
           }
           if prefix == "shell" {
             self.shell_bytes -= left;
-          } else if prefix == "blobs" {
-            self.blob_bytes -= left;
+          } else if prefix == "resources" {
+            self.resource_bytes -= left;
           }
           break;
         }
@@ -301,11 +301,11 @@ impl Writer {
   }
   pub fn finish(mut self) -> Result<Value, Error> {
     self.prefix.clear();
-    self.manifest["counts"]["blobs"] = json!(self.blob_count);
+    self.manifest["counts"]["resources"] = json!(self.resource_count);
     self.manifest["counts"]["shell_tasks"] = json!(self.task_count);
     self.manifest["counts"]["external_links"] =
       json!(self.manifest["external_links"].as_array().map_or(0, Vec::len));
-    self.manifest["bytes"]["blobs"] = json!(self.blob_bytes);
+    self.manifest["bytes"]["resources"] = json!(self.resource_bytes);
     self.manifest["bytes"]["shell"] = json!(self.shell_bytes);
     if self.manifest["counts"]["workspaces"].is_number() {
       self.manifest["bytes"]["workspace"] = json!(self.workspace_bytes);

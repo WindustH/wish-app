@@ -1,4 +1,4 @@
-use crate::application::{app::App, blob_preview::pdf};
+use crate::application::{app::App, resource_preview::pdf};
 use crate::server::error::ApiError;
 use axum::{
   body::Body,
@@ -16,11 +16,11 @@ pub struct Page {
 async fn response(
   app: &Arc<App>,
   owner: &str,
-  blob: &str,
+  resource: &str,
   page: Option<u32>,
   request: HeaderMap,
 ) -> Result<Response, ApiError> {
-  let source = pdf::prepare(app, owner, blob, page).await?;
+  let source = pdf::prepare(app, owner, resource, page).await?;
   let mut headers = HeaderMap::new();
   headers.insert(
     header::CONTENT_TYPE,
@@ -37,16 +37,16 @@ async fn response(
 }
 pub async fn info(
   State(app): State<Arc<App>>,
-  Path((owner, blob)): Path<(String, String)>,
+  Path((owner, resource)): Path<(String, String)>,
   headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-  response(&app, &owner, &blob, None, headers).await
+  response(&app, &owner, &resource, None, headers).await
 }
 pub async fn page(
   State(app): State<Arc<App>>,
-  Path((owner, blob)): Path<(String, String)>,
+  Path((owner, resource)): Path<(String, String)>,
   Query(query): Query<Page>,
   headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-  response(&app, &owner, &blob, Some(query.page), headers).await
+  response(&app, &owner, &resource, Some(query.page), headers).await
 }

@@ -157,7 +157,7 @@ pub(super) async fn tree(case: &str, root: PathBuf) {
     assert_eq!(rows("SELECT count(*) FROM archives"), 0);
     let recorded: Vec<String> =
       serde_json::from_slice(&std::fs::read(root.join("members.json")).unwrap()).unwrap();
-    let dirs = recorded.iter().map(|id| root.join("data/blobs").join(id)).collect::<Vec<_>>();
+    let dirs = recorded.iter().map(|id| root.join("data/resources").join(id)).collect::<Vec<_>>();
     assert!(dirs.iter().all(|d| d.is_dir()));
     let app = app(&root).await;
     assert_eq!(rows("SELECT count(*) FROM session_releases"), 0);
@@ -289,9 +289,9 @@ pub(super) async fn run(root: PathBuf) {
     pending.abort();
     assert!(pending.await.unwrap_err().is_cancelled());
     assert!(outside.admission.try_write().is_err());
-    assert!(outside.blob_publication.try_write().is_err());
+    assert!(outside.resource_publication.try_write().is_err());
     resume.send(complete).unwrap();
-    drop(outside.blob_publication.write().await);
+    drop(outside.resource_publication.write().await);
     drop(outside.admission.write().await);
     let state = terminal_access::execute(
       app.clone(),
@@ -341,7 +341,7 @@ pub(super) async fn run(root: PathBuf) {
       }
     });
     ready.await.unwrap();
-    assert!(outside.blob_publication.try_read().is_err());
+    assert!(outside.resource_publication.try_read().is_err());
     outside.check_admission().unwrap();
     resume.send(true).unwrap();
     work.await.unwrap();

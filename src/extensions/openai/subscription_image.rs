@@ -42,7 +42,7 @@ pub(crate) fn edit(
         Ok(json!({"image_url":format!("data:{};base64,{}",image.mime,image.data)}))
       }
       ReferenceInput::Url(_) => {
-        Err(Error::Build("ChatGPT image edits require session-owned image blobs".into()))
+        Err(Error::Build("ChatGPT image edits require session-owned image resources".into()))
       }
     })
     .collect::<Result<Vec<_>, _>>()?;

@@ -15,7 +15,7 @@ impl ManagementStore {
       let mut save=tx.prepare("INSERT INTO deferred_cleanup VALUES(?1,?2,?3) ON CONFLICT(session,name) DO UPDATE SET cutoff=max(cutoff,excluded.cutoff)")?;
       for name in names {
         if crate::session::resources::is_execution_id(name)
-          || crate::storage::blobs::is_blob_id(name)
+          || crate::storage::resources::is_resource_id(name)
         {
           save.execute(params![owner, name, cutoff.min(i64::MAX as u64) as i64])?;
         }

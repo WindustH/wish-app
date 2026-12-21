@@ -1,5 +1,5 @@
 //! Materialize native media while the tool's publication lease protects the source.
-use super::{BlobPublication, SessionTools};
+use super::{ResourcePublication, SessionTools};
 use crate::{
   application::{
     error::{ApplicationError, blocking},
@@ -8,7 +8,7 @@ use crate::{
   executor::ExecutionControl,
   protocol::ContentBlock,
   session::{ToolCall, ToolOutcome},
-  storage::blobs,
+  storage::resources,
   tool::perceive,
 };
 use serde_json::json;
@@ -19,7 +19,7 @@ impl SessionTools {
     &self,
     call: &ToolCall,
     control: &ExecutionControl,
-    publication: Option<BlobPublication>,
+    publication: Option<ResourcePublication>,
   ) -> ToolOutcome {
     let mut call = call.clone();
     if let Some(slot) = self.slot.upgrade()
@@ -29,14 +29,18 @@ impl SessionTools {
       match slot.aliases.expand(path) {
         Ok(path) => {
           let id = std::path::Path::new(&path)
-            .strip_prefix(&slot.blob_dir)
+            .strip_prefix(&slot.resource_dir)
             .ok()
             .and_then(|p| p.to_str())
-            .filter(|id| blobs::is_blob_id(id));
+            .filter(|id| resources::is_resource_id(id));
           if let Some(id) = id {
             let owner = slot.get_descriptor().id;
-            match blobs::read_description(&slot.management, &owner, &slot.blob_dir, id).await {
-              Ok(blob) if !blob.path.is_empty() => call.arguments["path"] = json!(blob.path),
+            match resources::read_description(&slot.management, &owner, &slot.resource_dir, id)
+              .await
+            {
+              Ok(resource) if !resource.path.is_empty() => {
+                call.arguments["path"] = json!(resource.path)
+              }
               _ => call.arguments["path"] = json!(path),
             }
           } else {
@@ -76,7 +80,7 @@ impl SessionTools {
       let policy = crate::application::model_media::Policy::new(&provider, &model).for_perception();
       let prepared = crate::application::model_media::prepare(&sel, &policy).await?;
       let (block, mut output) =
-        prepared.store(&slot.management, &desc.id, &slot.blob_dir, &policy).await?;
+        prepared.store(&slot.management, &desc.id, &slot.resource_dir, &policy).await?;
       output["path"] = json!(original_path);
       drop(publication);
       Ok::<_, String>(ToolOutcome::SuccessWithInput {
@@ -95,22 +99,23 @@ impl SessionTools {
   }
   async fn store_image(
     slot: Arc<SessionSlot>,
-    publication: Option<BlobPublication>,
+    publication: Option<ResourcePublication>,
     image: Arc<crate::utils::model_image::Prepared>,
     mut output: serde_json::Value,
   ) -> ToolOutcome {
     let owner_id = slot.get_descriptor().id;
     let saved = blocking(move || {
       let _publication = publication;
-      let path = blobs::save_input_bytes(&slot.management, &owner_id, &slot.blob_dir, &image.bytes)
-        .map_err(ApplicationError::internal)?;
-      let blob_id = path.file_name().unwrap().to_string_lossy().into_owned();
-      slot.aliases.blob(&blob_id)?;
+      let path =
+        resources::save_input_bytes(&slot.management, &owner_id, &slot.resource_dir, &image.bytes)
+          .map_err(ApplicationError::internal)?;
+      let resource_id = path.file_name().unwrap().to_string_lossy().into_owned();
+      slot.aliases.resource(&resource_id)?;
       Ok((
         path,
         ContentBlock::ImageRef {
           mime_type: image.mime.into(),
-          blob_id,
+          resource_id,
           byte_count: image.bytes.len(),
           dimensions: Some(image.output_dimensions),
         },

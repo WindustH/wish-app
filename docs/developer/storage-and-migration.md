@@ -1,6 +1,6 @@
 # Storage & Migrations
 
-Wish stores durable state in two SQLite databases inside `data_dir` (`wish.sqlite` for sessions/history and `management.sqlite` for the service index, folders, and usage metrics) alongside per-session `blobs/` and `shell/` directories.
+Wish stores durable state in two SQLite databases inside `data_dir` (`wish.sqlite` for sessions/history and `management.sqlite` for the service index, folders, and usage metrics) alongside per-session `resources/` and `shell/` directories.
 
 ## Single-writer SQLite engine (`src/storage/`)
 
@@ -11,20 +11,25 @@ Wish stores durable state in two SQLite databases inside `data_dir` (`wish.sqlit
 - **Lists & position release**: Lists store elements as `(list_key, position)` rows (`schema_version = 4` interns list names in `wish_list_keys`). Queue cancellations shift tail positions (`remove_item`), whereas history pruning zeroes values in place (`release_items`) so entry IDs and history sequences never renumber.
 - **History index & vacuuming**: `storage::history_index` maintains structured history filter columns in the same transaction as history writes. Databases open in WAL mode (`NORMAL` sync) with incremental `auto_vacuum`; `Storage::shrink` truncates free trailing pages after session deletion, while `Storage::vacuum` rebuilds after bulk pruning. `Storage::shutdown` performs a `FULL` WAL checkpoint before closing.
 
-## Blobs, linked files, and aliases
+## Resources, linked files, and aliases
 
-`src/storage/blobs/` manages `data_dir/blobs/<session_id>/`:
+`src/storage/resources/` manages `data_dir/resources/<session_id>/`:
 
-- Uploaded files are content-addressed by 64-hex SHA-256 ID; model images are normalized into bounded derivative blobs (`<= 2048px`, `<= 2 MiB`) leaving originals intact.
-- Linked local files (`blobs/linked.rs`) hash the canonical host path into an independent ID namespace and read directly from the host file without duplicating bytes or deleting external files.
-- Library metadata (`blobs/library.rs`, `cleanup.rs`) persists virtual/linked folders, visibility, pin flags, display-only names, and owner-local conversation bookmarks; cleanup protects files referenced by active/standby contexts, queued inputs, and historical `.media-jobs/*.json` (preserving hidden files when any job file is unreadable). The legacy metadata reader only supports cleanup; it never resumes or polls a job.
-- Environment aliases (`application/env_aliases.rs`) persist `.env-aliases.json` mapping `$WISH_BLOB_ID_*` and `$WISH_SESSION_ID_*` using monotonic, never-recycled uppercase base-36 suffixes (`0`–`9`, `A`–`Z`, `10`, ...). Cross-session messages translate aliases and share immutable blobs under `blob_publication` synchronization.
+- Uploaded files are content-addressed by 64-hex SHA-256 ID; model images are normalized into bounded derivative resources (`<= 2048px`, `<= 2 MiB`) leaving originals intact.
+- Linked local files (`resources/linked.rs`) hash the canonical host path into an independent ID namespace and read directly from the host file without duplicating bytes or deleting external files.
+- Library metadata (`resources/library.rs`, `cleanup.rs`) persists virtual/linked folders, visibility, pin flags, display-only names, and owner-local conversation bookmarks; cleanup protects files referenced by active/standby contexts, queued inputs, and historical `.media-jobs/*.json` (preserving hidden files when any job file is unreadable). The legacy metadata reader only supports cleanup; it never resumes or polls a job.
+- Environment aliases (`application/env_aliases.rs`) persist `.env-aliases.json` mapping `$WISH_RESOURCE_ID_*` and `$WISH_SESSION_ID_*` using monotonic, never-recycled uppercase base-36 suffixes (`0`–`9`, `A`–`Z`, `10`, ...). Cross-session messages translate aliases and share immutable resources under `resource_publication` synchronization.
 
 ## Startup migration pipeline (`src/migration.rs`)
 
 `server::run` runs `migration::run(&config_path)` once under `.wish.lock` before typed config parsing or `Storage::open`. Runtime code handles only the current schema (`schema_version = 4`, `deny_unknown_fields` on config).
 
-`data_dir/format.json` tracks `{"version": N}` against `LATEST = 17`. When `N < LATEST`, Wish snapshots `wish.sqlite`, `management.sqlite` (via `VACUUM INTO`), and `config.json` into `data_dir/backups/`, runs each pending `m<NNNN>_<name>.rs` step idempotently over raw SQL/JSON inside transactions, commits `wish.sqlite` then `management.sqlite`, updates `config.json` if touched, writes `format.json`, and vacuums both databases.
+Format 26 and API contract 6 are a hard cut. Start a new installation directly at 26. For existing data, first reach format 25 using the previous release. Normal startup refuses a pre-cutover data directory; the frozen steps below describe historical formats, not runtime compatibility.
+
+1. Drain active work, stop the clients and server, and back up the complete data directory, configuration and executables. Use a separate staging directory on a private filesystem. Do not edit data in place.
+2. Run `python3 -B tools/migrate_resources.py DATA CONFIG STAGE DATA` using absolute paths. The fourth argument is the **final** root for path-based link IDs. To rehearse only, use `STAGE` as the last argument and isolate the test instance. Test the resulting catalog, resource availability, cleanup dry runs and an archive restore on a disposable copy.
+3. While still stopped, move the old `blobs/`, `archives/`, both SQLite databases including WAL/SHM and `format.json` aside. Install staged `resources/`, `archives/`, both databases, configuration and the format marker as one coordinated change. Keep workspaces, shell files and other unrelated state intact. Never install a live rehearsal snapshot.
+4. Switch executables and all clients together, verify health and contract, then allow writes. On failure stop both services and restore data, configuration and binaries together. No old client routes, command aliases or external ZIP conversion at runtime. External references and custom scripts require manual updates.
 
 | Step | Change |
 | --- | --- |
@@ -42,7 +47,7 @@ Wish stores durable state in two SQLite databases inside `data_dir` (`wish.sqlit
 | `m0012` | Add `folders` table plus `folder` / `pinned` columns and listing indexes. |
 | `m0013` | Strip saved `user-agent: claude-cli/...` headers from `anthropic` preset providers. |
 | `m0014` | Add `history_search` and `history_search_delivery = "command"` to `defaults.tools`. |
-| `m0015` | Drop retired group tables and schedule cleanup of orphaned group blob directories. |
+| `m0015` | Drop retired group tables and schedule cleanup of orphaned group resource directories. |
 | `m0016` | Drop retired full-text history search tables, retaining the structured history index. |
 | `m0017` | Add the indexed `sessions.parent_id` display relation; existing sessions remain roots unless their descriptor already records a parent. |
 

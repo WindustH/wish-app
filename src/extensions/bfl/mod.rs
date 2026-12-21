@@ -48,7 +48,7 @@ fn parameters(fill: bool) -> Value {
 pub fn generation_specification() -> Tool {
   Tool {
     name:"bfl_generate".into(),
-    description:"Generate or reference-edit with a configured BFL FLUX.2 or Kontext service. Discover services with extension_tools. Omit service to use the first compatible BFL service in configured priority order. reference_images are ordered session blob IDs or public HTTPS URLs: FLUX.2 Pro/Max/Flex accept up to 8; Klein and Kontext accept up to 4. Explain each reference by position in prompt. Omit references for text-to-image. Parameters are model-specific: FLUX.2 supports width/height, seed and output_format; Pro/Max also prompt_upsampling; Flex also prompt_upsampling, steps and guidance. Kontext supports aspect_ratio, seed, output_format and prompt_upsampling. Unsupported parameters fail before submission. Use bfl_fill for masks/outpainting. Returns saved session blob IDs and local paths. Paid submission is never automatically repeated after an unknown outcome.".into(),
+    description:"Generate or reference-edit with a configured BFL FLUX.2 or Kontext service. Discover services with extension_tools. Omit service to use the first compatible BFL service in configured priority order. reference_images are ordered session resource IDs or public HTTPS URLs: FLUX.2 Pro/Max/Flex accept up to 8; Klein and Kontext accept up to 4. Explain each reference by position in prompt. Omit references for text-to-image. Parameters are model-specific: FLUX.2 supports width/height, seed and output_format; Pro/Max also prompt_upsampling; Flex also prompt_upsampling, steps and guidance. Kontext supports aspect_ratio, seed, output_format and prompt_upsampling. Unsupported parameters fail before submission. Use bfl_fill for masks/outpainting. Returns saved session resource IDs and local paths. Paid submission is never automatically repeated after an unknown outcome.".into(),
     input_schema: json!({"type":"object","additionalProperties":false,"required":["prompt"],"properties":{
       "service":{"type":"string","description":"Optional configured service ID; omitted selects the first compatible service in configured priority order."},"prompt":{"type":"string","minLength":1,"maxLength":32768},
       "reference_images":{"type":"array","maxItems":8,"items":{"type":"string"}},
@@ -59,7 +59,7 @@ pub fn generation_specification() -> Tool {
 pub fn fill_specification() -> Tool {
   Tool {
     name:"bfl_fill".into(),
-    description:"Inpaint or outpaint with BFL FLUX.1 Fill. service optionally selects a configured flux-pro-1.0-fill model from extension_tools; omit to use the first compatible Fill service in configured priority order. source_image is one session-owned PNG/JPEG/WebP blob. Optional mask is an opaque black/white PNG blob with the same oriented dimensions: white edits, black preserves. Without mask, source_image must have transparent pixels defining the edited area. For outpainting, first prepare an expanded transparent source canvas or a matching mask for the added area. Public URLs are not accepted. Parameters override this service for this call. Returns saved session blob IDs and local paths. Never automatically repeat an interrupted paid submission.".into(),
+    description:"Inpaint or outpaint with BFL FLUX.1 Fill. service optionally selects a configured flux-pro-1.0-fill model from extension_tools; omit to use the first compatible Fill service in configured priority order. source_image is one session-owned PNG/JPEG/WebP resource. Optional mask is an opaque black/white PNG resource with the same oriented dimensions: white edits, black preserves. Without mask, source_image must have transparent pixels defining the edited area. For outpainting, first prepare an expanded transparent source canvas or a matching mask for the added area. Public URLs are not accepted. Parameters override this service for this call. Returns saved session resource IDs and local paths. Never automatically repeat an interrupted paid submission.".into(),
     input_schema:json!({"type":"object","additionalProperties":false,"required":["prompt","source_image"],"properties":{
       "service":{"type":"string","description":"Optional configured service ID; omitted selects the first compatible service in configured priority order."},"prompt":{"type":"string","minLength":1,"maxLength":32768},
       "source_image":{"type":"string"},"mask":{"type":"string"},"parameters":parameters(true)
@@ -75,7 +75,7 @@ pub const GENERATE: Registration = Registration {
   model_override: true,
   permission: Permission::ImageGeneration,
   specification: generation_specification,
-  examples: || json!([{"service":"<configured BFL service ID>","prompt":"product photograph of the object in image 1, on a wooden table","reference_images":["<session blob ID>"],"parameters":{"seed":42}}]),
+  examples: || json!([{"service":"<configured BFL service ID>","prompt":"product photograph of the object in image 1, on a wooden table","reference_images":["<session resource ID>"],"parameters":{"seed":42}}]),
   parse: |value| {
     serde_json::from_value::<Generate>(value).map(Invocation::new).map_err(|e| e.to_string())
   },
@@ -89,7 +89,7 @@ pub const FILL: Registration = Registration {
   model_override: true,
   permission: Permission::ImageGeneration,
   specification: fill_specification,
-  examples: || json!([{"service":"<configured BFL Fill service ID>","prompt":"replace the masked jacket with a red coat","source_image":"<session blob ID>","mask":"<session black/white mask blob ID>","parameters":{"steps":30,"guidance":30}}]),
+  examples: || json!([{"service":"<configured BFL Fill service ID>","prompt":"replace the masked jacket with a red coat","source_image":"<session resource ID>","mask":"<session black/white mask resource ID>","parameters":{"steps":30,"guidance":30}}]),
   parse: |value| {
     serde_json::from_value::<Fill>(value).map(Invocation::new).map_err(|e| e.to_string())
   },

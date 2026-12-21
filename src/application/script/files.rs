@@ -106,7 +106,7 @@ impl Files {
         }
         mount("/workspace", path, p.workspace);
       }
-      mount("/blobs", slot.blob_dir.clone(), p.blobs);
+      mount("/resources", slot.resource_dir.clone(), p.resources);
       // Pin the result mount before the first MCP call, even for a session that
       // has never run a shell command. No new read permission is implied.
       if p.mcp && p.shell != 0 {
@@ -165,9 +165,9 @@ impl Files {
     for (name, root) in &self.roots {
       if let Ok(rel) = path.strip_prefix(name) {
         if root.mask & need != need
-          || (name == Path::new("/blobs")
+          || (name == Path::new("/resources")
             && !rel.as_os_str().is_empty()
-            && !crate::storage::blobs::is_blob_id(rel.to_str().unwrap_or("")))
+            && !crate::storage::resources::is_resource_id(rel.to_str().unwrap_or("")))
         {
           break;
         }

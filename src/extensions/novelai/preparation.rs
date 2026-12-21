@@ -17,7 +17,7 @@ pub(crate) fn prepare(
     .zip(settings)
     .map(|(input, (kind, strength, fidelity))| {
       let ReferenceInput::Inline(input) = input else {
-        return Err("precise references require session image blobs".into());
+        return Err("precise references require session image resources".into());
       };
       let bytes = STANDARD.decode(input.data).map_err(|e| e.to_string())?;
       let mut reader =

@@ -83,7 +83,7 @@ pub async fn ask(
     provider,
     app.management.clone(),
     id.clone(),
-    app.data_dir.blobs(&id),
+    app.data_dir.resources(&id),
     |client| client.clone().with_session_id(id.clone()),
   )
   .with_media_rejection(slot.rejected_media.clone());

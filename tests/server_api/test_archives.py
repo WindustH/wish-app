@@ -62,7 +62,7 @@ class ArchiveTests(ServerTestCase):
             self.api("POST", path + "/input", {"text": "lesson " + sid}, 202)
             self.wait_finished(sid, drain_queue=True)
             data = ("attachment " + sid).encode()
-            req = self.operator_request("POST", path + "/blobs", data,
+            req = self.operator_request("POST", path + "/resources", data,
                 {"Authorization": "Bearer test-secret", "Content-Type": "application/octet-stream"})
             with urllib.request.urlopen(req) as res:
                 contents[sid] = (json.load(res)["id"], data)
@@ -98,9 +98,9 @@ class ArchiveTests(ServerTestCase):
                 self.assertIn(("lesson " + sid).encode(), z.read(prefix + "storage/items.jsonl"))
                 self.assertTrue(z.read(prefix + "storage/objects.jsonl"))
                 self.assertTrue(z.read(prefix + "storage/lists.jsonl"))
-                blob, data = contents[sid]
-                self.assertEqual(z.read(prefix + "blobs/" + blob), data)
-                self.assertFalse((self.root / "data/blobs" / sid).exists())
+                resource, data = contents[sid]
+                self.assertEqual(z.read(prefix + "resources/" + resource), data)
+                self.assertFalse((self.root / "data/resources" / sid).exists())
         self.stop()
         self.start()
         self.assertEqual([f["id"] for f in self.api("GET", "/api/folders")], [outer])
@@ -121,7 +121,7 @@ class ArchiveTests(ServerTestCase):
         aid = result["archive"]["archive_id"]
         self.stop()
         data = self.root / "data"
-        marker = data / "blobs" / sid / "pending-file"
+        marker = data / "resources" / sid / "pending-file"
         marker.parent.mkdir(parents=True)
         marker.write_bytes(b"unfinished cleanup")
         db = sqlite3.connect(data / "management.sqlite")
@@ -168,13 +168,13 @@ class ArchiveTests(ServerTestCase):
         session = f"/api/sessions/{sid}"
         self.api("POST", session + "/input", {"text": "retain this transcript"}, 202)
         self.wait_finished(sid)
-        blobs = self.root / "data" / "blobs" / sid
+        resources = self.root / "data" / "resources" / sid
         external = self.root / "external"
         external.mkdir()
         (external / "outside.txt").write_text("not inside the ZIP")
         folder = self.api("POST", session + "/library/folders/link", {"path":str(external)})["id"]
-        (blobs / "external-link").symlink_to(self.config)
-        (blobs / "excluded.tmp").write_text("temporary")
+        (resources / "external-link").symlink_to(self.config)
+        (resources / "excluded.tmp").write_text("temporary")
         self.stop()
         db = sqlite3.connect(self.root / "data" / "management.sqlite")
         with db:
@@ -197,8 +197,8 @@ class ArchiveTests(ServerTestCase):
             self.assertFalse(json.loads(z.read("management.json"))["pinned"])
             self.assertIn(b"retain this transcript", z.read("transcript.md"))
             self.assertNotIn(b"archive-secret", z.read("management.json"))
-            self.assertNotIn("blobs/external-link", z.namelist())
-            self.assertNotIn("blobs/excluded.tmp", z.namelist())
+            self.assertNotIn("resources/external-link", z.namelist())
+            self.assertNotIn("resources/excluded.tmp", z.namelist())
             items = [json.loads(row) for row in z.read("storage/items.jsonl").splitlines()]
             self.assertTrue(any("retain this transcript" in str(row["value"]) for row in items))
         self.api("GET", session)
@@ -232,17 +232,17 @@ class ArchiveTests(ServerTestCase):
         option = {"unused_hidden": True, "missing_links": False, "archive": True}
         self.assertFalse(self.api("POST", cleanup, option).get("archive"))
         raw = b"owned hidden file"
-        req = self.operator_request("POST", path + "/blobs?temporary=true", raw,
+        req = self.operator_request("POST", path + "/resources?temporary=true", raw,
             {"Authorization": "Bearer test-secret", "Content-Type": "application/octet-stream"})
         with urllib.request.urlopen(req) as res:
-            blob = json.load(res)["id"]
+            resource = json.load(res)["id"]
         self.api("POST", cleanup, {**option, "dry_run": True})
         self.assertEqual(self.api("GET", "/api/archives")["items"], [])
         result = self.api("POST", cleanup, option)
         archive = result["archive"]["archive_id"]
         with self.download(f"/api/archives/{archive}/download") as res, zipfile.ZipFile(io.BytesIO(res.read())) as z:
-            self.assertEqual(z.read("blobs/" + blob), raw)
-        self.api("GET", path + f"/blobs/{blob}/meta", expected=404)
+            self.assertEqual(z.read("resources/" + resource), raw)
+        self.api("GET", path + f"/resources/{resource}/meta", expected=404)
         text = "expired transcript"
         self.api("POST", path + "/input", {"text": text}, 202)
         self.wait_finished(sid)
@@ -304,7 +304,7 @@ class ArchiveTests(ServerTestCase):
         aid = manifest["archive_id"]
         detail = f"/api/archives/{aid}"
         self.stop()
-        source = data / "blobs" / sid
+        source = data / "resources" / sid
         source.mkdir(parents=True)
         (source / "unfinished-cleanup").write_text("release on restart")
         db = sqlite3.connect(data / "management.sqlite")
@@ -351,7 +351,7 @@ class ArchiveTests(ServerTestCase):
         db = sqlite3.connect(data / "management.sqlite")
         with db:
             for sid, aid in cases:
-                source = data / "blobs" / sid
+                source = data / "resources" / sid
                 source.mkdir(parents=True)
                 (source / "keep").write_text("source data")
                 db.execute("UPDATE archives SET pending=? WHERE id=?", ['{"temp_dir":null}', aid])
@@ -359,8 +359,8 @@ class ArchiveTests(ServerTestCase):
         broken, good = cases
         (data / "archives" / (broken[1] + ".zip")).write_bytes(b"corrupt")
         self.start()
-        self.assertTrue((data / "blobs" / broken[0] / "keep").is_file())
-        self.assertFalse((data / "blobs" / good[0]).exists())
+        self.assertTrue((data / "resources" / broken[0] / "keep").is_file())
+        self.assertFalse((data / "resources" / good[0]).exists())
         self.api("DELETE", "/api/archives/" + broken[1], expected=409)
         self.create()
 
@@ -399,7 +399,7 @@ class ArchiveTests(ServerTestCase):
     def test_cold_cleanup_preview_does_not_create_library_or_aliases(self):
         sid = self.create()
         self.stop()
-        directory = self.root / "data" / "blobs" / sid
+        directory = self.root / "data" / "resources" / sid
         metadata = [directory / ".library.json", directory / ".env-aliases.json"]
         for file in metadata:
             file.unlink(missing_ok=True)

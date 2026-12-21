@@ -88,9 +88,9 @@ def _check_root(root: Path):
     pool = root / "application/account_pool.rs"
     if pool.is_file() and _imports_sibling_module(re.sub(r"(?m)//.*$", "", pool.read_text()), "application", "provider"):
         errors.append("application/account_pool.rs must not depend on the concrete model provider")
-    blobs = root / "storage/blobs.rs"
-    if blobs.is_file() and _imports_sibling_module(re.sub(r"(?m)//.*$", "", blobs.read_text()), "storage", "media"):
-        errors.append("storage/blobs.rs must not take MIME detection from the artifact publisher")
+    resources = root / "storage/resources.rs"
+    if resources.is_file() and _imports_sibling_module(re.sub(r"(?m)//.*$", "", resources.read_text()), "storage", "media"):
+        errors.append("storage/resources.rs must not take MIME detection from the artifact publisher")
     for path in sorted((root / "server/http").rglob("*.rs")):
         source = re.sub(r"(?m)//.*$", "", path.read_text())
         for operation, pattern in HTTP_HANDLERS.items():

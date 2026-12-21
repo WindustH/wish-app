@@ -6,7 +6,7 @@ use axum::{http::HeaderMap, middleware::Next, response::IntoResponse};
 use serde_json::json;
 use std::sync::Arc;
 
-pub(super) const VERSION: u32 = 5;
+pub(super) const VERSION: u32 = 6;
 const HEADER: &str = "x-wish-api-contract";
 
 pub(super) fn require(headers: &HeaderMap) -> Result<(), ApiError> {

@@ -15,7 +15,7 @@ PNG_1X1 = base64.b64decode(
 
 class ReplyReferencesTests(ServerTestCase):
     def upload(self, sid, data, **query):
-        path = f'/api/sessions/{sid}/blobs?' + urlencode(query)
+        path = f'/api/sessions/{sid}/resources?' + urlencode(query)
         req = self.operator_request('POST', path, data, {'Authorization': 'Bearer test-secret'})
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req) as response:
             return json.load(response)['id']
@@ -66,21 +66,21 @@ class ReplyReferencesTests(ServerTestCase):
         sid = h.create()
         path = f'/api/sessions/{sid}'
 
-        # Upload a real file blob, a website blob, a local link blob, and a temporary crop image.
-        file_blob = self.upload(sid, b'line1\nline2\nline3\n', name='notes.py')
-        web_blob = h.api(
+        # Upload a real file resource, a website resource, a local link resource, and a temporary crop image.
+        file_resource = self.upload(sid, b'line1\nline2\nline3\n', name='notes.py')
+        web_resource = h.api(
             'POST',
             path + '/websites',
             {'url': 'http://127.0.0.1:4173/docs', 'name': 'Example Docs'},
         )['id']
-        crop_blob = self.upload(sid, PNG_1X1, temporary='true', name='crop.png')
+        crop_resource = self.upload(sid, PNG_1X1, temporary='true', name='crop.png')
 
         with tempfile.TemporaryDirectory() as tmpdir:
             linked_path = Path(tmpdir) / 'local.txt'
             linked_path.write_text('alpha\nbeta\n', encoding='utf-8')
-            link_blob = h.api(
+            link_resource = h.api(
                 'POST',
-                path + '/blobs/link',
+                path + '/resources/link',
                 {'path': str(linked_path)},
             )['id']
 
@@ -99,8 +99,8 @@ class ReplyReferencesTests(ServerTestCase):
                 {
                     'id': '2' * 64,
                     'session': sid,
-                    'source': f'blob_{file_blob}',
-                    'blob': file_blob,
+                    'source': f'resource_{file_resource}',
+                    'resource': file_resource,
                     'fileName': 'notes.py',
                     'lineStart': 2,
                     'lineEnd': 3,
@@ -113,7 +113,7 @@ class ReplyReferencesTests(ServerTestCase):
                     'id': '3' * 64,
                     'session': sid,
                     'source': 'webpage',
-                    'blob': web_blob,
+                    'resource': web_resource,
                     'fileName': 'Example Docs',
                     'text': 'Title: Example Docs',
                     'label': 'Example Docs',
@@ -121,8 +121,8 @@ class ReplyReferencesTests(ServerTestCase):
                 {
                     'id': '4' * 64,
                     'session': sid,
-                    'source': f'blob_{link_blob}',
-                    'blob': link_blob,
+                    'source': f'resource_{link_resource}',
+                    'resource': link_resource,
                     'fileName': 'local.txt',
                     'lineStart': 1,
                     'lineEnd': 1,
@@ -134,11 +134,11 @@ class ReplyReferencesTests(ServerTestCase):
                 {
                     'id': '5' * 64,
                     'session': sid,
-                    'source': f'blob_{file_blob}',
-                    'blob': file_blob,
+                    'source': f'resource_{file_resource}',
+                    'resource': file_resource,
                     'page': 2,
                     'time': 1.5,
-                    'imageId': crop_blob,
+                    'imageId': crop_resource,
                     'region': {
                         'x': 10,
                         'y': 20,
@@ -173,8 +173,8 @@ class ReplyReferencesTests(ServerTestCase):
             texts = [b['Text']['text'] for b in user['content'] if 'Text' in b]
             joined = '\n'.join(texts)
             self.assertIn('[Reply to message 7, text block 0, source range 0:5]\n> hello', joined)
-            self.assertIn('$WISH_BLOB_ID_', joined)
-            self.assertNotIn(file_blob, joined)
+            self.assertIn('$WISH_RESOURCE_ID_', joined)
+            self.assertNotIn(file_resource, joined)
             self.assertIn('lines=2:3', joined)
             self.assertIn('url="http://127.0.0.1:4173/docs"', joined)
             self.assertIn(f'path="{linked_path}"', joined)
@@ -190,8 +190,8 @@ class ReplyReferencesTests(ServerTestCase):
             self.assertEqual(h.api('POST', path + '/history/replies', {'source': 'message_7'})['items'], links)
 
             # Crop image must remain hidden from the visible library.
-            library_ids = {item['id'] for item in h.api('GET', path + '/blobs')['items']}
-            self.assertNotIn(crop_blob, library_ids)
+            library_ids = {item['id'] for item in h.api('GET', path + '/resources')['items']}
+            self.assertNotIn(crop_resource, library_ids)
 
         # Invalid references are rejected with 400.
         bad_session_ref = {**refs[0], 'session': 'wrong-session'}

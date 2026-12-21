@@ -1,5 +1,5 @@
 // The byte-slice helper belongs to this fixture; production callers stream HTTP bodies.
-async fn upload(app: &Arc<App>, id: String, body: &[u8]) -> Result<blobs::Blob, ApplicationError> {
+async fn upload(app: &Arc<App>, id: String, body: &[u8]) -> Result<resources::Resource, ApplicationError> {
   upload_stream(app, id, futures_util::stream::once(async { Ok::<_, std::io::Error>(body) })).await
 }
 pub(super) async fn review_fixture(directory: std::path::PathBuf) {
@@ -20,11 +20,11 @@ pub(super) async fn review_fixture(directory: std::path::PathBuf) {
     .unwrap();
   let id = uuid::Uuid::new_v4().to_string();
   let creation = app.creation_lock.lock().await;
-  let blob = tokio::time::timeout(Duration::from_secs(2), upload(&app, id.clone(), b"draft"))
+  let resource = tokio::time::timeout(Duration::from_secs(2), upload(&app, id.clone(), b"draft"))
     .await
     .expect("upload must not acquire the session creation lock")
     .unwrap();
-  assert_eq!(blob.byte_count, 5);
+  assert_eq!(resource.byte_count, 5);
   drop(creation);
   let mut drafts = app.drafts.lock().await;
   assert!(drafts.loaded);
@@ -188,23 +188,23 @@ pub(super) async fn review_fixture(directory: std::path::PathBuf) {
   upload(&app, failed_id.clone(), b"not an image").await.unwrap();
   let mut invalid = create.clone();
   invalid["first_input"] = json!({"request_id":failed_id,"text":"image", "attachments":[{
-    "kind":"image", "id":blobs::blob_id(b"not an image")
+    "kind":"image", "id":resources::resource_id(b"not an image")
   }]});
   assert!(app.create_session(serde_json::from_value(invalid).unwrap()).await.is_err());
-  assert!(!app.data_dir.blobs(&failed_id).exists());
+  assert!(!app.data_dir.resources(&failed_id).exists());
   assert!(!app.drafts.lock().await.sizes.contains_key(&failed_id));
 
   let recipient = app.create_session(serde_json::from_value(create.clone()).unwrap()).await.unwrap();
   let recipient_id = recipient.get_descriptor().id;
   // Accepted-UUID retries follow normal upload publication, aliases and visible membership.
-  let writer = recipient.blob_publication.clone().write_owned().await;
+  let writer = recipient.resource_publication.clone().write_owned().await;
   let retry = upload(&app, recipient_id.clone(), b"accepted upload");
   tokio::pin!(retry);
   assert!(tokio::time::timeout(Duration::from_millis(30), &mut retry).await.is_err());
-  assert!(!app.data_dir.blobs(&recipient_id).join(blobs::blob_id(b"accepted upload")).exists());
+  assert!(!app.data_dir.resources(&recipient_id).join(resources::resource_id(b"accepted upload")).exists());
   drop(writer);
   let uploaded = retry.await.unwrap();
-  let page = blobs::catalog::list(&app.management, &recipient_id, &app.data_dir.blobs(&recipient_id), 0, 100, false).unwrap();
+  let page = resources::catalog::list(&app.management, &recipient_id, &app.data_dir.resources(&recipient_id), 0, 100, false).unwrap();
   assert!(page.items.iter().any(|item| item.id == uploaded.id && item.visible));
   assert!(recipient.aliases.snapshot().values().any(|id| id == &uploaded.id));
 
@@ -212,23 +212,23 @@ pub(super) async fn review_fixture(directory: std::path::PathBuf) {
   let mut image = std::io::Cursor::new(Vec::new());
   image::DynamicImage::new_rgb8(3, 2).write_to(&mut image, image::ImageFormat::Png).unwrap();
   let image_bytes = image.into_inner();
-  let image_id = blobs::blob_id(&image_bytes);
+  let image_id = resources::resource_id(&image_bytes);
   let message = crate::protocol::Message::User { metadata: json!(null), content: vec![
     crate::protocol::ContentBlock::Image { mime_type: "image/png".into(), data_base64:
       base64::engine::general_purpose::STANDARD.encode(image_bytes) }
   ]};
-  let writer = recipient.blob_publication.clone().write_owned().await;
+  let writer = recipient.resource_publication.clone().write_owned().await;
   let enqueue = recipient.enqueue(message);
   tokio::pin!(enqueue);
   assert!(tokio::time::timeout(Duration::from_millis(30), &mut enqueue).await.is_err());
-  assert!(!app.data_dir.blobs(&recipient_id).join(&image_id).exists());
+  assert!(!app.data_dir.resources(&recipient_id).join(&image_id).exists());
   drop(writer);
   enqueue.await.unwrap();
   let retained = recipient.lock_idle_or_conflict().await.unwrap()
     .resource_dependencies(super::library_cleanup::references(recipient.aliases.snapshot())).unwrap();
   assert!(retained.contains(&image_id), "publication ends only after the queue owns the image");
 
-  let writer = recipient.blob_publication.clone().write_owned().await;
+  let writer = recipient.resource_publication.clone().write_owned().await;
   let link = super::library_items::link_path(&app, &recipient_id, super::library_items::LinkPath {
     path: directory.join("missing-link-target").to_string_lossy().into_owned(),
     parent: None,
@@ -243,15 +243,15 @@ pub(super) async fn review_fixture(directory: std::path::PathBuf) {
   let sender_id = sender.get_descriptor().id;
   let source = super::attachments::upload_stream(&app, &sender_id,
     futures_util::stream::once(async { Ok::<_, std::io::Error>(b"shared resource") }), false, None).await.unwrap();
-  let writer = recipient.blob_publication.clone().write_owned().await;
+  let writer = recipient.resource_publication.clone().write_owned().await;
   let send = super::peer_commands::send_inner(app.clone(), (sender_id, recipient_id.clone()), sender,
     serde_json::from_value(json!({"text":source.id})).unwrap());
   tokio::pin!(send);
   assert!(tokio::time::timeout(Duration::from_millis(30), &mut send).await.is_err());
-  assert!(!app.data_dir.blobs(&recipient_id).join(&source.id).exists());
+  assert!(!app.data_dir.resources(&recipient_id).join(&source.id).exists());
   drop(writer);
   tokio::time::timeout(Duration::from_secs(2), send).await.unwrap().unwrap();
-  assert!(app.data_dir.blobs(&recipient_id).join(&source.id).exists());
+  assert!(app.data_dir.resources(&recipient_id).join(&source.id).exists());
   app.begin_shutdown().await;
   app.finish_shutdown().await.unwrap();
 }

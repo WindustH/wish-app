@@ -1,7 +1,7 @@
 //! Periodic repair and reclamation. Pin slots briefly without holding cache
 //! admission while waiting for a browser or a storage operation.
 use super::{App, sessions::SESSION_IDLE_SECONDS};
-use crate::application::{archives, blob_preview, chat_run_projection};
+use crate::application::{archives, chat_run_projection, resource_preview};
 use std::{
   sync::{Arc, atomic::Ordering},
   time::{Duration, Instant},
@@ -38,7 +38,7 @@ async fn reclaim(app: &Arc<App>, last_active: &mut u64) {
   let slots = app.sessions.snapshot().await;
   futures_util::future::join_all(slots.iter().map(|slot| slot.tools.browser.reap_idle())).await;
   drop(slots);
-  blob_preview::reap().await;
+  resource_preview::reap().await;
   let now = app.started.elapsed().as_secs();
   let slots = app.sessions.snapshot().await;
   let idle = slots.iter().all(|slot| !slot.get_status().status.running);

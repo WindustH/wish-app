@@ -1,4 +1,4 @@
-//! Read historical media job records only to protect blobs during reclamation.
+//! Read historical media job records only to protect resources during reclamation.
 //! No jobs are created, resumed or polled by this reader.
 use serde::Deserialize;
 use std::{
@@ -7,7 +7,7 @@ use std::{
 };
 
 #[derive(Deserialize)]
-struct BlobRef {
+struct ResourceRef {
   id: String,
 }
 
@@ -15,16 +15,16 @@ struct BlobRef {
 pub(crate) struct JobResources {
   pub id: Option<String>,
   phase: String,
-  artifacts: Vec<BlobRef>,
-  timestamps: Option<BlobRef>,
+  artifacts: Vec<ResourceRef>,
+  timestamps: Option<ResourceRef>,
 }
 
 impl JobResources {
   pub fn terminal(&self) -> bool {
     matches!(self.phase.as_str(), "succeeded" | "failed" | "outcome_unknown")
   }
-  pub fn blob_ids(self) -> impl Iterator<Item = String> {
-    self.artifacts.into_iter().chain(self.timestamps).map(|blob| blob.id)
+  pub fn resource_ids(self) -> impl Iterator<Item = String> {
+    self.artifacts.into_iter().chain(self.timestamps).map(|resource| resource.id)
   }
 }
 

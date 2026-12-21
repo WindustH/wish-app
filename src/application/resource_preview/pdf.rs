@@ -9,10 +9,10 @@ use std::sync::Arc;
 pub async fn prepare(
   app: &Arc<App>,
   owner: &str,
-  blob: &str,
+  resource: &str,
   page: Option<u32>,
 ) -> Result<Source, ApplicationError> {
-  let opened = attachments::open(app, owner, blob).await?;
+  let opened = attachments::open(app, owner, resource).await?;
   if opened.mime_type != "application/pdf" {
     return Err(ApplicationError::invalid("PDF preview requires a PDF file"));
   }

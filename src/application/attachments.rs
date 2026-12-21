@@ -3,10 +3,10 @@ use super::{
   app::App,
   error::{ApplicationError, blocking},
 };
-pub use crate::storage::blobs::Blob;
+pub use crate::storage::resources::Resource;
 use crate::storage::{
-  blobs,
-  management::{ManagementStore, blobs::BlobKind},
+  management::{ManagementStore, resources::ResourceKind},
+  resources,
 };
 use serde::Serialize;
 use std::{path::Path, sync::Arc};
@@ -46,7 +46,7 @@ async fn with_library<T: Send + 'static>(
           if !app.management.exists(&id)? {
             return Err(ApplicationError::not_found());
           }
-          operation(&app.management, &id, &app.data_dir.blobs(&id))
+          operation(&app.management, &id, &app.data_dir.resources(&id))
         })
         .await;
       }
@@ -57,12 +57,12 @@ async fn with_library<T: Send + 'static>(
   blocking(move || {
     let _publication = publication;
     slot.require_live()?;
-    operation(&slot.management, &id, &slot.blob_dir)
+    operation(&slot.management, &id, &slot.resource_dir)
   })
   .await
 }
 #[derive(Serialize)]
-pub struct BlobMetadata {
+pub struct ResourceMetadata {
   #[serde(skip_serializing_if = "Option::is_none")]
   elicit_id: Option<uuid::Uuid>,
   id: String,
@@ -71,7 +71,7 @@ pub struct BlobMetadata {
   version: String,
   folder: Option<String>,
   #[serde(flatten)]
-  library: blobs::library::Entry,
+  library: resources::library::Entry,
 }
 
 pub async fn upload_stream<S, B, E>(
@@ -80,7 +80,7 @@ pub async fn upload_stream<S, B, E>(
   stream: S,
   temporary: bool,
   name: Option<String>,
-) -> Result<Blob, ApplicationError>
+) -> Result<Resource, ApplicationError>
 where
   S: futures_util::Stream<Item = Result<B, E>>,
   B: AsRef<[u8]>,
@@ -95,9 +95,9 @@ pub(crate) async fn upload_published<S, B, E>(
   stream: S,
   temporary: bool,
   name: Option<String>,
-  publication: Option<super::session::BlobPublication>,
+  publication: Option<super::session::ResourcePublication>,
   previous_chat: Option<String>,
-) -> Result<Blob, ApplicationError>
+) -> Result<Resource, ApplicationError>
 where
   S: futures_util::Stream<Item = Result<B, E>>,
   B: AsRef<[u8]>,
@@ -108,22 +108,27 @@ where
     return Err(ApplicationError::invalid("file name exceeds 1024 bytes"));
   }
   if let Some(previous) = &previous_chat
-    && (temporary || !blobs::is_blob_id(previous))
+    && (temporary || !resources::is_resource_id(previous))
   {
     return Err(ApplicationError::invalid("invalid previous side chat"));
   }
-  let directory = app.data_dir.blobs(owner);
+  let directory = app.data_dir.resources(owner);
   let slot = app.get_session(owner).await?;
   let publication = match publication {
     Some(guard) => guard,
     None => Arc::new(slot.publication().await?),
   };
   slot.require_live()?;
-  let blob =
-    blobs::save_upload_stream(&app.management, owner, &directory, stream, blobs::MAX_UPLOAD_BYTES)
-      .await?;
+  let resource = resources::save_upload_stream(
+    &app.management,
+    owner,
+    &directory,
+    stream,
+    resources::MAX_UPLOAD_BYTES,
+  )
+  .await?;
   if let Some(previous) = &previous_chat {
-    if blob.mime_type != blobs::SIDE_CHAT_MIME {
+    if resource.mime_type != resources::SIDE_CHAT_MIME {
       return Err(ApplicationError::invalid("expected side chat document"));
     }
     // Only an append to the same conversation may retire a visible library entry.
@@ -131,25 +136,25 @@ where
     let parent = directory.join(previous);
     if parent.try_exists().map_err(ApplicationError::internal)? {
       let old = read_chat(&parent).await?;
-      let new = read_chat(&directory.join(&blob.id)).await?;
+      let new = read_chat(&directory.join(&resource.id)).await?;
       if old.id != new.id || !new.turns.starts_with(&old.turns) {
         return Err(ApplicationError::invalid("side chat history mismatch"));
       }
     }
   }
-  let id = blob.id.clone();
+  let id = resource.id.clone();
   let owner_id = owner.to_owned();
   super::error::blocking(move || {
     let _publication = publication;
     slot.require_live()?;
-    slot.aliases.blob(&id)?;
+    slot.aliases.resource(&id)?;
     if let Some(previous) = previous_chat {
       return Ok(slot.management.publish_side_chat(&owner_id, &id, &previous, name)?);
     }
-    Ok(blobs::library::record_upload(&slot.management, &owner_id, &id, name, temporary)?)
+    Ok(resources::library::record_upload(&slot.management, &owner_id, &id, name, temporary)?)
   })
   .await?;
-  Ok(blob)
+  Ok(resource)
 }
 #[derive(serde::Deserialize)]
 struct ChatSnapshot {
@@ -160,7 +165,7 @@ async fn read_chat(path: &Path) -> Result<ChatSnapshot, ApplicationError> {
   let bytes = crate::utils::bounded_file::read(path, 8 * 1024 * 1024)
     .await
     .map_err(|_| ApplicationError::invalid("cannot read side chat"))?;
-  if !bytes.starts_with(blobs::SIDE_CHAT_PREFIX) {
+  if !bytes.starts_with(resources::SIDE_CHAT_PREFIX) {
     return Err(ApplicationError::invalid("invalid side chat"));
   }
   crate::utils::blocking::cpu(move || serde_json::from_slice(&bytes))
@@ -174,7 +179,7 @@ pub async fn link(
   owner: &str,
   path: &str,
   temporary: bool,
-) -> Result<Blob, ApplicationError> {
+) -> Result<Resource, ApplicationError> {
   app.lifecycle.require_open()?;
   let input = path.to_owned();
   let slot = app.get_session(owner).await?;
@@ -182,34 +187,35 @@ pub async fn link(
   let aliases = slot.aliases.clone();
   let path = super::error::blocking(move || aliases.expand(&input)).await?;
   slot.require_live()?;
-  let blob = blobs::linked::register(&app.management, owner, &path).await?;
-  let id = blob.id.clone();
+  let resource = resources::linked::register(&app.management, owner, &path).await?;
+  let id = resource.id.clone();
   let owner_id = owner.to_owned();
-  let name = std::path::Path::new(&blob.path).file_name().map(|s| s.to_string_lossy().into_owned());
+  let name =
+    std::path::Path::new(&resource.path).file_name().map(|s| s.to_string_lossy().into_owned());
   super::error::blocking(move || {
     let _publication = publication;
     slot.require_live()?;
-    slot.aliases.blob(&id)?;
-    Ok(blobs::library::record_upload(&slot.management, &owner_id, &id, name, temporary)?)
+    slot.aliases.resource(&id)?;
+    Ok(resources::library::record_upload(&slot.management, &owner_id, &id, name, temporary)?)
   })
   .await?;
-  Ok(blob)
+  Ok(resource)
 }
 
 pub async fn item(
   app: &Arc<App>,
   owner: &str,
-  blob: &str,
-) -> Result<blobs::catalog::Item, ApplicationError> {
-  if !blobs::is_blob_id(blob) {
+  resource: &str,
+) -> Result<resources::catalog::Item, ApplicationError> {
+  if !resources::is_resource_id(resource) {
     return Err(ApplicationError::not_found());
   }
-  let blob = blob.to_owned();
+  let resource = resource.to_owned();
   with_library(app, owner, move |management, owner, directory| {
-    let item = blobs::catalog::get(management, owner, directory, &blob)?
+    let item = resources::catalog::get(management, owner, directory, &resource)?
       .ok_or_else(ApplicationError::not_found)?;
     let aliases = super::env_aliases::Aliases::open(directory)?;
-    aliases.blob(&item.id)?;
+    aliases.resource(&item.id)?;
     Ok(item)
   })
   .await
@@ -221,7 +227,7 @@ pub async fn list(
   start: usize,
   limit: usize,
   include_hidden: bool,
-) -> Result<blobs::catalog::Page, ApplicationError> {
+) -> Result<resources::catalog::Page, ApplicationError> {
   list_in(app, owner, start, limit, include_hidden, None).await
 }
 pub async fn list_in(
@@ -231,14 +237,14 @@ pub async fn list_in(
   limit: usize,
   include_hidden: bool,
   folder: Option<String>,
-) -> Result<blobs::catalog::Page, ApplicationError> {
+) -> Result<resources::catalog::Page, ApplicationError> {
   super::pagination::validate_limit(limit, 200)?;
   if start > i64::MAX as usize {
     return Err(ApplicationError::invalid("start is too large"));
   }
   with_library(app, owner, move |management, owner, directory| {
     let page = if let Some(folder) = folder {
-      blobs::catalog::list_in(
+      resources::catalog::list_in(
         management,
         owner,
         directory,
@@ -248,7 +254,7 @@ pub async fn list_in(
         Some(&folder),
       )?
     } else {
-      blobs::catalog::list(management, owner, directory, start, limit, include_hidden)?
+      resources::catalog::list(management, owner, directory, start, limit, include_hidden)?
     };
     let aliases = super::env_aliases::Aliases::open(directory)?;
     aliases.register(&page.items.iter().map(|item| item.id.clone()).collect::<Vec<_>>(), &[])?;
@@ -259,11 +265,11 @@ pub async fn list_in(
 pub async fn create_folder(
   app: &Arc<App>,
   owner: &str,
-  input: blobs::library::FolderInput,
-) -> Result<blobs::library::Folder, ApplicationError> {
+  input: resources::library::FolderInput,
+) -> Result<resources::library::Folder, ApplicationError> {
   app.lifecycle.require_open()?;
   with_library(app, owner, move |management, owner, _| {
-    Ok(blobs::library::create_folder(management, owner, input)?)
+    Ok(resources::library::create_folder(management, owner, input)?)
   })
   .await
 }
@@ -272,10 +278,10 @@ pub async fn rename_folder(
   owner: &str,
   id: String,
   name: String,
-) -> Result<blobs::library::Folder, ApplicationError> {
+) -> Result<resources::library::Folder, ApplicationError> {
   app.lifecycle.require_open()?;
   with_library(app, owner, move |management, owner, _| {
-    Ok(blobs::library::rename_folder(management, owner, &id, &name)?)
+    Ok(resources::library::rename_folder(management, owner, &id, &name)?)
   })
   .await
 }
@@ -286,48 +292,48 @@ pub async fn delete_folder(
 ) -> Result<(), ApplicationError> {
   app.lifecycle.require_open()?;
   with_library(app, owner, move |management, owner, _| {
-    Ok(blobs::library::delete_folder(management, owner, &id)?)
+    Ok(resources::library::delete_folder(management, owner, &id)?)
   })
   .await
 }
 pub async fn move_library_items(
   app: &Arc<App>,
   owner: &str,
-  input: blobs::library::FolderMove,
+  input: resources::library::FolderMove,
 ) -> Result<(), ApplicationError> {
   app.lifecycle.require_open()?;
   with_library(app, owner, move |management, owner, _| {
-    Ok(blobs::library::move_items(management, owner, input)?)
+    Ok(resources::library::move_items(management, owner, input)?)
   })
   .await
 }
 pub async fn update_library(
   app: &Arc<App>,
   owner: &str,
-  blob: &str,
-  patch: blobs::library::Patch,
-) -> Result<blobs::library::Entry, ApplicationError> {
+  resource: &str,
+  patch: resources::library::Patch,
+) -> Result<resources::library::Entry, ApplicationError> {
   app.lifecycle.require_open()?;
-  let blob = blob.to_owned();
+  let resource = resource.to_owned();
   with_library(app, owner, move |management, owner, _| {
-    if !blobs::catalog::contains(management, owner, &blob)? {
+    if !resources::catalog::contains(management, owner, &resource)? {
       return Err(ApplicationError::not_found());
     }
-    Ok(blobs::library::update(management, owner, &blob, patch)?)
+    Ok(resources::library::update(management, owner, &resource, patch)?)
   })
   .await
 }
-pub async fn delete(app: &Arc<App>, owner: &str, blob: &str) -> Result<(), ApplicationError> {
+pub async fn delete(app: &Arc<App>, owner: &str, resource: &str) -> Result<(), ApplicationError> {
   app.lifecycle.require_open()?;
-  if !blobs::is_blob_id(blob) {
+  if !resources::is_resource_id(resource) {
     return Err(ApplicationError::not_found());
   }
-  let directory = app.data_dir.blobs(owner);
-  let blob = blob.to_owned();
+  let directory = app.data_dir.resources(owner);
+  let resource = resource.to_owned();
   let slot = app.get_session(owner).await?;
   let owner = owner.to_owned();
   slot.check_admission()?;
-  let publication = slot.blob_publication.clone().try_write_owned().map_err(|_| {
+  let publication = slot.resource_publication.clone().try_write_owned().map_err(|_| {
     ApplicationError::conflict("files are being added to this session")
       .with_code("session.files_pending")
   })?;
@@ -337,11 +343,11 @@ pub async fn delete(app: &Arc<App>, owner: &str, blob: &str) -> Result<(), Appli
     let slot_app = slot.app.clone();
     let management = slot.management.clone();
     slot.sender.with_media_dependencies(move |images| {
-      if images.contains(&blob) {
+      if images.contains(&resource) {
         return Err(ApplicationError::conflict("This image is required by the current or standby generation, or a pending message; hide it from the Library instead"));
       }
-      blobs::library::delete(&management, &owner, &directory, &blob)?;
-      if let Some(app) = slot_app.upgrade() { app.previews.revoke(&owner, Some(&blob)); }
+      resources::library::delete(&management, &owner, &directory, &resource)?;
+      if let Some(app) = slot_app.upgrade() { app.previews.revoke(&owner, Some(&resource)); }
       Ok(())
     })?
   }).await
@@ -376,11 +382,11 @@ pub async fn batch_library(
   let ids: Vec<String> = input.ids.into_iter().filter(|id| seen.insert(id.clone())).collect();
 
   if input.action == LibraryBatchAction::Delete {
-    let directory = app.data_dir.blobs(owner);
+    let directory = app.data_dir.resources(owner);
     let slot = app.get_session(owner).await?;
     let owner = owner.to_owned();
     slot.check_admission()?;
-    let publication = slot.blob_publication.clone().try_write_owned().map_err(|_| {
+    let publication = slot.resource_publication.clone().try_write_owned().map_err(|_| {
       ApplicationError::conflict("files are being added to this session")
         .with_code("session.files_pending")
     })?;
@@ -393,7 +399,7 @@ pub async fn batch_library(
         let mut failed = Vec::new();
         let mut deletable = Vec::new();
         for id in ids {
-          if !blobs::is_blob_id(&id) {
+          if !resources::is_resource_id(&id) {
             let err = ApplicationError::not_found();
             failed.push(err.batch_failure(id));
           } else if images.contains(&id) {
@@ -406,7 +412,7 @@ pub async fn batch_library(
         let mut succeeded = Vec::new();
         if !deletable.is_empty() {
           let (deleted, delete_failed) =
-            blobs::library::delete_batch(&management, &owner, &directory, &deletable)?;
+            resources::library::delete_batch(&management, &owner, &directory, &deletable)?;
           let upgraded = slot_app.upgrade();
           for id in deleted {
             if let Some(app) = &upgraded {
@@ -427,21 +433,22 @@ pub async fn batch_library(
 
   let patch = match input.action {
     LibraryBatchAction::Hide => {
-      blobs::library::Patch { visible: Some(false), pinned: None, display_name: None }
+      resources::library::Patch { visible: Some(false), pinned: None, display_name: None }
     }
     LibraryBatchAction::Show => {
-      blobs::library::Patch { visible: Some(true), pinned: None, display_name: None }
+      resources::library::Patch { visible: Some(true), pinned: None, display_name: None }
     }
     LibraryBatchAction::Pin => {
-      blobs::library::Patch { visible: None, pinned: Some(true), display_name: None }
+      resources::library::Patch { visible: None, pinned: Some(true), display_name: None }
     }
     LibraryBatchAction::Unpin => {
-      blobs::library::Patch { visible: None, pinned: Some(false), display_name: None }
+      resources::library::Patch { visible: None, pinned: Some(false), display_name: None }
     }
     LibraryBatchAction::Delete => unreachable!(),
   };
   with_library(app, owner, move |management, owner, _| {
-    let (updated, update_failed) = blobs::library::update_batch(management, owner, &ids, patch)?;
+    let (updated, update_failed) =
+      resources::library::update_batch(management, owner, &ids, patch)?;
     let succeeded: Vec<serde_json::Value> = updated
       .into_iter()
       .map(|(id, entry)| serde_json::json!({ "id": id, "entry": entry }))
@@ -458,45 +465,51 @@ pub async fn batch_library(
   .await
 }
 
-pub enum BlobContent {
+pub enum ResourceContent {
   File(tokio::fs::File),
   Bytes(Vec<u8>),
 }
-pub struct BlobReader {
+pub struct ResourceReader {
   pub(super) path: std::path::PathBuf,
-  pub content: BlobContent,
+  pub content: ResourceContent,
   pub length: u64,
   pub mime_type: String,
   pub version: String,
 }
-pub async fn open(app: &Arc<App>, owner: &str, blob: &str) -> Result<BlobReader, ApplicationError> {
+pub async fn open(
+  app: &Arc<App>,
+  owner: &str,
+  resource: &str,
+) -> Result<ResourceReader, ApplicationError> {
   use tokio::io::{AsyncReadExt, AsyncSeekExt};
   require_owner(app, owner).await?;
-  if !blobs::is_blob_id(blob) {
+  if !resources::is_resource_id(resource) {
     return Err(ApplicationError::not_found());
   }
   let management = app.management.clone();
   let owner_id = owner.to_owned();
-  let blob_id = blob.to_owned();
-  let record = blocking(move || Ok(management.get_blob(&owner_id, &blob_id)?))
+  let resource_id = resource.to_owned();
+  let record = blocking(move || Ok(management.get_resource(&owner_id, &resource_id)?))
     .await?
     .ok_or_else(ApplicationError::not_found)?;
-  if record.kind == BlobKind::Website {
+  if record.kind == ResourceKind::Website {
     let url = record.url.unwrap_or_default();
     let payload =
-      format!("{}00000000-0000-0000-0000-000000000000\n{url}", blobs::WEBSITE_PREFIX).into_bytes();
+      format!("{}00000000-0000-0000-0000-000000000000\n{url}", resources::WEBSITE_PREFIX)
+        .into_bytes();
     let length = payload.len() as u64;
-    let version = format!("\"{blob}-{length}-{}\"", record.modified_at);
-    return Ok(BlobReader {
+    let version = format!("\"{resource}-{length}-{}\"", record.modified_at);
+    return Ok(ResourceReader {
       path: std::path::PathBuf::new(),
-      content: BlobContent::Bytes(payload),
+      content: ResourceContent::Bytes(payload),
       length,
-      mime_type: blobs::WEBSITE_MIME.into(),
+      mime_type: resources::WEBSITE_MIME.into(),
       version,
     });
   }
   let path =
-    blobs::linked::resolve(&app.management, owner, &app.data_dir.blobs(owner), blob).await?;
+    resources::linked::resolve(&app.management, owner, &app.data_dir.resources(owner), resource)
+      .await?;
   let mut file = tokio::fs::File::open(&path).await.map_err(|error| {
     if error.kind() == std::io::ErrorKind::NotFound {
       ApplicationError::not_found()
@@ -512,33 +525,34 @@ pub async fn open(app: &Arc<App>, owner: &str, blob: &str) -> Result<BlobReader,
     .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
     .map(|at| at.as_nanos())
     .unwrap_or(0);
-  let version = format!("\"{blob}-{length}-{modified}\"");
-  let mime_type = if super::elicit::linked_id(&app.data_dir.blobs(owner), &path, blob).is_some() {
-    super::elicit::MIME.into()
-  } else if record.kind == BlobKind::Link {
-    let mut prefix = [0; 512];
-    let count = file.read(&mut prefix).await.map_err(ApplicationError::internal)?;
-    file.rewind().await.map_err(ApplicationError::internal)?;
-    blobs::sniff_mime_type(&prefix[..count]).into()
-  } else {
-    record.mime_type
-  };
-  Ok(BlobReader { content: BlobContent::File(file), length, mime_type, version, path })
+  let version = format!("\"{resource}-{length}-{modified}\"");
+  let mime_type =
+    if super::elicit::linked_id(&app.data_dir.resources(owner), &path, resource).is_some() {
+      super::elicit::MIME.into()
+    } else if record.kind == ResourceKind::Link {
+      let mut prefix = [0; 512];
+      let count = file.read(&mut prefix).await.map_err(ApplicationError::internal)?;
+      file.rewind().await.map_err(ApplicationError::internal)?;
+      resources::sniff_mime_type(&prefix[..count]).into()
+    } else {
+      record.mime_type
+    };
+  Ok(ResourceReader { content: ResourceContent::File(file), length, mime_type, version, path })
 }
 pub async fn metadata(
   app: &Arc<App>,
   owner: &str,
-  blob: &str,
-) -> Result<BlobMetadata, ApplicationError> {
-  let item = open(app, owner, blob).await?;
-  let id = blob.to_owned();
+  resource: &str,
+) -> Result<ResourceMetadata, ApplicationError> {
+  let item = open(app, owner, resource).await?;
+  let id = resource.to_owned();
   let (library, folder) = with_library(app, owner, move |management, owner, _| {
-    Ok(blobs::library::item(management, owner, &id)?)
+    Ok(resources::library::item(management, owner, &id)?)
   })
   .await?;
-  Ok(BlobMetadata {
-    elicit_id: super::elicit::linked_id(&app.data_dir.blobs(owner), &item.path, blob),
-    id: blob.into(),
+  Ok(ResourceMetadata {
+    elicit_id: super::elicit::linked_id(&app.data_dir.resources(owner), &item.path, resource),
+    id: resource.into(),
     mime_type: item.mime_type,
     byte_count: usize::try_from(item.length).map_err(ApplicationError::internal)?,
     version: item.version,
@@ -553,7 +567,7 @@ pub async fn upload_draft_stream<S, B, E>(
   app: &Arc<App>,
   request_id: &str,
   stream: S,
-) -> Result<Blob, ApplicationError>
+) -> Result<Resource, ApplicationError>
 where
   S: futures_util::Stream<Item = Result<B, E>>,
   B: AsRef<[u8]>,

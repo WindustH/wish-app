@@ -1,7 +1,7 @@
 //! Work on a bounded private snapshot. No container sniffing by filename, playlists,
 //! remote protocols, packet-copy clipping or provider-side range hints.
 use super::{Kind, Policy, Prepared};
-use crate::{application::blob_preview, tool::perceive::Selection, utils::bounded_file};
+use crate::{application::resource_preview, tool::perceive::Selection, utils::bounded_file};
 use serde_json::{Value, json};
 use std::{path::Path, process::Stdio, time::Duration};
 use tokio::{io::AsyncReadExt, process::Command, sync::Semaphore};
@@ -129,10 +129,12 @@ async fn run(exe: &str, cmd: &mut Command, limit: usize) -> Result<Vec<u8>, Stri
   .map_err(|_| format!("{exe} timed out; select a smaller range"))?
 }
 async fn pdf(src: &Path, sel: &Selection, policy: &Policy) -> Result<Prepared, String> {
-  let info =
-    blob_preview::execute(blob_preview::command("pdf-info", src).map_err(error)?, 2 * 1024 * 1024)
-      .await
-      .map_err(error)?;
+  let info = resource_preview::execute(
+    resource_preview::command("pdf-info", src).map_err(error)?,
+    2 * 1024 * 1024,
+  )
+  .await
+  .map_err(error)?;
   let total = serde_json::from_slice::<Value>(&info).map_err(error)?["pages"]
     .as_u64()
     .ok_or("invalid PDF")?;

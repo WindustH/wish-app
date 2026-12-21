@@ -4,11 +4,11 @@
 //! - `folders`: the folders the list is arranged in, and where everything is;
 //! - `usage`: every session's model calls and one-second stream samples, for the statistics.
 pub mod archives;
-pub mod blobs;
 mod context_state;
 mod deferred_cleanup;
 mod folders;
 pub(crate) mod quota;
+pub mod resources;
 pub(crate) mod restore;
 pub mod sampling;
 mod sessions;
@@ -77,7 +77,7 @@ impl ManagementStore {
     db.execute("UPDATE sessions SET folder=NULL,pinned=0 WHERE parent_id IS NOT NULL AND (folder IS NOT NULL OR pinned!=0)", [])?;
     db.execute_batch(archives::SCHEMA)?;
     db.execute_batch(restore::SCHEMA)?;
-    db.execute_batch(blobs::SCHEMA)?;
+    db.execute_batch(resources::SCHEMA)?;
     let relationships = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     Ok(Self {
       relationships: Mutex::new(relationships),

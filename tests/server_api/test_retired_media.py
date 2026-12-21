@@ -84,8 +84,8 @@ class RetiredMediaTests(LibraryTestCase):
         path = f'/api/sessions/{sid}'
         tools = self.api('PUT', path + '/tools', {'image_generate': True})['session']['tools']
         self.assertEqual(self.run_command(sid, 'wish session list')[0], 0)
-        blobs = {self.upload(sid, data): (mime, data) for mime, data in [('video/mp4', MP4), ('audio/wav', WAV)]}
-        video = next(blob for blob, (mime, _) in blobs.items() if mime == 'video/mp4')
+        resources = {self.upload(sid, data): (mime, data) for mime, data in [('video/mp4', MP4), ('audio/wav', WAV)]}
+        video = next(resource for resource, (mime, _) in resources.items() if mime == 'video/mp4')
         history = {
             'arguments': {'prompt': 'A historical video'},
             'content': {'status': 'success', 'output': {'artifacts': [{'id': video, 'mime_type': 'video/mp4'}]}},
@@ -150,10 +150,10 @@ class RetiredMediaTests(LibraryTestCase):
 
         [use] = [event for event in self.application_events(sid) if event.get('name') == legacy_tool['name']]
         self.assertEqual(use['arguments'], history['arguments'])
-        catalog = {row['id']: row for row in self.api('GET', path + '/blobs')['items']}
-        for blob, (mime, body) in blobs.items():
+        catalog = {row['id']: row for row in self.api('GET', path + '/resources')['items']}
+        for resource, (mime, body) in resources.items():
             with self.subTest(mime=mime):
-                self.assertEqual(catalog[blob]['mime_type'], mime)
-                grant = self.api('POST', path + '/blobs/' + blob + '/playback', {})
+                self.assertEqual(catalog[resource]['mime_type'], mime)
+                grant = self.api('POST', path + '/resources/' + resource + '/playback', {})
                 status, headers, ranged = self.exchange('GET', '/api' + grant['path'], {'Range': 'bytes=0-31'})
                 self.assertEqual((status, headers['content-type'], ranged), (206, mime, body[:32]))

@@ -72,13 +72,13 @@ class ErrorContractTests(ServerTestCase):
         path = f'/api/sessions/{self.create()}'
         source = self.root / 'directory'
         source.mkdir()
-        self.assert_failure('link_is_directory', 'POST', path + '/blobs/link', {'path': str(source), 'temporary': True})
-        listed = self.api('GET', path + '/blobs')
+        self.assert_failure('link_is_directory', 'POST', path + '/resources/link', {'path': str(source), 'temporary': True})
+        listed = self.api('GET', path + '/resources')
         self.assertEqual(listed['items'], [])
         if hasattr(os, 'mkfifo'):
             fifo = self.root / 'not-a-regular-file'
             os.mkfifo(fifo)
-            result = self.api('POST', path + '/blobs/link', {'path': str(fifo)}, expected=400)
+            result = self.api('POST', path + '/resources/link', {'path': str(fifo)}, expected=400)
             self.assertEqual(result['error']['code'], 'request.invalid')
         linked = self.api('POST', path + '/library/link', {'path': str(source)})
         self.assertEqual(linked['kind'], 'folder')

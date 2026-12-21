@@ -25,10 +25,10 @@ use std::sync::{
 
 /// Bytes remain protected until their ImageRef is committed either to a tool
 /// batch or, for detached work, to the input queue.
-pub(crate) type BlobPublication = Arc<tokio::sync::OwnedRwLockReadGuard<()>>;
+pub(crate) type ResourcePublication = Arc<tokio::sync::OwnedRwLockReadGuard<()>>;
 pub(crate) struct PublishedOutcome {
   pub outcome: ToolOutcome,
-  pub publication: Option<BlobPublication>,
+  pub publication: Option<ResourcePublication>,
 }
 impl From<ToolOutcome> for PublishedOutcome {
   fn from(outcome: ToolOutcome) -> Self {
@@ -56,7 +56,7 @@ pub struct SessionTools {
   history_on: AtomicBool,
   slot: Weak<SessionSlot>,
   pub(crate) context: crate::application::context::Edits,
-  publications: Mutex<HashMap<String, BlobPublication>>,
+  publications: Mutex<HashMap<String, ResourcePublication>>,
 }
 impl SessionTools {
   pub(crate) fn resolve_command(&self, call: &mut ToolCall) -> Result<(), String> {
@@ -79,7 +79,7 @@ impl SessionTools {
       Capability::Script => vec![crate::application::script::specification()],
       Capability::History => self.history.get_specifications(),
       Capability::Perceive => vec![perceive::specification()],
-      Capability::Blob => vec![crate::application::blob_access::specification()],
+      Capability::Library => vec![crate::application::library_tool::specification()],
       Capability::Sessions => vec![crate::application::session_access::specification()],
       Capability::Task => vec![crate::application::task_access::specification()],
       Capability::Shell => {
@@ -146,7 +146,7 @@ impl SessionTools {
       let Some(slot) = self.slot.upgrade() else {
         return ToolOutcome::Failed("the session is closed".into()).into();
       };
-      let guard = slot.blob_publication.clone().read_owned().await;
+      let guard = slot.resource_publication.clone().read_owned().await;
       if let Err(error) = slot.require_live() {
         return ToolOutcome::Failed(error.to_string()).into();
       }
@@ -382,7 +382,7 @@ impl SessionTools {
   ) -> ToolOutcome {
     let publication = if call.name == "browser" && call.arguments["action"] == "screenshot" {
       let Some(slot) = self.slot.upgrade() else { return ToolOutcome::Failed("closed".into()) };
-      Some(Arc::new(slot.blob_publication.clone().read_owned().await))
+      Some(Arc::new(slot.resource_publication.clone().read_owned().await))
     } else {
       None
     };
@@ -392,26 +392,26 @@ impl SessionTools {
     &self,
     call: &ToolCall,
     control: &ExecutionControl,
-    publication: Option<BlobPublication>,
+    publication: Option<ResourcePublication>,
   ) -> ToolOutcome {
     if crate::extensions::catalog::is_tool(&call.name) {
       return self.execute_extension(call, control).await;
     }
     match Capability::from_tool(&call.name) {
       Some(Capability::Perceive) => self.perceive(call, control, publication).await,
-      Some(Capability::Blob) => {
+      Some(Capability::Library) => {
         let Some(slot) = self.slot.upgrade() else {
           return ToolOutcome::Failed("session is closed".into());
         };
         let Some(app) = slot.app.upgrade() else {
           return ToolOutcome::Failed("server is closed".into());
         };
-        let request = match crate::application::blob_access::parse_request(&call.arguments) {
+        let request = match crate::application::library_tool::parse_request(&call.arguments) {
           Ok(request) => request,
           Err(error) => return ToolOutcome::Failed(error.to_string()),
         };
         match control
-          .run_until_cancelled(Box::pin(crate::application::blob_access::execute(
+          .run_until_cancelled(Box::pin(crate::application::library_tool::execute(
             &app, slot, request,
           )))
           .await

@@ -1,6 +1,6 @@
 //! Library reclamation backed by `management.sqlite`.
 use super::RepositoryError;
-use crate::storage::management::{ManagementStore, blobs::BlobKind};
+use crate::storage::management::{ManagementStore, resources::ResourceKind};
 use serde::Serialize;
 use std::{collections::HashSet, path::Path};
 
@@ -43,19 +43,19 @@ pub fn cleanup_tracked(
   apply: bool,
   removed_file: &mut bool,
 ) -> Result<Cleanup, RepositoryError> {
-  let mut rows = management.list_owner_blobs(owner)?;
-  rows.sort_by(|a, b| a.blob_id.cmp(&b.blob_id));
+  let mut rows = management.list_owner_resources(owner)?;
+  rows.sort_by(|a, b| a.resource_id.cmp(&b.resource_id));
   let mut result = Cleanup::default();
   for row in rows {
-    if options.ids.is_some_and(|ids| !ids.contains(&row.blob_id)) {
+    if options.ids.is_some_and(|ids| !ids.contains(&row.resource_id)) {
       continue;
     }
     let mut disk_file: Option<(std::path::PathBuf, u64)> = None;
     let mut missing_link = false;
     let mut stale = false;
     match row.kind {
-      BlobKind::File => {
-        let path = directory.join(&row.blob_id);
+      ResourceKind::File => {
+        let path = directory.join(&row.resource_id);
         match std::fs::symlink_metadata(&path) {
           Ok(meta) if meta.is_file() => disk_file = Some((path, meta.len())),
           Ok(_) => continue,
@@ -63,7 +63,7 @@ pub fn cleanup_tracked(
           Err(error) => return Err(RepositoryError::internal(error)),
         }
       }
-      BlobKind::Link => {
+      ResourceKind::Link => {
         if let Some(source) = &row.source_path {
           missing_link = match std::fs::metadata(source) {
             Ok(meta) => !meta.is_file(),
@@ -82,7 +82,7 @@ pub fn cleanup_tracked(
           missing_link = true;
         }
       }
-      BlobKind::Website => {}
+      ResourceKind::Website => {}
     }
 
     let broken = options.missing_links && missing_link;
@@ -90,7 +90,7 @@ pub fn cleanup_tracked(
     if !broken && !hidden {
       continue;
     }
-    if options.retain_all || retained.contains(&row.blob_id) {
+    if options.retain_all || retained.contains(&row.resource_id) {
       result.protected += u64::from(!stale);
       continue;
     }
@@ -111,10 +111,10 @@ pub fn cleanup_tracked(
     } else {
       result.unused_hidden += 1;
     }
-    result.ids.push(row.blob_id);
+    result.ids.push(row.resource_id);
   }
   if apply && !result.ids.is_empty() {
-    management.delete_blob_rows(owner, &result.ids)?;
+    management.delete_resource_rows(owner, &result.ids)?;
   }
   Ok(result)
 }

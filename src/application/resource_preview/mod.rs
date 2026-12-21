@@ -1,4 +1,4 @@
-//! Blob decoding and preview generation: bounded shared cache and worker budget.
+//! Resource decoding and preview generation: bounded shared cache and worker budget.
 pub mod image;
 pub mod pdf;
 pub(crate) mod worker;
@@ -82,7 +82,7 @@ pub(super) async fn execute(
       .await
       .map_err(ApplicationError::internal)?;
     if bytes.len() as u64 > limit {
-      return Err(ApplicationError::invalid("Blob preview exceeds output limit"));
+      return Err(ApplicationError::invalid("Resource preview exceeds output limit"));
     }
     if !child.wait().await.map_err(ApplicationError::internal)?.success() || bytes.is_empty() {
       return Err(ApplicationError::invalid("Unable to decode this file for preview"));
@@ -93,7 +93,7 @@ pub(super) async fn execute(
   .map_err(|_| ApplicationError {
     code: None,
     kind: ErrorKind::Timeout,
-    message: "Blob preview timed out".into(),
+    message: "Resource preview timed out".into(),
     details: None,
   })?
 }
@@ -104,7 +104,7 @@ pub(super) fn command(
 ) -> Result<tokio::process::Command, ApplicationError> {
   let mut command =
     tokio::process::Command::new(std::env::current_exe().map_err(ApplicationError::internal)?);
-  command.arg("--blob-worker").arg(kind).arg(file);
+  command.arg("--resource-worker").arg(kind).arg(file);
   Ok(command)
 }
 

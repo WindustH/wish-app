@@ -1,7 +1,7 @@
-//! Positional convenience syntax over the same schema/executor as the blob tool.
-use crate::application::blob_access::MAX_MENTION_LINE;
+//! Positional convenience syntax over the same schema/executor as the Library tool.
+use crate::application::library_tool::MAX_MENTION_LINE;
 use serde_json::{Value, json};
-const HELP: &str = include_str!("help/blob.txt");
+const HELP: &str = include_str!("help/library.txt");
 pub async fn run(args: Vec<String>) -> i32 {
   if args.is_empty() || args.iter().any(|arg| matches!(arg.as_str(), "--help" | "-h" | "help")) {
     println!("{HELP}");
@@ -9,16 +9,16 @@ pub async fn run(args: Vec<String>) -> i32 {
   }
   let positional = if args[0] == "--output-json" { &args[1..] } else { &args[..] };
   if positional.is_empty() || positional[0].starts_with("--") {
-    return super::tool_commands::run("blob", args).await;
+    return super::tool_commands::run("library", args).await;
   }
   match arguments(positional) {
     Ok(value) => {
       let mut forwarded = args[..args.len() - positional.len()].to_vec();
       forwarded.extend(["--json".into(), value.to_string()]);
-      super::tool_commands::run("blob", forwarded).await
+      super::tool_commands::run("library", forwarded).await
     }
     Err(error) => {
-      eprintln!("wish blob: {error}\n{HELP}");
+      eprintln!("wish library: {error}\n{HELP}");
       2
     }
   }
@@ -28,7 +28,7 @@ fn arguments(args: &[String]) -> Result<Value, &'static str> {
   let mut value = json!({"action":action});
   let mut rest = args[1..].iter();
   if action != "list" {
-    let source = rest.next().ok_or("file path or blob ID is required")?;
+    let source = rest.next().ok_or("file path or resource ID is required")?;
     match action {
       "add" | "link" | "symlink" => value["path"] = source.clone().into(),
       "website" => value["url"] = source.clone().into(),

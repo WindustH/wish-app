@@ -3,7 +3,7 @@ use super::model_media::{Kind, MediaKinds};
 use crate::{
   protocol::error::Error,
   protocol::{ContentBlock, Message},
-  storage::{blobs, management::ManagementStore},
+  storage::{management::ManagementStore, resources},
 };
 use base64::Engine;
 use serde_json::Value;
@@ -31,12 +31,12 @@ pub(super) struct InputKinds {
 pub(super) struct MediaStore {
   pub management: Arc<ManagementStore>,
   pub owner: String,
-  pub blob_dir: PathBuf,
+  pub resource_dir: PathBuf,
 }
 
 /// Materializes retained media within the model's capabilities and byte budget.
 /// Native file notices stay next to their content. When sending, legacy inline images
-/// are retained as blobs; ordinary inputs were already saved at admission.
+/// are retained as resources; ordinary inputs were already saved at admission.
 pub(super) async fn project_inputs(
   provider: &super::provider::Provider,
   model: &str,
@@ -45,9 +45,9 @@ pub(super) async fn project_inputs(
   messages: &mut [Message],
   projection: InputProjection,
 ) -> Result<(InputKinds, Vec<ImageDelivery>), Error> {
-  let MediaStore { management, owner, blob_dir } = store;
+  let MediaStore { management, owner, resource_dir } = store;
   let owner = owner.as_str();
-  let blob_dir = blob_dir.as_path();
+  let resource_dir = resource_dir.as_path();
   let unsupported = provider
     .config
     .models
@@ -99,8 +99,8 @@ pub(super) async fn project_inputs(
     };
     let mut projected = Vec::new();
     for block in std::mem::take(content).into_iter().rev() {
-      if let ContentBlock::MediaRef { blob_id, byte_count, mime_type, label, .. } = &block {
-        if !is_user || !blobs::is_blob_id(blob_id) {
+      if let ContentBlock::MediaRef { resource_id, byte_count, mime_type, label, .. } = &block {
+        if !is_user || !resources::is_resource_id(resource_id) {
           return Err(Error::Build("invalid stored media input".into()));
         }
         let kind = Kind::from_mime(mime_type);
@@ -122,13 +122,14 @@ pub(super) async fn project_inputs(
           {
             String::new()
           } else {
-            let bytes = crate::utils::bounded_file::read(&blob_dir.join(blob_id), *byte_count)
-              .await
-              .map_err(|e| Error::Build(format!("missing media input: {e}")))?;
-            let id = blob_id.clone();
+            let bytes =
+              crate::utils::bounded_file::read(&resource_dir.join(resource_id), *byte_count)
+                .await
+                .map_err(|e| Error::Build(format!("missing media input: {e}")))?;
+            let id = resource_id.clone();
             let n = *byte_count;
             crate::utils::blocking::cpu(move || {
-              if bytes.len() != n || blobs::blob_id(&bytes) != id {
+              if bytes.len() != n || resources::resource_id(&bytes) != id {
                 return Err(Error::Build("stored media integrity mismatch".into()));
               }
               Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
@@ -155,11 +156,11 @@ pub(super) async fn project_inputs(
         None
       };
       let (path, image) = match block {
-        ContentBlock::ImageRef { blob_id, byte_count, mime_type, dimensions } => {
-          if !blobs::is_blob_id(&blob_id) {
+        ContentBlock::ImageRef { resource_id, byte_count, mime_type, dimensions } => {
+          if !resources::is_resource_id(&resource_id) {
             return Err(Error::Build("invalid stored image reference".into()));
           }
-          let path = blob_dir.join(&blob_id);
+          let path = resource_dir.join(&resource_id);
           let wire_bytes = byte_count.div_ceil(3).saturating_mul(4);
           if byte_count > crate::utils::model_image::MAX_OUTPUT_BYTES {
             omitted.get_or_insert("single image exceeds size limit");
@@ -174,7 +175,7 @@ pub(super) async fn project_inputs(
               match crate::utils::bounded_file::read(&path, byte_count).await {
                 Ok(bytes) => Some(
                   crate::utils::blocking::cpu(move || {
-                    if bytes.len() != byte_count || blobs::blob_id(&bytes) != blob_id {
+                    if bytes.len() != byte_count || resources::resource_id(&bytes) != resource_id {
                       return Err(Error::Build("stored image integrity mismatch".into()));
                     }
                     let mime = crate::utils::image_format::supported_mime(&bytes)
@@ -195,7 +196,7 @@ pub(super) async fn project_inputs(
                 Err(error) => return Err(Error::Build(format!("read stored image: {error}"))),
               }
             } else {
-              Some(ContentBlock::ImageRef { blob_id, byte_count, mime_type, dimensions })
+              Some(ContentBlock::ImageRef { resource_id, byte_count, mime_type, dimensions })
             }
           };
           (path, image)
@@ -208,7 +209,7 @@ pub(super) async fn project_inputs(
             let bytes = base64::engine::general_purpose::STANDARD
               .decode(data_base64)
               .map_err(|e| e.to_string())?;
-            let id = blobs::blob_id(&bytes);
+            let id = resources::resource_id(&bytes);
             let mut image = None;
             let mut length = 0;
             if omitted.is_none() && remaining > 0 {
@@ -224,7 +225,7 @@ pub(super) async fn project_inputs(
                 } else {
                   ContentBlock::ImageRef {
                     mime_type: prepared.mime.into(),
-                    blob_id: id.clone(),
+                    resource_id: id.clone(),
                     byte_count: bytes.len(),
                     dimensions: Some(prepared.dimensions), // this reference names the original bytes
                   }
@@ -236,13 +237,13 @@ pub(super) async fn project_inputs(
           .await
           .map_err(Error::Build)?;
           remaining -= length;
-          let path = blob_dir.join(&id);
+          let path = resource_dir.join(&id);
           if matches!(projection, InputProjection::Send | InputProjection::SendSuffix(_)) {
-            let directory = blob_dir.to_path_buf();
+            let directory = resource_dir.to_path_buf();
             let db = management.clone();
             let owner_id = owner.to_owned();
             crate::utils::blocking::io(move || {
-              blobs::save_input_bytes(&db, &owner_id, &directory, &bytes)
+              resources::save_input_bytes(&db, &owner_id, &directory, &bytes)
             })
             .await
             .map_err(|e| Error::Build(e.to_string()))?
@@ -282,7 +283,7 @@ pub struct ImageDelivery {
 pub async fn retain_input(
   management: &Arc<ManagementStore>,
   owner: &str,
-  blob_dir: &Path,
+  resource_dir: &Path,
   message: &mut Message,
 ) -> Result<(), Error> {
   if matches!(message, Message::User { metadata, .. } if matches!(metadata["tool_name"].as_str(),Some("perceive"|"view_image")))
@@ -310,15 +311,15 @@ pub async fn retain_input(
       })
       .await
       .map_err(Error::Build)?;
-      let directory = blob_dir.to_path_buf();
+      let directory = resource_dir.to_path_buf();
       let db = management.clone();
       let owner_id = owner.to_owned();
       crate::utils::blocking::io(move || {
-        blobs::save_input_bytes(&db, &owner_id, &directory, &prepared.bytes)
+        resources::save_input_bytes(&db, &owner_id, &directory, &prepared.bytes)
           .map_err(|e| Error::Build(e.to_string()))?;
         Ok::<_, Error>(ContentBlock::ImageRef {
           mime_type: prepared.mime.into(),
-          blob_id: blobs::blob_id(&prepared.bytes),
+          resource_id: resources::resource_id(&prepared.bytes),
           byte_count: prepared.bytes.len(),
           dimensions: Some(prepared.output_dimensions),
         })
@@ -328,17 +329,18 @@ pub async fn retain_input(
     } else {
       block
     };
-    if let ContentBlock::ImageRef { blob_id, .. } = &block {
-      if !blobs::is_blob_id(blob_id) {
+    if let ContentBlock::ImageRef { resource_id, .. } = &block {
+      if !resources::is_resource_id(resource_id) {
         return Err(Error::Build("invalid stored image reference".into()));
       }
-      let directory = blob_dir.to_path_buf();
-      let id = blob_id.clone();
-      let alias =
-        super::error::blocking(move || super::env_aliases::Aliases::open(&directory)?.blob(&id))
-          .await
-          .map_err(|e| Error::Build(e.to_string()))?;
-      let text = format!("Image read and stored at \"$WISH_BLOB_ROOT/{alias}\".");
+      let directory = resource_dir.to_path_buf();
+      let id = resource_id.clone();
+      let alias = super::error::blocking(move || {
+        super::env_aliases::Aliases::open(&directory)?.resource(&id)
+      })
+      .await
+      .map_err(|e| Error::Build(e.to_string()))?;
+      let text = format!("Image read and stored at \"$WISH_RESOURCE_ROOT/{alias}\".");
       if !matches!(retained.last(), Some(ContentBlock::Text { text: previous }) if previous == &text)
       {
         retained.push(ContentBlock::Text { text });
@@ -350,7 +352,7 @@ pub async fn retain_input(
   Ok(())
 }
 
-/// Images remain inspectable by blob reference without duplicating base64 in the JSON response.
+/// Images remain inspectable by resource reference without duplicating base64 in the JSON response.
 pub(super) fn project_message_image_references(message: &mut Value) {
   for role in ["System", "Developer", "User", "Assistant"] {
     let Some(blocks) = message
@@ -363,8 +365,8 @@ pub(super) fn project_message_image_references(message: &mut Value) {
     for block in blocks {
       if let Some(image) = block.get("ImageRef") {
         let mut projected = serde_json::json!({"Image": {
-          "mime_type": image["mime_type"], "image_blob_id": image["blob_id"],
-          "byte_count": image["byte_count"], "data_base64": "[image bytes represented by blob reference]"
+          "mime_type": image["mime_type"], "image_resource_id": image["resource_id"],
+          "byte_count": image["byte_count"], "data_base64": "[image bytes represented by resource reference]"
         }});
         if let Some(size) = image.get("dimensions") {
           projected["Image"]["dimensions"] = size.clone();
@@ -375,12 +377,12 @@ pub(super) fn project_message_image_references(message: &mut Value) {
       let Some(image) = block.get_mut("Image").and_then(Value::as_object_mut) else { continue };
       let Some(Value::String(encoded)) = image.remove("data_base64") else { continue };
       if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&encoded) {
-        image.insert("image_blob_id".into(), Value::String(blobs::blob_id(&bytes)));
+        image.insert("image_resource_id".into(), Value::String(resources::resource_id(&bytes)));
         image.insert("byte_count".into(), serde_json::json!(bytes.len()));
       }
       image.insert(
         "data_base64".into(),
-        Value::String("[image bytes represented by blob reference]".into()),
+        Value::String("[image bytes represented by resource reference]".into()),
       );
     }
   }

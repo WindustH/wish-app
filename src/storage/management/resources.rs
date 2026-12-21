@@ -1,22 +1,22 @@
-//! Session-scoped blob, virtual folder, and bookmark metadata in `management.sqlite`.
-//! Real uploaded/stored file bodies remain on disk at `<data_dir>/blobs/<owner_id>/<blob_id>`.
+//! Session-scoped resource, virtual folder, and bookmark metadata in `management.sqlite`.
+//! Real uploaded/stored file bodies remain on disk at `<data_dir>/resources/<owner_id>/<resource_id>`.
 //! Links and websites live solely in SQLite with no disk sidecars or pseudo-files.
 use super::ManagementStore;
 use crate::storage::{
-  blobs::{
-    WEBSITE_MIME, is_blob_id,
+  repository_error::RepositoryError,
+  resources::{
+    WEBSITE_MIME, is_resource_id,
     library::{BatchOutcome, Entry, Folder, Patch, bookmarks::Bookmark},
   },
-  repository_error::RepositoryError,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
 pub(super) const SCHEMA: &str = "
-  CREATE TABLE IF NOT EXISTS blobs(
+  CREATE TABLE IF NOT EXISTS resources(
     owner_id TEXT NOT NULL,
-    blob_id TEXT NOT NULL,
+    resource_id TEXT NOT NULL,
     kind TEXT NOT NULL CHECK(kind IN ('file','link','website')),
     mime_type TEXT NOT NULL,
     byte_count INTEGER NOT NULL DEFAULT 0,
@@ -29,12 +29,12 @@ pub(super) const SCHEMA: &str = "
     folder_id TEXT,
     modified_at INTEGER NOT NULL DEFAULT 0,
     library_recorded INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY(owner_id, blob_id)
+    PRIMARY KEY(owner_id, resource_id)
   );
-  CREATE TRIGGER IF NOT EXISTS deferred_blob_remove AFTER DELETE ON blobs
-    BEGIN DELETE FROM deferred_cleanup WHERE session=OLD.owner_id AND name=OLD.blob_id; END;
-  CREATE INDEX IF NOT EXISTS blobs_owner_order ON blobs(owner_id, pinned DESC, modified_at DESC, blob_id DESC);
-  CREATE INDEX IF NOT EXISTS blobs_owner_folder ON blobs(owner_id, folder_id);
+  CREATE TRIGGER IF NOT EXISTS deferred_resource_remove AFTER DELETE ON resources
+    BEGIN DELETE FROM deferred_cleanup WHERE session=OLD.owner_id AND name=OLD.resource_id; END;
+  CREATE INDEX IF NOT EXISTS resources_owner_order ON resources(owner_id, pinned DESC, modified_at DESC, resource_id DESC);
+  CREATE INDEX IF NOT EXISTS resources_owner_folder ON resources(owner_id, folder_id);
   CREATE TABLE IF NOT EXISTS library_folders(
     owner_id TEXT NOT NULL,
     id TEXT NOT NULL,
@@ -62,13 +62,13 @@ pub(super) const SCHEMA: &str = "
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum BlobKind {
+pub enum ResourceKind {
   File,
   Link,
   Website,
 }
 
-impl BlobKind {
+impl ResourceKind {
   pub fn as_str(self) -> &'static str {
     match self {
       Self::File => "file",
@@ -79,9 +79,9 @@ impl BlobKind {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct BlobRecord {
-  pub blob_id: String,
-  pub kind: BlobKind,
+pub struct ResourceRecord {
+  pub resource_id: String,
+  pub kind: ResourceKind,
   pub mime_type: String,
   pub byte_count: u64,
   #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -104,7 +104,7 @@ pub struct BlobRecord {
   pub library_recorded: bool,
 }
 
-impl BlobRecord {
+impl ResourceRecord {
   pub fn entry(&self) -> Entry {
     Entry {
       visible: self.visible,
@@ -115,12 +115,12 @@ impl BlobRecord {
   }
 }
 
-/// Complete portable snapshot of one owner's SQLite blob metadata (used by archive export & restore).
+/// Complete portable snapshot of one owner's SQLite resource metadata (used by archive export & restore).
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct OwnerBlobSnapshot {
+pub struct OwnerResourceSnapshot {
   pub version: u8,
   #[serde(default)]
-  pub blobs: Vec<BlobRecord>,
+  pub resources: Vec<ResourceRecord>,
   #[serde(default)]
   pub folders: Vec<Folder>,
   #[serde(default)]
@@ -131,12 +131,12 @@ fn now_ms() -> u64 {
   crate::utils::time::Timestamp::now().0
 }
 
-fn read_blob_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<BlobRecord> {
+fn read_resource_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ResourceRecord> {
   let kind_str: String = row.get(1)?;
   let kind = match kind_str.as_str() {
-    "file" => BlobKind::File,
-    "link" => BlobKind::Link,
-    "website" => BlobKind::Website,
+    "file" => ResourceKind::File,
+    "link" => ResourceKind::Link,
+    "website" => ResourceKind::Website,
     _ => {
       return Err(rusqlite::Error::InvalidColumnType(
         1,
@@ -145,8 +145,8 @@ fn read_blob_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<BlobRecord> {
       ));
     }
   };
-  Ok(BlobRecord {
-    blob_id: row.get(0)?,
+  Ok(ResourceRecord {
+    resource_id: row.get(0)?,
     kind,
     mime_type: row.get(2)?,
     byte_count: row.get::<_, i64>(3)?.max(0) as u64,
@@ -228,7 +228,7 @@ fn check_folder_unique(
 }
 
 pub(super) fn delete_owner_in_tx(tx: &Transaction<'_>, owner: &str) -> rusqlite::Result<()> {
-  tx.execute("DELETE FROM blobs WHERE owner_id=?1", [owner])?;
+  tx.execute("DELETE FROM resources WHERE owner_id=?1", [owner])?;
   tx.execute("DELETE FROM library_folders WHERE owner_id=?1", [owner])?;
   tx.execute("DELETE FROM library_bookmarks WHERE owner_id=?1", [owner])?;
   Ok(())
@@ -237,7 +237,7 @@ pub(super) fn delete_owner_in_tx(tx: &Transaction<'_>, owner: &str) -> rusqlite:
 pub(super) fn insert_snapshot_in_tx(
   tx: &Transaction<'_>,
   owner: &str,
-  snapshot: &OwnerBlobSnapshot,
+  snapshot: &OwnerResourceSnapshot,
 ) -> Result<(), RepositoryError> {
   for folder in &snapshot.folders {
     let aliases = serde_json::to_string(&folder.aliases).map_err(RepositoryError::internal)?;
@@ -246,25 +246,25 @@ pub(super) fn insert_snapshot_in_tx(
       params![owner, folder.id, folder.name, folder.parent, folder.linked_path, aliases],
     )?;
   }
-  for blob in &snapshot.blobs {
+  for resource in &snapshot.resources {
     tx.execute(
-      "INSERT INTO blobs(owner_id,blob_id,kind,mime_type,byte_count,source_path,url,visible,pinned,name,display_name,folder_id,modified_at,library_recorded)
+      "INSERT INTO resources(owner_id,resource_id,kind,mime_type,byte_count,source_path,url,visible,pinned,name,display_name,folder_id,modified_at,library_recorded)
        VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
       params![
         owner,
-        blob.blob_id,
-        blob.kind.as_str(),
-        blob.mime_type,
-        blob.byte_count as i64,
-        blob.source_path,
-        blob.url,
-        i64::from(blob.visible),
-        i64::from(blob.pinned),
-        blob.name,
-        blob.display_name,
-        blob.folder_id,
-        blob.modified_at as i64,
-        i64::from(blob.library_recorded),
+        resource.resource_id,
+        resource.kind.as_str(),
+        resource.mime_type,
+        resource.byte_count as i64,
+        resource.source_path,
+        resource.url,
+        i64::from(resource.visible),
+        i64::from(resource.pinned),
+        resource.name,
+        resource.display_name,
+        resource.folder_id,
+        resource.modified_at as i64,
+        i64::from(resource.library_recorded),
       ],
     )?;
   }
@@ -289,11 +289,11 @@ pub(super) fn insert_snapshot_in_tx(
 }
 
 impl ManagementStore {
-  pub fn has_owner_blobs(&self, owner: &str) -> Result<bool, RepositoryError> {
+  pub fn has_owner_resources(&self, owner: &str) -> Result<bool, RepositoryError> {
     let db = self.lock()?;
     let exists: bool = db.query_row(
       "SELECT EXISTS(
-         SELECT 1 FROM blobs WHERE owner_id=?1
+         SELECT 1 FROM resources WHERE owner_id=?1
          UNION ALL SELECT 1 FROM library_folders WHERE owner_id=?1
          UNION ALL SELECT 1 FROM library_bookmarks WHERE owner_id=?1
        )",
@@ -303,7 +303,7 @@ impl ManagementStore {
     Ok(exists)
   }
 
-  pub fn delete_owner_blobs(&self, owner: &str) -> Result<(), RepositoryError> {
+  pub fn delete_owner_resources(&self, owner: &str) -> Result<(), RepositoryError> {
     let mut db = self.lock()?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     delete_owner_in_tx(&tx, owner)?;
@@ -311,57 +311,60 @@ impl ManagementStore {
     Ok(())
   }
 
-  pub fn blob_exists(&self, owner: &str, blob_id: &str) -> Result<bool, RepositoryError> {
-    if !is_blob_id(blob_id) {
+  pub fn resource_exists(&self, owner: &str, resource_id: &str) -> Result<bool, RepositoryError> {
+    if !is_resource_id(resource_id) {
       return Ok(false);
     }
     let db = self.lock()?;
     let exists: bool = db.query_row(
-      "SELECT EXISTS(SELECT 1 FROM blobs WHERE owner_id=?1 AND blob_id=?2)",
-      params![owner, blob_id],
+      "SELECT EXISTS(SELECT 1 FROM resources WHERE owner_id=?1 AND resource_id=?2)",
+      params![owner, resource_id],
       |r| r.get(0),
     )?;
     Ok(exists)
   }
 
-  pub fn get_blob(
+  pub fn get_resource(
     &self,
     owner: &str,
-    blob_id: &str,
-  ) -> Result<Option<BlobRecord>, RepositoryError> {
-    if !is_blob_id(blob_id) {
+    resource_id: &str,
+  ) -> Result<Option<ResourceRecord>, RepositoryError> {
+    if !is_resource_id(resource_id) {
       return Ok(None);
     }
     let db = self.lock()?;
     Ok(
       db.query_row(
-        "SELECT blob_id,kind,mime_type,byte_count,source_path,url,visible,pinned,name,display_name,folder_id,modified_at,library_recorded
-         FROM blobs WHERE owner_id=?1 AND blob_id=?2",
-        params![owner, blob_id],
-        read_blob_row,
+        "SELECT resource_id,kind,mime_type,byte_count,source_path,url,visible,pinned,name,display_name,folder_id,modified_at,library_recorded
+         FROM resources WHERE owner_id=?1 AND resource_id=?2",
+        params![owner, resource_id],
+        read_resource_row,
       )
       .optional()?,
     )
   }
 
-  pub fn list_owner_blobs(&self, owner: &str) -> Result<Vec<BlobRecord>, RepositoryError> {
+  pub fn list_owner_resources(&self, owner: &str) -> Result<Vec<ResourceRecord>, RepositoryError> {
     let db = self.lock()?;
     let mut stmt = db.prepare(
-      "SELECT blob_id,kind,mime_type,byte_count,source_path,url,visible,pinned,name,display_name,folder_id,modified_at,library_recorded
-       FROM blobs WHERE owner_id=?1 ORDER BY pinned DESC, modified_at DESC, blob_id DESC",
+      "SELECT resource_id,kind,mime_type,byte_count,source_path,url,visible,pinned,name,display_name,folder_id,modified_at,library_recorded
+       FROM resources WHERE owner_id=?1 ORDER BY pinned DESC, modified_at DESC, resource_id DESC",
     )?;
-    let rows = stmt.query_map([owner], read_blob_row)?;
+    let rows = stmt.query_map([owner], read_resource_row)?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
   }
 
-  pub fn owner_blob_snapshot(&self, owner: &str) -> Result<OwnerBlobSnapshot, RepositoryError> {
+  pub fn owner_resource_snapshot(
+    &self,
+    owner: &str,
+  ) -> Result<OwnerResourceSnapshot, RepositoryError> {
     let db = self.lock()?;
-    let blobs = {
+    let resources = {
       let mut stmt = db.prepare(
-        "SELECT blob_id,kind,mime_type,byte_count,source_path,url,visible,pinned,name,display_name,folder_id,modified_at,library_recorded
-         FROM blobs WHERE owner_id=?1 ORDER BY blob_id",
+        "SELECT resource_id,kind,mime_type,byte_count,source_path,url,visible,pinned,name,display_name,folder_id,modified_at,library_recorded
+         FROM resources WHERE owner_id=?1 ORDER BY resource_id",
       )?;
-      let rows = stmt.query_map([owner], read_blob_row)?;
+      let rows = stmt.query_map([owner], read_resource_row)?;
       rows.collect::<rusqlite::Result<Vec<_>>>()?
     };
     let folders: Vec<Folder> = load_folders(&db, owner)?.into_values().collect();
@@ -373,76 +376,76 @@ impl ManagementStore {
       let rows = stmt.query_map([owner], read_bookmark_row)?;
       rows.collect::<rusqlite::Result<Vec<_>>>()?
     };
-    Ok(OwnerBlobSnapshot { version: 1, blobs, folders, bookmarks })
+    Ok(OwnerResourceSnapshot { version: 1, resources, folders, bookmarks })
   }
 
-  pub fn subset_blob_snapshot(
+  pub fn subset_resource_snapshot(
     &self,
     owner: &str,
     ids: &[String],
-  ) -> Result<OwnerBlobSnapshot, RepositoryError> {
+  ) -> Result<OwnerResourceSnapshot, RepositoryError> {
     let db = self.lock()?;
-    let mut blobs = Vec::new();
+    let mut resources = Vec::new();
     let mut stmt = db.prepare(
-      "SELECT blob_id,kind,mime_type,byte_count,source_path,url,visible,pinned,name,display_name,folder_id,modified_at,library_recorded
-       FROM blobs WHERE owner_id=?1 AND blob_id=?2",
+      "SELECT resource_id,kind,mime_type,byte_count,source_path,url,visible,pinned,name,display_name,folder_id,modified_at,library_recorded
+       FROM resources WHERE owner_id=?1 AND resource_id=?2",
     )?;
     for id in ids {
-      if let Some(record) = stmt.query_row(params![owner, id], read_blob_row).optional()? {
-        blobs.push(record);
+      if let Some(record) = stmt.query_row(params![owner, id], read_resource_row).optional()? {
+        resources.push(record);
       }
     }
-    Ok(OwnerBlobSnapshot { version: 1, blobs, folders: Vec::new(), bookmarks: Vec::new() })
+    Ok(OwnerResourceSnapshot { version: 1, resources, folders: Vec::new(), bookmarks: Vec::new() })
   }
 
   /// Register or refresh a real stored file's core metadata without clobbering user Library choices.
-  pub fn upsert_file_blob(
+  pub fn upsert_file_resource(
     &self,
     owner: &str,
-    blob_id: &str,
+    resource_id: &str,
     mime_type: &str,
     byte_count: u64,
   ) -> Result<(), RepositoryError> {
     let now = now_ms() as i64;
     let db = self.lock()?;
     db.execute(
-      "INSERT INTO blobs(owner_id,blob_id,kind,mime_type,byte_count,visible,pinned,modified_at)
+      "INSERT INTO resources(owner_id,resource_id,kind,mime_type,byte_count,visible,pinned,modified_at)
        VALUES(?1,?2,'file',?3,?4,0,0,?5)
-       ON CONFLICT(owner_id,blob_id) DO UPDATE SET
+       ON CONFLICT(owner_id,resource_id) DO UPDATE SET
          kind='file',
          mime_type=excluded.mime_type,
          byte_count=excluded.byte_count,
          source_path=NULL,
          url=NULL,
          modified_at=excluded.modified_at",
-      params![owner, blob_id, mime_type, byte_count as i64, now],
+      params![owner, resource_id, mime_type, byte_count as i64, now],
     )?;
     Ok(())
   }
 
-  /// Register a normalized model input blob only if not already present (never overwrites an upload's visibility/name).
-  pub fn insert_input_blob_if_absent(
+  /// Register a normalized model input resource only if not already present (never overwrites an upload's visibility/name).
+  pub fn insert_input_resource_if_absent(
     &self,
     owner: &str,
-    blob_id: &str,
+    resource_id: &str,
     mime_type: &str,
     byte_count: u64,
   ) -> Result<(), RepositoryError> {
     let now = now_ms() as i64;
     let db = self.lock()?;
     db.execute(
-      "INSERT OR IGNORE INTO blobs(owner_id,blob_id,kind,mime_type,byte_count,visible,pinned,modified_at)
+      "INSERT OR IGNORE INTO resources(owner_id,resource_id,kind,mime_type,byte_count,visible,pinned,modified_at)
        VALUES(?1,?2,'file',?3,?4,0,0,?5)",
-      params![owner, blob_id, mime_type, byte_count as i64, now],
+      params![owner, resource_id, mime_type, byte_count as i64, now],
     )?;
     Ok(())
   }
 
   /// Register or refresh a local file link in SQLite without writing any disk sidecar.
-  pub fn upsert_link_blob(
+  pub fn upsert_link_resource(
     &self,
     owner: &str,
-    blob_id: &str,
+    resource_id: &str,
     source_path: &str,
     mime_type: &str,
     byte_count: u64,
@@ -450,43 +453,43 @@ impl ManagementStore {
     let now = now_ms() as i64;
     let db = self.lock()?;
     db.execute(
-      "INSERT INTO blobs(owner_id,blob_id,kind,mime_type,byte_count,source_path,visible,pinned,modified_at)
+      "INSERT INTO resources(owner_id,resource_id,kind,mime_type,byte_count,source_path,visible,pinned,modified_at)
        VALUES(?1,?2,'link',?3,?4,?5,0,0,?6)
-       ON CONFLICT(owner_id,blob_id) DO UPDATE SET
+       ON CONFLICT(owner_id,resource_id) DO UPDATE SET
          kind='link',
          mime_type=excluded.mime_type,
          byte_count=excluded.byte_count,
          source_path=excluded.source_path,
          url=NULL,
          modified_at=excluded.modified_at",
-      params![owner, blob_id, mime_type, byte_count as i64, source_path, now],
+      params![owner, resource_id, mime_type, byte_count as i64, source_path, now],
     )?;
     Ok(())
   }
 
   /// Register a website resource purely in SQLite (atomically with folder placement and visibility).
-  pub fn create_website_blob(
+  pub fn create_website_resource(
     &self,
     owner: &str,
-    blob_id: &str,
+    resource_id: &str,
     url: &str,
     name: String,
     parent: Option<String>,
-  ) -> Result<BlobRecord, RepositoryError> {
+  ) -> Result<ResourceRecord, RepositoryError> {
     let now = now_ms();
     let mut db = self.lock()?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let folders = load_folders(&tx, owner)?;
     check_folder_parent(&folders, parent.as_deref())?;
     tx.execute(
-      "INSERT INTO blobs(owner_id,blob_id,kind,mime_type,byte_count,url,visible,pinned,name,folder_id,modified_at,library_recorded)
+      "INSERT INTO resources(owner_id,resource_id,kind,mime_type,byte_count,url,visible,pinned,name,folder_id,modified_at,library_recorded)
        VALUES(?1,?2,'website',?3,0,?4,1,0,?5,?6,?7,1)",
-      params![owner, blob_id, WEBSITE_MIME, url, name, parent, now as i64],
+      params![owner, resource_id, WEBSITE_MIME, url, name, parent, now as i64],
     )?;
     tx.commit()?;
-    Ok(BlobRecord {
-      blob_id: blob_id.to_owned(),
-      kind: BlobKind::Website,
+    Ok(ResourceRecord {
+      resource_id: resource_id.to_owned(),
+      kind: ResourceKind::Website,
       mime_type: WEBSITE_MIME.into(),
       byte_count: 0,
       source_path: None,
@@ -501,32 +504,32 @@ impl ManagementStore {
     })
   }
 
-  /// Copy one blob's metadata into another owner (used by cross-session peer message `receive`).
-  pub fn copy_blob_metadata(
+  /// Copy one resource's metadata into another owner (used by cross-session peer message `receive`).
+  pub fn copy_resource_metadata(
     &self,
     source_owner: &str,
     target_owner: &str,
-    blob_id: &str,
-  ) -> Result<Option<BlobRecord>, RepositoryError> {
+    resource_id: &str,
+  ) -> Result<Option<ResourceRecord>, RepositoryError> {
     let mut db = self.lock()?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let Some(record) = tx
       .query_row(
-        "SELECT blob_id,kind,mime_type,byte_count,source_path,url,visible,pinned,name,display_name,folder_id,modified_at,library_recorded
-         FROM blobs WHERE owner_id=?1 AND blob_id=?2",
-        params![source_owner, blob_id],
-        read_blob_row,
+        "SELECT resource_id,kind,mime_type,byte_count,source_path,url,visible,pinned,name,display_name,folder_id,modified_at,library_recorded
+         FROM resources WHERE owner_id=?1 AND resource_id=?2",
+        params![source_owner, resource_id],
+        read_resource_row,
       )
       .optional()?
     else {
       return Ok(None);
     };
     tx.execute(
-      "INSERT OR IGNORE INTO blobs(owner_id,blob_id,kind,mime_type,byte_count,source_path,url,visible,pinned,name,display_name,folder_id,modified_at)
+      "INSERT OR IGNORE INTO resources(owner_id,resource_id,kind,mime_type,byte_count,source_path,url,visible,pinned,name,display_name,folder_id,modified_at)
        VALUES(?1,?2,?3,?4,?5,?6,?7,0,0,?8,?9,NULL,?10)",
       params![
         target_owner,
-        record.blob_id,
+        record.resource_id,
         record.kind.as_str(),
         record.mime_type,
         record.byte_count as i64,
@@ -541,20 +544,20 @@ impl ManagementStore {
     Ok(Some(record))
   }
 
-  /// Fork inherits blobs and virtual folders (never bookmarks, whose history sequences change).
-  pub fn inherit_owner_blobs(
+  /// Fork inherits resources and virtual folders (never bookmarks, whose history sequences change).
+  pub fn inherit_owner_resources(
     &self,
     source_owner: &str,
     target_owner: &str,
-  ) -> Result<Vec<BlobRecord>, RepositoryError> {
+  ) -> Result<Vec<ResourceRecord>, RepositoryError> {
     let mut db = self.lock()?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let blobs = {
+    let resources = {
       let mut stmt = tx.prepare(
-        "SELECT blob_id,kind,mime_type,byte_count,source_path,url,visible,pinned,name,display_name,folder_id,modified_at,library_recorded
-         FROM blobs WHERE owner_id=?1 ORDER BY blob_id",
+        "SELECT resource_id,kind,mime_type,byte_count,source_path,url,visible,pinned,name,display_name,folder_id,modified_at,library_recorded
+         FROM resources WHERE owner_id=?1 ORDER BY resource_id",
       )?;
-      let rows = stmt.query_map([source_owner], read_blob_row)?;
+      let rows = stmt.query_map([source_owner], read_resource_row)?;
       rows.collect::<rusqlite::Result<Vec<_>>>()?
     };
     let folders: Vec<Folder> = load_folders(&tx, source_owner)?.into_values().collect();
@@ -562,10 +565,15 @@ impl ManagementStore {
     insert_snapshot_in_tx(
       &tx,
       target_owner,
-      &OwnerBlobSnapshot { version: 1, blobs: blobs.clone(), folders, bookmarks: Vec::new() },
+      &OwnerResourceSnapshot {
+        version: 1,
+        resources: resources.clone(),
+        folders,
+        bookmarks: Vec::new(),
+      },
     )?;
     tx.commit()?;
-    Ok(blobs)
+    Ok(resources)
   }
 
   /// Publish the new immutable transcript and retire only the visible previous revision.
@@ -577,34 +585,34 @@ impl ManagementStore {
     previous: &str,
     name: Option<String>,
   ) -> Result<(), RepositoryError> {
-    use crate::storage::blobs::SIDE_CHAT_MIME;
+    use crate::storage::resources::SIDE_CHAT_MIME;
     let mut db = self.lock()?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let old = tx.query_row(
-      "SELECT blob_id,kind,mime_type,byte_count,source_path,url,visible,pinned,name,display_name,folder_id,modified_at,library_recorded
-       FROM blobs WHERE owner_id=?1 AND blob_id=?2 AND kind='file' AND mime_type=?3",
-      params![owner, previous, SIDE_CHAT_MIME], read_blob_row,
+      "SELECT resource_id,kind,mime_type,byte_count,source_path,url,visible,pinned,name,display_name,folder_id,modified_at,library_recorded
+       FROM resources WHERE owner_id=?1 AND resource_id=?2 AND kind='file' AND mime_type=?3",
+      params![owner, previous, SIDE_CHAT_MIME], read_resource_row,
     ).optional()?;
     let (visible, pinned, title, display, folder) = old
       .map(|old| (old.visible, old.pinned, old.name, old.display_name, old.folder_id))
       .unwrap_or((true, false, None, None, None));
     let changed = tx.execute(
-      "UPDATE blobs SET visible=?3,pinned=?4,name=?5,display_name=?6,folder_id=?7,library_recorded=1
-       WHERE owner_id=?1 AND blob_id=?2 AND kind='file' AND mime_type=?8 AND library_recorded=0",
+      "UPDATE resources SET visible=?3,pinned=?4,name=?5,display_name=?6,folder_id=?7,library_recorded=1
+       WHERE owner_id=?1 AND resource_id=?2 AND kind='file' AND mime_type=?8 AND library_recorded=0",
       params![owner,id,visible,pinned,title.or(name),display,folder,SIDE_CHAT_MIME],
     )?;
     // A retry after losing the response must not undo later changes to this item.
     if changed == 1 && previous != id {
-      tx.execute("UPDATE blobs SET visible=0,pinned=0,folder_id=NULL WHERE owner_id=?1 AND blob_id=?2 AND kind='file' AND mime_type=?3",params![owner,previous,SIDE_CHAT_MIME])?;
+      tx.execute("UPDATE resources SET visible=0,pinned=0,folder_id=NULL WHERE owner_id=?1 AND resource_id=?2 AND kind='file' AND mime_type=?3",params![owner,previous,SIDE_CHAT_MIME])?;
     }
     tx.commit()?;
     Ok(())
   }
 
-  pub fn record_blob_library(
+  pub fn record_resource_library(
     &self,
     owner: &str,
-    blob_id: &str,
+    resource_id: &str,
     name: Option<String>,
     temporary: bool,
     display_name: Option<String>,
@@ -624,8 +632,8 @@ impl ManagementStore {
     }
     let current = tx
       .query_row(
-        "SELECT visible,name,display_name,folder_id FROM blobs WHERE owner_id=?1 AND blob_id=?2",
-        params![owner, blob_id],
+        "SELECT visible,name,display_name,folder_id FROM resources WHERE owner_id=?1 AND resource_id=?2",
+        params![owner, resource_id],
         |r| {
           Ok(LibraryItem {
             visible: r.get(0)?,
@@ -642,14 +650,14 @@ impl ManagementStore {
     let next_display = current.display_name.or(display_name);
     let next_folder = parent.unwrap_or(current.folder);
     tx.execute(
-      "UPDATE blobs SET visible=?1,name=?2,display_name=?3,folder_id=?4,library_recorded=1 WHERE owner_id=?5 AND blob_id=?6",
-      params![next_visible, next_name, next_display, next_folder, owner, blob_id],
+      "UPDATE resources SET visible=?1,name=?2,display_name=?3,folder_id=?4,library_recorded=1 WHERE owner_id=?5 AND resource_id=?6",
+      params![next_visible, next_name, next_display, next_folder, owner, resource_id],
     )?;
     tx.commit()?;
     Ok(())
   }
 
-  pub fn record_input_blobs(
+  pub fn record_input_resources(
     &self,
     owner: &str,
     additions: BTreeMap<String, Entry>,
@@ -662,7 +670,7 @@ impl ManagementStore {
     for (id, entry) in additions {
       let existing: Option<(i64, Option<String>)> = tx
         .query_row(
-          "SELECT library_recorded,name FROM blobs WHERE owner_id=?1 AND blob_id=?2",
+          "SELECT library_recorded,name FROM resources WHERE owner_id=?1 AND resource_id=?2",
           params![owner, id],
           |r| Ok((r.get(0)?, r.get(1)?)),
         )
@@ -670,12 +678,12 @@ impl ManagementStore {
       if let Some((recorded, cur_name)) = existing {
         if recorded == 0 {
           tx.execute(
-            "UPDATE blobs SET visible=?1, name=COALESCE(name, ?2), library_recorded=1 WHERE owner_id=?3 AND blob_id=?4",
+            "UPDATE resources SET visible=?1, name=COALESCE(name, ?2), library_recorded=1 WHERE owner_id=?3 AND resource_id=?4",
             params![i64::from(entry.visible), entry.name, owner, id],
           )?;
         } else if cur_name.is_none() && entry.name.is_some() {
           tx.execute(
-            "UPDATE blobs SET name=?1 WHERE owner_id=?2 AND blob_id=?3",
+            "UPDATE resources SET name=?1 WHERE owner_id=?2 AND resource_id=?3",
             params![entry.name, owner, id],
           )?;
         }
@@ -685,13 +693,13 @@ impl ManagementStore {
     Ok(())
   }
 
-  pub fn update_blob_library(
+  pub fn update_resource_library(
     &self,
     owner: &str,
-    blob_id: &str,
+    resource_id: &str,
     patch: Patch,
   ) -> Result<Entry, RepositoryError> {
-    if !is_blob_id(blob_id) {
+    if !is_resource_id(resource_id) {
       return Err(RepositoryError::not_found());
     }
     if patch.visible.is_none() && patch.pinned.is_none() && patch.display_name.is_none() {
@@ -700,7 +708,7 @@ impl ManagementStore {
     let display_name = patch
       .display_name
       .as_deref()
-      .map(crate::storage::blobs::library::display_name)
+      .map(crate::storage::resources::library::display_name)
       .transpose()?;
     if patch.visible == Some(false) && patch.pinned == Some(true) {
       return Err(RepositoryError::invalid("a hidden Library item cannot be pinned"));
@@ -709,8 +717,8 @@ impl ManagementStore {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let row = tx
       .query_row(
-        "SELECT visible,pinned,name,display_name FROM blobs WHERE owner_id=?1 AND blob_id=?2",
-        params![owner, blob_id],
+        "SELECT visible,pinned,name,display_name FROM resources WHERE owner_id=?1 AND resource_id=?2",
+        params![owner, resource_id],
         |r| {
           Ok(Entry {
             visible: r.get::<_, i64>(0)? != 0,
@@ -740,14 +748,14 @@ impl ManagementStore {
       }
     }
     tx.execute(
-      "UPDATE blobs SET visible=?1,pinned=?2,display_name=?3,library_recorded=1 WHERE owner_id=?4 AND blob_id=?5",
-      params![i64::from(entry.visible), i64::from(entry.pinned), entry.display_name, owner, blob_id],
+      "UPDATE resources SET visible=?1,pinned=?2,display_name=?3,library_recorded=1 WHERE owner_id=?4 AND resource_id=?5",
+      params![i64::from(entry.visible), i64::from(entry.pinned), entry.display_name, owner, resource_id],
     )?;
     tx.commit()?;
     Ok(entry)
   }
 
-  pub fn update_blob_library_batch(
+  pub fn update_resource_library_batch(
     &self,
     owner: &str,
     ids: &[String],
@@ -759,7 +767,7 @@ impl ManagementStore {
     let display_name = patch
       .display_name
       .as_deref()
-      .map(crate::storage::blobs::library::display_name)
+      .map(crate::storage::resources::library::display_name)
       .transpose()?;
     if patch.visible == Some(false) && patch.pinned == Some(true) {
       return Err(RepositoryError::invalid("a hidden Library item cannot be pinned"));
@@ -769,13 +777,13 @@ impl ManagementStore {
     let mut succeeded = Vec::new();
     let mut failed = Vec::new();
     for id in ids {
-      if !is_blob_id(id) {
+      if !is_resource_id(id) {
         failed.push((id.clone(), RepositoryError::not_found()));
         continue;
       }
       let row = tx
         .query_row(
-          "SELECT visible,pinned,name,display_name FROM blobs WHERE owner_id=?1 AND blob_id=?2",
+          "SELECT visible,pinned,name,display_name FROM resources WHERE owner_id=?1 AND resource_id=?2",
           params![owner, id],
           |r| {
             Ok(Entry {
@@ -807,7 +815,7 @@ impl ManagementStore {
         }
       }
       tx.execute(
-        "UPDATE blobs SET visible=?1,pinned=?2,display_name=?3,library_recorded=1 WHERE owner_id=?4 AND blob_id=?5",
+        "UPDATE resources SET visible=?1,pinned=?2,display_name=?3,library_recorded=1 WHERE owner_id=?4 AND resource_id=?5",
         params![i64::from(entry.visible), i64::from(entry.pinned), entry.display_name, owner, id],
       )?;
       succeeded.push((id.clone(), entry));
@@ -816,41 +824,44 @@ impl ManagementStore {
     Ok((succeeded, failed))
   }
 
-  /// Delete a blob row from SQLite and return the removed record (if any) so the caller can remove
-  /// its disk body when `kind == BlobKind::File`.
-  pub fn delete_blob_row(
+  /// Delete a resource row from SQLite and return the removed record (if any) so the caller can remove
+  /// its disk body when `kind == ResourceKind::File`.
+  pub fn delete_resource_row(
     &self,
     owner: &str,
-    blob_id: &str,
-  ) -> Result<Option<BlobRecord>, RepositoryError> {
-    if !is_blob_id(blob_id) {
+    resource_id: &str,
+  ) -> Result<Option<ResourceRecord>, RepositoryError> {
+    if !is_resource_id(resource_id) {
       return Ok(None);
     }
     let mut db = self.lock()?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let row = tx
       .query_row(
-        "SELECT blob_id,kind,mime_type,byte_count,source_path,url,visible,pinned,name,display_name,folder_id,modified_at,library_recorded
-         FROM blobs WHERE owner_id=?1 AND blob_id=?2",
-        params![owner, blob_id],
-        read_blob_row,
+        "SELECT resource_id,kind,mime_type,byte_count,source_path,url,visible,pinned,name,display_name,folder_id,modified_at,library_recorded
+         FROM resources WHERE owner_id=?1 AND resource_id=?2",
+        params![owner, resource_id],
+        read_resource_row,
       )
       .optional()?;
     if row.is_some() {
-      tx.execute("DELETE FROM blobs WHERE owner_id=?1 AND blob_id=?2", params![owner, blob_id])?;
+      tx.execute(
+        "DELETE FROM resources WHERE owner_id=?1 AND resource_id=?2",
+        params![owner, resource_id],
+      )?;
     }
     tx.commit()?;
     Ok(row)
   }
 
-  pub fn delete_blob_rows(&self, owner: &str, ids: &[String]) -> Result<(), RepositoryError> {
+  pub fn delete_resource_rows(&self, owner: &str, ids: &[String]) -> Result<(), RepositoryError> {
     if ids.is_empty() {
       return Ok(());
     }
     let mut db = self.lock()?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     for id in ids {
-      tx.execute("DELETE FROM blobs WHERE owner_id=?1 AND blob_id=?2", params![owner, id])?;
+      tx.execute("DELETE FROM resources WHERE owner_id=?1 AND resource_id=?2", params![owner, id])?;
     }
     tx.commit()?;
     Ok(())
@@ -980,9 +991,9 @@ impl ManagementStore {
           return Err(RepositoryError::invalid("duplicate folder names"));
         }
       } else {
-        let exists: bool = is_blob_id(id)
+        let exists: bool = is_resource_id(id)
           && tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM blobs WHERE owner_id=?1 AND blob_id=?2)",
+            "SELECT EXISTS(SELECT 1 FROM resources WHERE owner_id=?1 AND resource_id=?2)",
             params![owner, id],
             |r| r.get(0),
           )?;
@@ -999,7 +1010,7 @@ impl ManagementStore {
         )?;
       } else {
         tx.execute(
-          "UPDATE blobs SET folder_id=?1 WHERE owner_id=?2 AND blob_id=?3",
+          "UPDATE resources SET folder_id=?1 WHERE owner_id=?2 AND resource_id=?3",
           params![folder_target, owner, id],
         )?;
       }
@@ -1016,12 +1027,12 @@ impl ManagementStore {
       return Err(RepositoryError::not_found());
     }
     let has_child_folder = folders.values().any(|f| f.parent.as_deref() == Some(id));
-    let has_child_blob: bool = tx.query_row(
-      "SELECT EXISTS(SELECT 1 FROM blobs WHERE owner_id=?1 AND folder_id=?2)",
+    let has_child_resource: bool = tx.query_row(
+      "SELECT EXISTS(SELECT 1 FROM resources WHERE owner_id=?1 AND folder_id=?2)",
       params![owner, id],
       |r| r.get(0),
     )?;
-    if has_child_folder || has_child_blob {
+    if has_child_folder || has_child_resource {
       return Err(RepositoryError::invalid("move the folder's contents before deleting it"));
     }
     tx.execute("DELETE FROM library_folders WHERE owner_id=?1 AND id=?2", params![owner, id])?;
@@ -1035,7 +1046,7 @@ impl ManagementStore {
     folder_id: &str,
     relative: &str,
     name: String,
-    linked_blob_id: Option<&str>,
+    linked_resource_id: Option<&str>,
   ) -> Result<(), RepositoryError> {
     let mut db = self.lock()?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1058,17 +1069,17 @@ impl ManagementStore {
       "UPDATE library_folders SET aliases=?1 WHERE owner_id=?2 AND id=?3",
       params![aliases_json, owner, folder_id],
     )?;
-    if let Some(blob_id) = linked_blob_id {
+    if let Some(resource_id) = linked_resource_id {
       tx.execute(
-        "UPDATE blobs SET display_name=?1 WHERE owner_id=?2 AND blob_id=?3",
-        params![name, owner, blob_id],
+        "UPDATE resources SET display_name=?1 WHERE owner_id=?2 AND resource_id=?3",
+        params![name, owner, resource_id],
       )?;
     }
     tx.commit()?;
     Ok(())
   }
 
-  pub fn blob_display_names(
+  pub fn resource_display_names(
     &self,
     owner: &str,
     ids: &[String],
@@ -1078,7 +1089,7 @@ impl ManagementStore {
     }
     let db = self.lock()?;
     let mut stmt = db.prepare(
-      "SELECT display_name FROM blobs WHERE owner_id=?1 AND blob_id=?2 AND display_name IS NOT NULL",
+      "SELECT display_name FROM resources WHERE owner_id=?1 AND resource_id=?2 AND display_name IS NOT NULL",
     )?;
     let mut out = BTreeMap::new();
     for id in ids {

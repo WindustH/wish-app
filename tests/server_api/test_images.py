@@ -31,11 +31,11 @@ class ImagesTests(ServerTestCase):
         png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC")
         attachments = []
         for index in range(3):
-            req = urllib.request.Request(f"http://127.0.0.1:{self.port}/api/sessions/{sid}/blobs", data=png + bytes([index]),
-                headers={"Authorization": "Bearer test-secret", "X-Wish-Api-Contract": "5", "Content-Type": "application/octet-stream"}, method="POST")
+            req = urllib.request.Request(f"http://127.0.0.1:{self.port}/api/sessions/{sid}/resources", data=png + bytes([index]),
+                headers={"Authorization": "Bearer test-secret", "X-Wish-Api-Contract": "6", "Content-Type": "application/octet-stream"}, method="POST")
             with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req) as response:
-                blob = json.load(response)
-            attachments.append({"id": blob["id"], "kind": "image", "name": f"{index}.png", "placeholder": f"<image-{blob['id']}>"})
+                resource = json.load(response)
+            attachments.append({"id": resource["id"], "kind": "image", "name": f"{index}.png", "placeholder": f"<image-{resource['id']}>"})
         text = f"text1{attachments[0]['placeholder']}text2 text3{attachments[1]['placeholder']}{attachments[2]['placeholder']}text4"
         result = self.api("POST", f"/api/sessions/{sid}/input", {"text": text, "attachments": attachments}, expected=202)
         entry = self.api("GET", f"/api/sessions/{sid}/entries?start={result['entry']}&limit=1")["items"][0]["message"]["User"]
@@ -61,20 +61,20 @@ class ImagesTests(ServerTestCase):
 
     def test_inline_file_reference_preserves_order_and_checks_digest(self):
         sid = self.create()
-        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/api/sessions/{sid}/blobs", data=b"file bytes",
-            headers={"Authorization": "Bearer test-secret", "X-Wish-Api-Contract": "5", "Content-Type": "application/octet-stream"}, method="POST")
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/api/sessions/{sid}/resources", data=b"file bytes",
+            headers={"Authorization": "Bearer test-secret", "X-Wish-Api-Contract": "6", "Content-Type": "application/octet-stream"}, method="POST")
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req) as response:
-            blob = json.load(response)
-        attachment = {"id": blob["id"], "kind": "file", "name": "test.txt", "placeholder": f"<file-{blob['id']}>"}
+            resource = json.load(response)
+        attachment = {"id": resource["id"], "kind": "file", "name": "test.txt", "placeholder": f"<file-{resource['id']}>"}
         text = f"before{attachment['placeholder']}after"
         result = self.api("POST", f"/api/sessions/{sid}/input", {"text": text, "attachments": [attachment]}, expected=202)
         entry = self.api("GET", f"/api/sessions/{sid}/entries?start={result['entry']}&limit=1")["items"][0]["message"]["User"]
         blocks = [block["Text"]["text"] for block in entry["content"]]
         self.assertEqual(blocks[0], "before")
         self.assertEqual(blocks[2], "after")
-        self.assertIn("[File $WISH_BLOB_ID_0]", blocks[1])
-        self.assertNotIn(blob['id'], blocks[1])
-        self.assertIn(f"[File {blob['id']}]", self.expand_model_text(sid, blocks[1]))
+        self.assertIn("[File $WISH_RESOURCE_ID_0]", blocks[1])
+        self.assertNotIn(resource['id'], blocks[1])
+        self.assertIn(f"[File {resource['id']}]", self.expand_model_text(sid, blocks[1]))
         self.assertIn("test.txt", blocks[1])
         self.assertEqual([part["type"] for part in entry["metadata"]["input_parts"]], ["text", "attachment", "text"])
         attachment["placeholder"] = "<file-" + "0" * 64 + ">"
@@ -82,16 +82,16 @@ class ImagesTests(ServerTestCase):
 
     def test_session_scoped_attachment(self):
         sid = self.create()
-        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/api/sessions/{sid}/blobs", data=b"file bytes",
-            headers={"Authorization": "Bearer test-secret", "X-Wish-Api-Contract": "5", "Content-Type": "application/octet-stream"}, method="POST")
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/api/sessions/{sid}/resources", data=b"file bytes",
+            headers={"Authorization": "Bearer test-secret", "X-Wish-Api-Contract": "6", "Content-Type": "application/octet-stream"}, method="POST")
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req) as response:
-            blob = json.load(response)
-        meta = self.api("GET", f"/api/sessions/{sid}/blobs/{blob['id']}/meta")
+            resource = json.load(response)
+        meta = self.api("GET", f"/api/sessions/{sid}/resources/{resource['id']}/meta")
         self.assertEqual(meta["byte_count"], len(b"file bytes"))
         self.assertNotIn("path", meta)
         other = self.create()
-        self.api("POST", f"/api/sessions/{other}/input", {"text": "file", "attachments": [{"id": blob["id"], "kind": "file", "name": "test.txt"}]}, expected=404)
-        result = self.api("POST", f"/api/sessions/{sid}/input", {"text": "file", "attachments": [{"id": blob["id"], "kind": "file", "name": "test.txt"}]}, expected=202)
+        self.api("POST", f"/api/sessions/{other}/input", {"text": "file", "attachments": [{"id": resource["id"], "kind": "file", "name": "test.txt"}]}, expected=404)
+        result = self.api("POST", f"/api/sessions/{sid}/input", {"text": "file", "attachments": [{"id": resource["id"], "kind": "file", "name": "test.txt"}]}, expected=202)
         entry = self.api("GET", f"/api/sessions/{sid}/entries?start={result['entry']}&limit=1")["items"][0]["message"]["User"]
         self.assertEqual(entry["metadata"]["attachments"][0]["byte_count"], len(b"file bytes"))
         for _ in range(200):
@@ -123,7 +123,7 @@ class ImagesTests(ServerTestCase):
         self.assertEqual(images[0][1]["image_url"]["url"], "data:image/png;base64," + base64.b64encode(data).decode())
         self.assertEqual(messages[results[0]]["content"], "")
         self.assertNotIn("Image read and stored at", json.dumps(messages))
-        self.assertNotIn(str(self.root / "data" / "blobs"), json.dumps(messages))
+        self.assertNotIn(str(self.root / "data" / "resources"), json.dumps(messages))
         self.assertTrue(messages[results[1]]["content"].startswith("Failed:"))
         entries = self.api("GET", f"/api/sessions/{sid}/entries")["items"]
         success = next(entry["message"]["ToolResult"]["content"] for entry in entries
@@ -133,7 +133,7 @@ class ImagesTests(ServerTestCase):
         self.stop(); self.start()
         self.assertIn(hashlib.sha256(data).hexdigest(), json.dumps(self.api("GET", f"/api/sessions/{sid}/history")))
 
-    def test_perceive_image_expands_blob_aliases_for_normalized_and_linked_files(self):
+    def test_perceive_image_expands_resource_aliases_for_normalized_and_linked_files(self):
         encoded = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
         source = self.root / "linked.png"
         source.write_bytes(base64.b64decode(encoded))
@@ -142,13 +142,13 @@ class ImagesTests(ServerTestCase):
                 sid = self.create(model="image", shell=True)
                 path = f"/api/sessions/{sid}"
                 if linked:
-                    self.api("POST", path + "/blobs/link", {"path":str(source)})
+                    self.api("POST", path + "/resources/link", {"path":str(source)})
                     self.enqueue(sid)
                 else:
                     self.api("POST", path + "/messages", {"User":{"content":[{"Image":{
                         "mime_type":"image/png", "data_base64":encoded}}]}}, 201)
                 env = self.api("GET", path + "/environment")
-                self.upstream.image_path = "$WISH_BLOB_ROOT/${WISH_BLOB_ID_0}"
+                self.upstream.image_path = "$WISH_RESOURCE_ROOT/${WISH_RESOURCE_ID_0}"
                 self.api("POST", path + "/run", expected=202)
                 state = self.wait_finished(sid, drain_queue=True)
                 self.assertEqual(state["status"]["last_operation"]["outcome"], "Completed")
@@ -157,10 +157,10 @@ class ImagesTests(ServerTestCase):
                 entries = self.api("GET", path + "/entries")["items"]
                 success = next(e["message"]["ToolResult"]["content"] for e in entries
                     if e["message"].get("ToolResult",{}).get("content",{}).get("status") == "success")
-                expected = str(source) if linked else str(Path(env["WISH_BLOB_ROOT"]) / env["WISH_BLOB_ID_0"])
+                expected = str(source) if linked else str(Path(env["WISH_RESOURCE_ROOT"]) / env["WISH_RESOURCE_ID_0"])
                 self.assertEqual(success["output"]["path"], expected)
 
-    def test_perceive_image_omission_uses_original_path_without_blob_notice(self):
+    def test_perceive_image_omission_uses_original_path_without_resource_notice(self):
         data = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC")
         image = self.root / "sample.png"
         image.write_bytes(data)
@@ -175,7 +175,7 @@ class ImagesTests(ServerTestCase):
         messages = self.upstream.requests[-1]["messages"]
         wire = json.dumps(messages)
         self.assertNotIn("image_url", wire)
-        self.assertNotIn(str(self.root / "data" / "blobs"), wire)
+        self.assertNotIn(str(self.root / "data" / "resources"), wire)
         self.assertNotIn("Image read and stored at", wire)
         explanation = next(m["content"] for m in messages if m["role"] in ["system", "developer"] and "not included:" in str(m["content"]))
         self.assertIn(str(image), str(explanation))
@@ -228,7 +228,7 @@ class ImagesTests(ServerTestCase):
             if model != "bad-image":
                 self.assertIn("Not included:", json.dumps(image_notes))
             self.assertIn(hashlib.sha256(base64.b64decode(encoded)).hexdigest(), json.dumps(self.api("GET", f"/api/sessions/{sid}/entries")))
-            self.assertTrue(any((self.root / "data" / "blobs" / sid).iterdir()))
+            self.assertTrue(any((self.root / "data" / "resources" / sid).iterdir()))
 
     def test_image_delivery_history_is_per_image_and_survives_restart(self):
         import struct

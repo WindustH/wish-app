@@ -66,7 +66,7 @@ class SendProviderSelectionTests(ServerTestCase):
         attachment = b"synthetic draft content\n"
         digest = hashlib.sha256(attachment).hexdigest()
         upload = self.operator_request(
-            "POST", f"/api/session-drafts/{request_id}/blobs", data=attachment,
+            "POST", f"/api/session-drafts/{request_id}/resources", data=attachment,
             headers={"Authorization": "Bearer test-secret", "Content-Type": "application/octet-stream"},
         )
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(upload, timeout=5) as response:
@@ -89,7 +89,7 @@ class SendProviderSelectionTests(ServerTestCase):
         accepted = self.api("POST", "/api/sessions", input_body, expected=201)
         self.assertEqual(accepted["session"]["id"], request_id)
         self.wait_finished(request_id, drain_queue=True)
-        self.assertEqual((self.root / "data" / "blobs" / request_id / digest).read_bytes(), attachment)
+        self.assertEqual((self.root / "data" / "resources" / request_id / digest).read_bytes(), attachment)
         replay = self.api("POST", "/api/sessions", input_body, expected=201)
         self.assertEqual(replay["first_input_entry"], accepted["first_input_entry"])
         users = [e["message"]["User"] for e in self.api("GET", path + "/entries")["items"] if "User" in e["message"]]

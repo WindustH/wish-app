@@ -27,7 +27,7 @@ pub async fn execute(
         capability,
         Capability::ExtensionDiscovery
           | Capability::Browser
-          | Capability::Blob
+          | Capability::Library
           | Capability::History
           | Capability::WebFetch
           | Capability::WebSearch
@@ -68,8 +68,8 @@ pub async fn execute(
     ToolCall { call_id: uuid::Uuid::new_v4().to_string(), name: specification.name, arguments };
   slot.check_admission()?;
   // Independent extension commands can write media or fetch captures without a model run.
-  // Browser launches take their lease at the instance registry; blob commands use publication.
-  let _admission = (!matches!(capability, Capability::Browser | Capability::Blob))
+  // Browser launches take their lease at the instance registry; resource commands use publication.
+  let _admission = (!matches!(capability, Capability::Browser | Capability::Library))
     .then(|| slot.admit())
     .transpose()?;
   slot.tools.resolve_command(&mut call).map_err(ApplicationError::invalid)?;

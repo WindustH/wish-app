@@ -2,19 +2,19 @@
 
 [Wish Web](https://github.com/WindustH/wish-web) uses HTTP JSON and SSE operator routes under `/api`. The authenticated discovery endpoint is `GET /api/version`; scoped shell routes keep their `/api` paths. `/health`, `/version`, and static web assets sit outside `/api`.
 
-## Operator pairing (contract 5)
+## Operator pairing (contract 6)
 
-Discover the protocol with `GET /api/version` (authenticate normally; no contract header needed). Check the integer `api_contract: 5` before operating. Send exactly one `X-Wish-Api-Contract: 5` header on each operator request, including streams, uploads and ticket issuance. A missing, duplicate or incorrect contract returns `409` / `client.api_contract_mismatch` after authentication. URLs stay under `/api/` regardless of contract; do not retry failed writes at alternative paths.
+Discover the protocol with `GET /api/version` (authenticate normally; no contract header needed). Check the integer `api_contract: 6` before operating. Send exactly one `X-Wish-Api-Contract: 6` header on each operator request, including streams, uploads and ticket issuance. A missing, duplicate or incorrect contract returns `409` / `client.api_contract_mismatch` after authentication. URLs stay under `/api/` regardless of contract; do not retry failed writes at alternative paths.
 
-Contract 5 adds `perceive` and explicit native file attachments. An authenticated contract-4 client receives `409` with `error.details.expected: 5`; pair Web and native clients with Core. The retired generation/transcription endpoints remain unavailable. Both first and queued input accept `perceive: true` on a `kind: "file"` attachment. Omit it for ordinary path references. See [native inputs](native-inputs.md).
+Contract 6 uses `library` for tool access and `resources` for session content. A contract-5 client receives `409` with `error.details.expected: 6`; pair Web and native clients with Core. The retired generation/transcription endpoints remain unavailable. Both first and queued input accept `perceive: true` on a `kind: "file"` attachment. Omit it for ordinary path references. See [native inputs](native-inputs.md).
 
 ```sh
 # Use your own trusted origin and configured operator token. Omit Authorization for tokenless loopback Core.
 curl -H 'Authorization: Bearer <operator-token>' https://wish.example/api/version
-curl -H 'X-Wish-Api-Contract: 5' -H 'Authorization: Bearer <operator-token>' https://wish.example/api/status
+curl -H 'X-Wish-Api-Contract: 6' -H 'Authorization: Bearer <operator-token>' https://wish.example/api/status
 ```
 
-`GET /health`, bare `GET /version`, and CORS preflights keep their existing probe behavior; they do not establish pairing. CLI calls using a verified **session** bearer continue to use `/api/sessions/{id}/commands/{name}`, `/task`, `/mcp/*`, `/skills*`, and `/peers*`. Session-scope authorization still applies; in particular `/parent` and `/archive` are exempt only when the caller is a verified bridge actor rather than an operator. A verified short-lived download grant can independently authorize exact `GET`/`HEAD` for its blob, archive download or export; unsigned reads require the operator path and header. Tokenless instances issue these grants too, and restart invalidates them. Browser/terminal WebSocket upgrades use their scoped single-use tickets instead of custom headers on the upgrade request. Preview origins retain their existing preview authorization. None of these exceptions grants operator access.
+`GET /health`, bare `GET /version`, and CORS preflights keep their existing probe behavior; they do not establish pairing. CLI calls using a verified **session** bearer continue to use `/api/sessions/{id}/commands/{name}`, `/task`, `/mcp/*`, `/skills*`, and `/peers*`. Session-scope authorization still applies; in particular `/parent` and `/archive` are exempt only when the caller is a verified bridge actor rather than an operator. A verified short-lived download grant can independently authorize exact `GET`/`HEAD` for its resource, archive download or export; unsigned reads require the operator path and header. Tokenless instances issue these grants too, and restart invalidates them. Browser/terminal WebSocket upgrades use their scoped single-use tickets instead of custom headers on the upgrade request. Preview origins retain their existing preview authorization. None of these exceptions grants operator access.
 
 
 ## API domains and trust boundaries
@@ -50,7 +50,7 @@ Only the listed actions on that exact `/api/sessions/{id}` are allowed:
 
 #### Steering and correlating a live run
 
-Use one grant per credential/session pair. For a bidirectional client use `"allow":["input","steer","current_run"]`; for send-only queue delivery use just `input`. The nonblank `name` (up to 256 UTF-8 bytes) is a display label, not a principal. Use distinct credentials even for clients sharing a session. Matching grants are not merged; ambiguous duplicate action grants fail closed. Example with the same bearer and `X-Wish-Api-Contract: 5` on both calls:
+Use one grant per credential/session pair. For a bidirectional client use `"allow":["input","steer","current_run"]`; for send-only queue delivery use just `input`. The nonblank `name` (up to 256 UTF-8 bytes) is a display label, not a principal. Use distinct credentials even for clients sharing a session. Matching grants are not merged; ambiguous duplicate action grants fail closed. Example with the same bearer and `X-Wish-Api-Contract: 6` on both calls:
 
 ```http
 POST /api/sessions/{id}/input
@@ -74,7 +74,7 @@ Content-Type: application/json
 
 - **Authentication**: When `bearer_token_env` is configured, `/api/*` requires `Authorization: Bearer <token>` (`401` otherwise). Per-session shell bridge routes (`commands`, `task`, `mcp`, `skills`, `peers`) accept only the caller's ephemeral `$WISH_SESSION_TOKEN`. The two session mutations below, `POST .../parent` and `POST .../archive`, also accept a verified session bearer with narrower permissions. Because browser `EventSource` cannot send headers, read SSE using `fetch` (or inject the header in a proxy).
 - **CORS & Host checks**: Token-protected servers send `Access-Control-Allow-Origin: *` for cross-origin clients. Servers without a token omit CORS, restrict `Host` to loopback / `listen` / `allowed_hosts` (`421`), and block cross-origin state mutations (`403`).
-- **Payload limits**: JSON bodies reject unknown fields on validated payloads and cap at **32 MiB** (`413`). Raw blob uploads (`/api/sessions/{id}/blobs` and `/api/session-drafts/{id}/blobs`) stream to disk up to **1 GiB**.
+- **Payload limits**: JSON bodies reject unknown fields on validated payloads and cap at **32 MiB** (`413`). Raw resource uploads (`/api/sessions/{id}/resources` and `/api/session-drafts/{id}/resources`) stream to disk up to **1 GiB**.
 - **Engine JSON & timestamps**: Messages use externally tagged enums (`{"User": {"content": [{"Text": {"text": "Hello"}}]}}`). Timestamps are Unix milliseconds; unreported token counts are `null`.
 - **Pagination & concurrency**: Offset endpoints use `?start=0&limit=50` (`{"start", "items", "next"}`); history uses opaque cursors. Config saves check `revision`; `PATCH /api/sessions/{id}` checks `If-Match: <revision>` (`409` on conflict).
 - **Errors**: Wish application failures return `{"error":{"code":"request.conflict","message":"…","details":null}}`. Branch on the stable `code`, not on the diagnostic `message` or on a status alone. `details` may contain a structured object; upstream details do not include raw responses or transport diagnostics. HTTP status codes still apply. Framework or intermediary responses need not use this JSON envelope.
@@ -124,7 +124,7 @@ Content-Type: application/json
 | `POST` | `/api/archives/{id}/download-grant` | Issue a download URL valid for this ZIP for 15 minutes. |
 | `DELETE` | `/api/archives/{id}` | Permanently remove this package. |
 
-Exports accept an optional JSON object with `include_blobs`, `include_shell` and `include_transcript`. All three default to true. A temporary download expires after 30 minutes or a server restart. Temporary exports share a limit of 16 files and 4 GiB. Older downloads can expire earlier when that limit is reached. Keep the signed URL private. Up to two packages can be built concurrently. Exports leave the source session, terminal and browser open.
+Exports accept an optional JSON object with `include_resources`, `include_shell` and `include_transcript`. All three default to true. A temporary download expires after 30 minutes or a server restart. Temporary exports share a limit of 16 files and 4 GiB. Older downloads can expire earlier when that limit is reached. Keep the signed URL private. Up to two packages can be built concurrently. Exports leave the source session, terminal and browser open.
 
 `POST /api/storage/prune` accepts `attachments_only: true` instead of `archive: true` to remove only hidden attachments referenced exclusively by eligible old history. `sessions`, `before` (Unix milliseconds) and `dry_run` work as for history cleanup. Messages, search, events, command output, Library-visible files and in-use attachments stay intact; old links to removed files will stop working. This mode reports zero history bytes and omits `database`. Clients can check `supports_attachments_only: true` on a regular dry run before offering this mode.
 
@@ -176,7 +176,7 @@ A folder archive uses `kind: "folder"`. Its `folders.json` contains the root ID,
 | `GET`, `POST`, `PATCH`, `DELETE` | `/api/folders`, `/api/folders/{id}` | Manage session folders. Deleting a folder permanently removes all nested folders and sessions |
 | `GET`, `POST` | `/api/folders/{id}/preview`, `/api/folders/{id}/archive` | Preview recursive counts or archive the whole tree in one ZIP. Pass the preview revision as `?revision=…` when archiving or deleting. A changed tree or busy member returns 409. Successful mutations return `subfolders`, `session_ids` and the optional `archive` record |
 | `POST` | `/api/sessions/{id}/fork`, `/generate-name` | Fork active context; suggest title (`first_message` or `context`) |
-| `GET` | `/api/sessions/{id}/environment` | Public `$WISH_*` aliases (`WISH_BLOB_ROOT`, `WISH_TMPDIR`, `WISH_BLOB_ID_*`, `WISH_SESSION_ID_*`) |
+| `GET` | `/api/sessions/{id}/environment` | Public `$WISH_*` aliases (`WISH_RESOURCE_ROOT`, `WISH_TMPDIR`, `WISH_RESOURCE_ID_*`, `WISH_SESSION_ID_*`) |
 | `PUT` | `/api/sessions/{id}/config`, `/metadata`, `/cwd`, `/shell`, `/tools` | Update session config, metadata, cwd, shell, or capability delivery |
 | `POST` | `/api/sessions/{id}/input`, `/messages`, `/run`, `/interrupt`, `/compact` | Enqueue input, run, stop, or compact |
 | `POST`, `GET` | `/api/sessions/{id}/context/clear`, `/context/inspect` | Reset context keeping fixed instructions; inspect projected request |
@@ -185,14 +185,14 @@ A folder archive uses `kind: "folder"`. Its `folders.json` contains the root ID,
 | `GET` | `/api/sessions/{id}/events` | Session event stream (SSE) |
 | `GET`, `POST` | `/api/sessions/{id}/tasks`, `/tasks/background-shell` | List/control shell tasks or release foreground shell tasks |
 
-### History, Blobs, Usage & Bridge
+### History, Resources, Usage & Bridge
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET`, `POST` | `/api/sessions/{id}/history`, `/history/query`, `/history/replies`, `/history/search`, `/history/{sequence}` | Timeline, filtered queries, reply backlinks, FTS5/substring search |
 | `GET` | `/api/sessions/{id}/entries`, `/queue`, `/generations`, `/generations/{g}/entries`, `/generations/{g}/structure`, `/calls` | Raw engine records and generation structure |
-| `POST`, `GET`, `DELETE`, `PATCH` | `/api/session-drafts/{id}/blobs`, `/api/sessions/{id}/blobs{,/link,/{b},/{b}/meta,/{b}/library}` | Stream upload, link local paths, download (range-capable), pin/hide, delete |
-| `POST` | `/api/sessions/{id}/blobs/{b}/website` | Issue an isolated preview grant. `{}` opens a plain frame. An operator may supply `client_script` (inline JS, up to 32 KiB, no closing script tag) to customize that grant's frame. It runs only in the preview origin, after the secret URL is cleared and before the inner iframe navigates. Treat the frame as untrusted; never include credentials. |
-| `GET`, `POST` | `/api/sessions/{id}/blobs/{b}/image`, `/pdf`, `/pdf/page`, `/playback` | WebP previews (`width=384|768|1536`), PDF info/native page extraction, signed playback URL |
+| `POST`, `GET`, `DELETE`, `PATCH` | `/api/session-drafts/{id}/resources`, `/api/sessions/{id}/resources{,/link,/{b},/{b}/meta,/{b}/library}` | Stream upload, link local paths, download (range-capable), pin/hide, delete |
+| `POST` | `/api/sessions/{id}/resources/{b}/website` | Issue an isolated preview grant. `{}` opens a plain frame. An operator may supply `client_script` (inline JS, up to 32 KiB, no closing script tag) to customize that grant's frame. It runs only in the preview origin, after the secret URL is cleared and before the inner iframe navigates. Treat the frame as untrusted; never include credentials. |
+| `GET`, `POST` | `/api/sessions/{id}/resources/{b}/image`, `/pdf`, `/pdf/page`, `/playback` | WebP previews (`width=384|768|1536`), PDF info/native page extraction, signed playback URL |
 | `POST`, `PATCH`, `DELETE` | `/api/sessions/{id}/library/{folders,folders/{f},move,cleanup}` | Library folders, atomic moves, and safe cleanup |
 | `GET` | `/api/usage`, `/usage/series`, `/usage/daily` (and `/sessions/{id}/usage*`) | Usage totals, speed samples, and daily heatmap buckets |
 | `GET`, `POST`, `PATCH`, `DELETE` | `/api/sessions/{id}/{commands/{name},task,mcp/*,skills*,peers*}` | Shell bridge endpoints (authenticated via `$WISH_SESSION_TOKEN`) |
@@ -214,13 +214,13 @@ A folder archive uses `kind: "folder"`. Its `folders.json` contains the root ID,
 }
 ```
 
-To create a session and send an initial prompt atomically—especially with large attachments—generate a client UUID `request_id`, upload files via `POST /api/session-drafts/{request_id}/blobs`, and pass `first_input` inside `POST /api/sessions`:
+To create a session and send an initial prompt atomically—especially with large attachments—generate a client UUID `request_id`, upload files via `POST /api/session-drafts/{request_id}/resources`, and pass `first_input` inside `POST /api/sessions`:
 
 ```json
 "first_input": {
   "request_id": "b15605df-64a4-4e3e-aef4-c6b6a7e23b26",
   "text": "Review this screenshot",
-  "attachments": [{ "id": "<blob_id>", "kind": "image", "name": "screen.png" }]
+  "attachments": [{ "id": "<resource_id>", "kind": "image", "name": "screen.png" }]
 }
 ```
 
@@ -387,10 +387,10 @@ Client binary frames contain raw input bytes (maximum 32 KiB). Text controls are
 
 ### Library links, bookmarks, previews, and cleanup
 
-- `POST /api/sessions/{id}/library/link` accepts `{"path": "/absolute/file-or-folder", "parent": null}` and detects the path type. It returns `{"kind":"file","blob":...}` or `{"kind":"folder","folder":...}`. Files become visible in the selected virtual Library folder; folder links let you browse their live children without importing the tree. Repeated links preserve display names and reuse the same folder link within the same parent. Clients can submit mixed batches one path at a time and retry only failures. The file-only `/blobs/link` and folder-only `/library/folders/link` endpoints remain available.
+- `POST /api/sessions/{id}/library/link` accepts `{"path": "/absolute/file-or-folder", "parent": null}` and detects the path type. It returns `{"kind":"file","resource":...}` or `{"kind":"folder","folder":...}`. Files become visible in the selected virtual Library folder; folder links let you browse their live children without importing the tree. Repeated links preserve display names and reuse the same folder link within the same parent. Clients can submit mixed batches one path at a time and retry only failures. The file-only `/resources/link` and folder-only `/library/folders/link` endpoints remain available.
 
-- `POST /api/sessions/{id}/blobs` writes content-addressed blobs by SHA-256 (`?name=...&temporary=false`); `POST /api/sessions/{id}/blobs/link` registers `{"path": "/abs/path", "temporary": false}` without copying bytes.
-- `PATCH /api/sessions/{id}/blobs/{blob}/library` accepts `display_name` alongside `visible` and `pinned`. Display names do not change blob IDs, source paths, original filenames or contents; repeated uploads/links preserve them.
+- `POST /api/sessions/{id}/resources` writes content-addressed resources by SHA-256 (`?name=...&temporary=false`); `POST /api/sessions/{id}/resources/link` registers `{"path": "/abs/path", "temporary": false}` without copying bytes.
+- `PATCH /api/sessions/{id}/resources/{resource}/library` accepts `display_name` alongside `visible` and `pinned`. Display names do not change resource IDs, source paths, original filenames or contents; repeated uploads/links preserve them.
 - `POST /api/sessions/{id}/library/folders/link` accepts `{"path": "/absolute/directory", "parent": null, "name": "Optional display name"}`. `GET .../folders/{folder}/children?path=relative/subdir&limit=80&after=last-name` lists one level with a lexical cursor (maximum 200 items). Paths must remain within the linked directory; external symlinks and special files are excluded. Browsing does not import the tree.
 - `POST .../folders/{folder}/open` with `{"path": "relative/file"}` registers a hidden file link for preview. `PATCH .../folders/{folder}/children` with `{"path": "relative/item", "name": "Display name"}` renames its Library label. Folder links are read-only: uploads/moves into them are rejected, and deleting a link leaves the original tree intact.
 - `GET`/`POST /api/sessions/{id}/library/bookmarks` lists/adds message bookmarks. Send `{"seq": 42}` for the whole message or `{"seq": 42, "block": 0, "start": 6, "end": 10}` for a text excerpt. Ranges are UTF-16 offsets, start-inclusive/end-exclusive; the server validates and saves the original text. Duplicate targets return the existing bookmark. `PATCH .../bookmarks/{bookmark}` accepts `{"name": "Display name"}`; `DELETE` removes only the bookmark. Each session supports up to 1,000 bookmarks. A fork starts without bookmarks because its history sequences are newly assigned; pruning history can leave a bookmark whose original record is no longer available.
@@ -414,7 +414,7 @@ Both `/api/events` and `/api/sessions/{id}/events` emit `event: wish` frames car
 
 ### Shell bridge commands
 
-Inside a session shell, `WISH_URL`, `WISH_SESSION`, and `WISH_SESSION_TOKEN` authorize CLI tools (`wish ask_user`, `wish blob`, `wish history`, `wish web_search`, `wish web_fetch`, `wish image_generate`, `wish task`, `wish mcp`, `wish skill`, `wish session`). `/api/sessions/{id}/commands/{name}` accepts `ask_user`, `blob`, `history_search`, `history_read`, `history_query`, `web_search`, `web_fetch`, `image_generate`, `extension_tools`, and registered extension tool names (such as `tavily_search` or `openai_image`).
+Inside a session shell, `WISH_URL`, `WISH_SESSION`, and `WISH_SESSION_TOKEN` authorize CLI tools (`wish ask_user`, `wish library`, `wish history`, `wish web_search`, `wish web_fetch`, `wish image_generate`, `wish task`, `wish mcp`, `wish skill`, `wish session`). `/api/sessions/{id}/commands/{name}` accepts `ask_user`, `library`, `history_search`, `history_read`, `history_query`, `web_search`, `web_fetch`, `image_generate`, `extension_tools`, and registered extension tool names (such as `tavily_search` or `openai_image`).
 
 Session operations through the bridge use `Authorization: Bearer <WISH_SESSION_TOKEN>`;
 `{id}` is the calling session and must match that token. Both `shell` and `sessions` must
@@ -445,7 +445,7 @@ See the [session management commands](configuration.md#session-management-comman
 | `session.not_settled` | 409 | Session work could not be settled within the deletion time limit. |
 | `folder.contents_changed` | 409 | The folder release snapshot no longer matches. |
 | `input.delivery_consumed` | 409 | The requested input is no longer pending and cannot be cancelled. |
-| `library.link_is_directory` | 400 | The file-only `/blobs/link` operation received a directory. `/library/link` can explicitly add directory links. |
+| `library.link_is_directory` | 400 | The file-only `/resources/link` operation received a directory. `/library/link` can explicitly add directory links. |
 | `provider.model_catalog_not_configured`, `provider.model_catalog_unsupported` | 400, 501 | No configured model list path or no model-list protocol, respectively. |
 | `browser.client_already_connected` | 409 | A device already owns the session's client browser. |
 

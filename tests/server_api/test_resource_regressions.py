@@ -37,17 +37,17 @@ class WishAuditRegressionTests(ServerTestCase):
         root = f'/api/sessions/{sid}'
         source = h.root / 'note.txt'
         source.write_text('a linked note')
-        blob = h.api('POST', root + '/blobs/link', {'path': str(source)})['id']
-        directory = h.root / 'data' / 'blobs' / sid
+        resource = h.api('POST', root + '/resources/link', {'path': str(source)})['id']
+        directory = h.root / 'data' / 'resources' / sid
         stat = directory.stat()
-        self.assertEqual(h.api('GET', root + '/blobs')['items'][0]['name'], 'note.txt')
+        self.assertEqual(h.api('GET', root + '/resources')['items'][0]['name'], 'note.txt')
         for patch in [{'pinned': True}, {'pinned': False, 'visible': False}, {'visible': True}]:
-            h.api('PATCH', root + '/blobs/' + blob + '/library', patch)
+            h.api('PATCH', root + '/resources/' + resource + '/library', patch)
             os.utime(directory, ns=(stat.st_atime_ns, stat.st_mtime_ns))
-            page = h.api('GET', root + '/blobs?include_hidden=true')
+            page = h.api('GET', root + '/resources?include_hidden=true')
             for key, value in patch.items():
                 self.assertEqual(page['items'][0][key], value)
-        self.assertEqual(h.api('GET', root + '/blobs')['total'], 1)
+        self.assertEqual(h.api('GET', root + '/resources')['total'], 1)
 
     def test_relative_data_directory_has_one_absolute_owner_namespace(self):
         h = self
@@ -58,9 +58,9 @@ class WishAuditRegressionTests(ServerTestCase):
         h.start()
         sid = h.create()
         environment = h.api('GET', f'/api/sessions/{sid}/environment')
-        root = Path(environment['WISH_BLOB_ROOT'])
+        root = Path(environment['WISH_RESOURCE_ROOT'])
         self.assertTrue(root.is_absolute())
-        self.assertEqual(root.resolve(), h.root / 'data' / 'blobs' / sid)
+        self.assertEqual(root.resolve(), h.root / 'data' / 'resources' / sid)
 
     def test_peer_paths_preserve_prefix_collisions_and_missing_sender_files(self):
         h = self
@@ -69,7 +69,7 @@ class WishAuditRegressionTests(ServerTestCase):
         target_env = h.api('GET', f'/api/sessions/{target}/environment')
         for text, expected in [
             (target_env['WISH_TMPDIR'] + '2/file.txt', target_env['WISH_TMPDIR'] + '2/file.txt'),
-            ('Read $WISH_BLOB_ROOT/missing.txt', 'Read ' + source_env['WISH_BLOB_ROOT'] + '/missing.txt'),
+            ('Read $WISH_RESOURCE_ROOT/missing.txt', 'Read ' + source_env['WISH_RESOURCE_ROOT'] + '/missing.txt'),
         ]:
             result = h.session_tool(sender, {'action': 'send', 'target': target, 'input': {'text': text}})
             self.assertEqual(result['status'], 'success', result)
@@ -80,7 +80,7 @@ class WishAuditRegressionTests(ServerTestCase):
             actual = re.sub(r'\$(WISH_[A-Z0-9_]+)', lambda m: environment.get(m[1], m[0]), actual)
             self.assertEqual(actual, expected)
 
-    def test_inspection_and_omitted_images_do_not_read_blob_bytes(self):
+    def test_inspection_and_omitted_images_do_not_read_resource_bytes(self):
         h = self
         config = h.api('GET', '/api/config')
         config['config']['providers']['mock']['models'] = {'text-only': {'input_modalities': ['text']}}
@@ -93,7 +93,7 @@ class WishAuditRegressionTests(ServerTestCase):
                 h.api('POST', root + '/run', expected=202)
                 h.wait_finished(sid, drain_queue=True)
             image = hashlib.sha256(PNG).hexdigest()
-            (h.root / 'data' / 'blobs' / sid / image).unlink()
+            (h.root / 'data' / 'resources' / sid / image).unlink()
             preview = h.api('GET', root + '/context/inspect')
             if model == 'test':
                 self.assertIn(image, json.dumps(preview))
@@ -108,9 +108,9 @@ class WishAuditRegressionTests(ServerTestCase):
         root = f'/api/sessions/{sid}'
         # Valid PNG with trailing bytes: retained ImageRefs already passed admission.
         data = PNG + b'\0' * (2 * 1024 * 1024 - len(PNG))
-        blob = hashlib.sha256(data).hexdigest()
-        (h.root / 'data' / 'blobs' / sid / blob).write_bytes(data)
-        image = {'ImageRef': {'blob_id': blob, 'byte_count': len(data), 'mime_type': 'image/png'}}
+        resource = hashlib.sha256(data).hexdigest()
+        (h.root / 'data' / 'resources' / sid / resource).write_bytes(data)
+        image = {'ImageRef': {'resource_id': resource, 'byte_count': len(data), 'mime_type': 'image/png'}}
         h.api('POST', root + '/messages', {'User': {'content': [image] * 10}}, 201)
         h.api('POST', root + '/run', expected=202)
         self.assertEqual(h.wait_finished(sid, drain_queue=True)['status']['last_operation']['outcome'], 'Completed')

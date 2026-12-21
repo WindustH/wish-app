@@ -108,7 +108,7 @@ class AuditTests(ServerTestCase):
     def test_audit_image_expansion_limit_does_not_limit_file_references(self):
         sid = self.create()
         def upload(data):
-            return self.upload_blob(sid, data)
+            return self.upload_resource(sid, data)
         large = upload(b'x' * (17 * 1024 * 1024))
         token = f"<file-{large['id']}>"
         self.api('POST', f'/api/sessions/{sid}/input', {'text':token + ' repeated ' + token,

@@ -64,18 +64,18 @@ class BrowserTests(ServerTestCase):
         large = self.command(sid, action='evaluate', script='() => "x".repeat(30000)')
         self.assertGreater(large['bytes'], 30000)
         env = self.api('GET', f'/api/sessions/{sid}/environment')
-        shot_id = env.get(shot['blob'].lstrip('$'), shot['blob'])
-        large_id = env.get(large['blob'].lstrip('$'), large['blob'])
-        visible_ids = {item['id'] for item in self.api('GET', f'/api/sessions/{sid}/blobs')['items']}
+        shot_id = env.get(shot['resource'].lstrip('$'), shot['resource'])
+        large_id = env.get(large['resource'].lstrip('$'), large['resource'])
+        visible_ids = {item['id'] for item in self.api('GET', f'/api/sessions/{sid}/resources')['items']}
         self.assertNotIn(shot_id, visible_ids)
         self.assertNotIn(large_id, visible_ids)
-        all_blobs = {item['id']: item for item in self.api('GET', f'/api/sessions/{sid}/blobs?include_hidden=true')['items']}
-        self.assertIn(shot_id, all_blobs)
-        self.assertIn(large_id, all_blobs)
-        self.assertFalse(all_blobs[shot_id]['visible'])
-        self.assertFalse(all_blobs[large_id]['visible'])
+        all_resources = {item['id']: item for item in self.api('GET', f'/api/sessions/{sid}/resources?include_hidden=true')['items']}
+        self.assertIn(shot_id, all_resources)
+        self.assertIn(large_id, all_resources)
+        self.assertFalse(all_resources[shot_id]['visible'])
+        self.assertFalse(all_resources[large_id]['visible'])
         for bid in (shot_id, large_id):
-            status, _ = self.raw('GET', f'/api/sessions/{sid}/blobs/{bid}', {'Authorization': 'Bearer test-secret'})
+            status, _ = self.raw('GET', f'/api/sessions/{sid}/resources/{bid}', {'Authorization': 'Bearer test-secret'})
             self.assertEqual(status, 200)
         for query in ('', '?target=server'):
             status, _, _ = self.exchange('POST', prefix + '/connect' + query,
@@ -101,15 +101,15 @@ class BrowserTests(ServerTestCase):
         shots = [e['message']['ToolResult']['content'] for e in self.all_items(f'/api/sessions/{sid}/entries')
                  if 'ToolResult' in e['message']
                  and isinstance(e['message']['ToolResult']['content'].get('output'), dict)
-                 and 'blob' in e['message']['ToolResult']['content']['output']]
+                 and 'resource' in e['message']['ToolResult']['content']['output']]
         [shot] = shots
         self.assertEqual(shot['status'], 'success')
         projected = json.loads(shot['model_text'])
         self.assertNotIn('model_value', shot)
         env = self.api('GET', f'/api/sessions/{sid}/environment')
-        self.assertTrue(projected['blob'].startswith('$WISH_BLOB_ID_'))
-        self.assertEqual(env[projected['blob'][1:]], shot['output']['blob'])
-        self.assertTrue(projected['path'].startswith('$WISH_BLOB_ROOT/'))
+        self.assertTrue(projected['resource'].startswith('$WISH_RESOURCE_ID_'))
+        self.assertEqual(env[projected['resource'][1:]], shot['output']['resource'])
+        self.assertTrue(projected['path'].startswith('$WISH_RESOURCE_ROOT/'))
         self.assertEqual(self.expand_model_text(sid, projected['path']), shot['output']['path'])
         self.assertEqual(projected['bytes'], shot['output']['bytes'])
 
