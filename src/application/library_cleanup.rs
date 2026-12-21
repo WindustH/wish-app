@@ -35,6 +35,9 @@ fn collect_aliases(
 ) {
   match value {
     Value::String(text) => {
+      if environment.is_empty() || !text.contains("WISH_BLOB_ID_") {
+        return;
+      }
       for token in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
         if token.starts_with("WISH_BLOB_ID_")
           && let Some(id) = environment.get(token)

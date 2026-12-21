@@ -4680,7 +4680,7 @@ dependencies = [
 [[package]]
 name = "wish-core"
 version = "0.3.0"
-source = "git+https://github.com/WindustH/wish-core.git?rev=268a89f3b537e26500afb3e738f002d02ffb0b79#268a89f3b537e26500afb3e738f002d02ffb0b79"
+source = "git+https://github.com/WindustH/wish-core.git?rev=1a8fd62101e35e5e695c02987507bf969e601cac#1a8fd62101e35e5e695c02987507bf969e601cac"
 dependencies = [
  "base64 0.23.1",
  "futures-util",
@@ -4699,7 +4699,7 @@ dependencies = [
 [[package]]
 name = "wish-protocol"
 version = "0.3.0"
-source = "git+https://github.com/WindustH/wish-core.git?rev=268a89f3b537e26500afb3e738f002d02ffb0b79#268a89f3b537e26500afb3e738f002d02ffb0b79"
+source = "git+https://github.com/WindustH/wish-core.git?rev=1a8fd62101e35e5e695c02987507bf969e601cac#1a8fd62101e35e5e695c02987507bf969e601cac"
 dependencies = [
  "base64 0.23.1",
  "bytes",

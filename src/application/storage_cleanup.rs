@@ -17,6 +17,7 @@ use crate::{
     files::{ResourceFiles, release_resources, size, with_suffix},
   },
 };
+use futures_util::{StreamExt, stream};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::HashSet, sync::Arc};
@@ -123,283 +124,323 @@ pub async fn prune(app: Arc<App>, input: PruneRequest) -> Result<Value, Applicat
   let batch = (apply && input.archive).then(|| uuid::Uuid::new_v4().to_string());
   let mut archives = vec![];
   let permit = if batch.is_some() { Some(Arc::new(super::archives::permit()?)) } else { None };
-  for id in ids {
-    let opening = app.lock_session_open(&id).await;
-    let slot = app.cached_session(&id).await;
-    let db = app.management.clone();
-    let owner = id.clone();
-    let record = match blocking(move || Ok(db.read(&owner)?)).await {
-      Ok(record) => record,
-      Err(e) if every && e.kind == super::error::ErrorKind::NotFound => continue,
-      Err(e) => return Err(e),
-    };
-    let (mut hot, publication) = if let Some(slot) = &slot {
-      let Some(session) = slot.lock_idle().await else {
-        skipped.push(json!({"id":id,"reason":"running"}));
-        continue;
-      };
-      let Ok(publication) = slot.blob_publication.clone().try_write_owned() else {
-        skipped.push(json!({"id":id,"reason":"uploading"}));
-        continue;
-      };
-      (Some(session), Some(publication))
-    } else {
-      (None, None)
-    };
-    let data_dir = app.data_dir.clone();
-    let target = id.clone();
-    let worker = app.clone();
-    let batch_id = batch.clone();
-    let permit = permit.clone();
-    let result = super::error::package_work(batch_id.is_some(), move || {
-      let _permit = permit;
-      let _opening = opening;
-      let _publication = publication;
-      if let Some(slot) = &slot {
-        slot.require_live()?;
-      }
-      if slot.as_ref().is_some_and(|s| s.tools.background.is_active()) {
-        return Ok(None);
-      }
-      if let Some(shell) = slot.as_ref().and_then(|s| s.tools.tasks()) {
-        let tasks = shell.list().map_err(ApplicationError::internal)?;
-        if tasks["tasks"]
-          .as_array()
-          .into_iter()
-          .flatten()
-          .any(|task| task["process"]["status"] == "running")
-        {
-          return Ok(None);
-        }
-      }
-      let mut cold;
-      let (session, aliases) =
-        if let (Some(session), Some(slot)) = (hot.as_deref_mut(), slot.as_ref()) {
-          (session, slot.aliases.snapshot())
+  // Limit readers across simultaneous previews. Mutations must run serially in
+  // request order; the per-session guards remain identical on both paths.
+  static READERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(6);
+  enum Outcome {
+    Missing,
+    Skipped(Value),
+    Measured(String, CleanupSummary, Option<Value>),
+  }
+  let jobs = stream::iter(ids.into_iter().enumerate())
+    .map(|(index, id)| {
+      let app = app.clone();
+      let batch_id = batch.clone();
+      let permit = permit.clone();
+      let work = async move {
+        let reader = if apply {
+          None
         } else {
-          cold = crate::session::Session::load(worker.storage.clone(), &target)?;
-          if !cold.get_state().is_stable() {
+          Some(READERS.acquire().await.map_err(ApplicationError::internal)?)
+        };
+        let opening = app.lock_session_open(&id).await;
+        let slot = app.cached_session(&id).await;
+        let db = app.management.clone();
+        let owner = id.clone();
+        let record = match blocking(move || Ok(db.read(&owner)?)).await {
+          Ok(record) => record,
+          Err(e) if every && e.kind == super::error::ErrorKind::NotFound => {
+            return Ok(Outcome::Missing);
+          }
+          Err(e) => return Err(e),
+        };
+        let (mut hot, publication) = if let Some(slot) = &slot {
+          let Some(session) = slot.lock_idle().await else {
+            return Ok(Outcome::Skipped(json!({"id":id,"reason":"running"})));
+          };
+          let Ok(publication) = slot.blob_publication.clone().try_write_owned() else {
+            return Ok(Outcome::Skipped(json!({"id":id,"reason":"uploading"})));
+          };
+          (Some(session), Some(publication))
+        } else {
+          (None, None)
+        };
+        let data_dir = app.data_dir.clone();
+        let target = id.clone();
+        let worker = app.clone();
+
+        let result = super::error::package_work(batch_id.is_some(), move || {
+          let _reader = reader;
+          let _permit = permit;
+          let _opening = opening;
+          let _publication = publication;
+          if let Some(slot) = &slot {
+            slot.require_live()?;
+          }
+          if slot.as_ref().is_some_and(|s| s.tools.background.is_active()) {
             return Ok(None);
           }
-          (&mut cold, super::env_aliases::Aliases::snapshot_existing(&data_dir.blobs(&target))?)
-        };
-      let sender = session.create_sender();
-      let _frozen = sender.freeze_publication()?;
-      let references = super::library_cleanup::references(aliases);
-      let mut history = match session.prune_history_while_frozen(
-        before,
-        apply && scope == Scope::All && batch_id.is_none(),
-        Arc::new(references.clone()),
-        None,
-      ) {
-        Ok(history) => history,
-        Err(SessionError::Busy) => return Ok(None),
-        Err(error) => return Err(error.into()),
-      };
-      if scope == Scope::History {
-        // Remember only names, not messages, so a later file sweep can still
-        // find resources whose last history reference is being removed.
-        if apply {
-          // Write first: a failure must never orphan the bytes. On a failed
-          // prune the retained history still protects all recorded names.
-          let existing = history
-            .resources
-            .iter()
-            .filter(|name| {
-              (is_execution_id(name) && data_dir.shell(&target).join(name).is_dir())
-                || (is_blob_id(name) && data_dir.blobs(&target).join(name).is_file())
-            })
-            .cloned()
-            .collect();
-          worker.management.defer_cleanup(
-            &target,
-            &existing,
-            before.unwrap_or_else(Timestamp::now).0,
-          )?;
-          session.prune_history_while_frozen(
-            before,
-            true,
-            Arc::new(references),
-            Some(history.selection),
-          )?;
-          if (history.messages > 0 || history.events > 0)
-            && let Some(slot) = &slot
-          {
-            let _ = slot.events.send(json!({"type":"history_pruned"}));
-          }
-        }
-        return Ok(Some((
-          CleanupSummary {
-            messages: history.messages,
-            events: history.events,
-            history_bytes: history.bytes,
-            ..Default::default()
-          },
-          None,
-        )));
-      }
-      let protected = session.resource_dependencies(references.clone())?;
-      let deferred = worker.management.deferred_cleanup(&target, before.map(|t| t.0))?;
-      if !deferred.is_empty() {
-        // A later message, event or pending input can reuse a deferred name.
-        // Never treat a past selection as current permission to delete it.
-        let mut used = HashSet::new();
-        for page in session.reader().get_entries().pages(0) {
-          for entry in page?.items {
-            references(&entry.message, &mut used);
-          }
-        }
-        for page in session.reader().get_events().pages(0) {
-          for event in page?.items {
-            crate::session::resources::collect(&json!(event), &mut used);
-          }
-        }
-        history.resources.extend(deferred.difference(&used).cloned());
-      }
-      history.resources.retain(|name| !protected.contains(name));
-      let mut plan = plan_files(
-        &data_dir,
-        &target,
-        &history.resources,
-        &protected,
-        scope,
-        slot.as_ref().and_then(|s| s.tools.tasks()),
-      )
-      .map_err(ApplicationError::internal)?;
-      let dir = data_dir.blobs(&target);
-      let mut archive = None;
-      let package_lock;
-      let _package_guard;
-      if let Some(batch) = batch_id {
-        let hidden = crate::storage::blobs::library::release_hidden(
-          &worker.management,
-          &target,
-          &dir,
-          &plan.candidates,
-          false,
-        )?;
-        plan.candidates = hidden.ids.iter().cloned().collect();
-        if history.messages + history.events + hidden.ids.len() as u64 > 0
-          || release_resources(&plan.resources, false)
-            .map_err(ApplicationError::internal)?
-            .resources
-            > 0
-        {
-          let mut w = super::archives::Writer::new(
-            &worker,
-            "history_prune",
-            Some(&target),
-            record["session"]["name"].as_str().unwrap_or(&target),
-            Some(&batch),
-            false,
-          )?;
-          super::archives::session::records(
-            &worker,
-            &target,
-            &mut w,
-            Some(&history.selection),
-            true,
-          )?;
-          if !hidden.ids.is_empty() {
-            super::archives::library_files(&worker, &target, &mut w, &dir, &hidden.ids)?;
-          }
-          let shell = data_dir.shell(&target);
-          for resource in &plan.resources {
-            let path = match resource {
-              ResourceFiles::Directory { path } | ResourceFiles::File { path, .. } => path,
-            };
-            if let Ok(relative) = path.strip_prefix(&dir) {
-              w.tree(&dir, relative, "blobs")?;
-            } else {
-              w.tree(
-                &shell,
-                path.strip_prefix(&shell).map_err(ApplicationError::internal)?,
-                "shell",
-              )?;
+          if let Some(shell) = slot.as_ref().and_then(|s| s.tools.tasks()) {
+            let tasks = shell.list().map_err(ApplicationError::internal)?;
+            if tasks["tasks"]
+              .as_array()
+              .into_iter()
+              .flatten()
+              .any(|task| task["process"]["status"] == "running")
+            {
+              return Ok(None);
             }
           }
-          let manifest = w.finish()?;
-          package_lock = super::archives::package_lock(super::archives::package_id(&manifest)?);
-          _package_guard = package_lock.lock().map_err(ApplicationError::internal)?;
-          super::archives::persist(&worker, &manifest, None)?;
-          if let Err(e) = session.prune_history_while_frozen(
-            before,
-            true,
-            Arc::new(references.clone()),
-            Some(history.selection),
-          ) {
-            super::archives::discard_unapplied(&worker, &manifest)?;
-            return Err(e.into());
-          }
-          archive = Some(manifest);
-        }
-      }
-      let tool_slot = slot.clone();
-      let released = {
-        let released =
-          release_resources(&plan.resources, apply).map_err(ApplicationError::internal)?;
-        let blobs = if plan.candidates.is_empty() {
-          Default::default()
-        } else {
-          crate::storage::blobs::library::release_hidden(
-            &worker.management,
-            &target,
-            &dir,
-            &plan.candidates,
-            apply,
-          )?
-        };
-        if apply && !deferred.is_empty() {
-          worker.management.finish_cleanup(
-            &target,
-            blobs.ids.iter().map(String::as_str).chain(
-              history
+          let mut cold;
+          let (session, aliases) =
+            if let (Some(session), Some(slot)) = (hot.as_deref_mut(), slot.as_ref()) {
+              (session, slot.aliases.snapshot())
+            } else {
+              cold = crate::session::Session::load(worker.storage.clone(), &target)?;
+              if !cold.get_state().is_stable() {
+                return Ok(None);
+              }
+              (&mut cold, super::env_aliases::Aliases::snapshot_existing(&data_dir.blobs(&target))?)
+            };
+          let sender = session.create_sender();
+          let _frozen = sender.freeze_publication()?;
+          let references = super::library_cleanup::references(aliases);
+          let measured = if !apply {
+            session.measure_history_while_frozen(
+              before,
+              if scope == Scope::History { None } else { Some(Arc::new(references.clone())) },
+            )
+          } else {
+            session.prune_history_while_frozen(
+              before,
+              scope == Scope::All && batch_id.is_none(),
+              Arc::new(references.clone()),
+              None,
+            )
+          };
+          let mut history = match measured {
+            Ok(history) => history,
+            Err(SessionError::Busy) => return Ok(None),
+            Err(error) => return Err(error.into()),
+          };
+          if scope == Scope::History {
+            // Remember only names, not messages, so a later file sweep can still
+            // find resources whose last history reference is being removed.
+            if apply {
+              // Write first: a failure must never orphan the bytes. On a failed
+              // prune the retained history still protects all recorded names.
+              let existing = history
                 .resources
-                .intersection(&deferred)
-                .filter(|id| is_execution_id(id) && scope != Scope::Attachments)
-                .map(String::as_str),
-            ),
-          )?;
-        }
-        if apply
-          && scope == Scope::All
-          && let Some(shell) = tool_slot.as_ref().and_then(|s| s.tools.tasks())
-        {
-          shell.forget_removed();
-        }
-        CleanupSummary {
-          files: released.resources + blobs.unused_hidden,
-          stale_entries: blobs.stale_entries,
-          unreadable_jobs: plan.unreadable_jobs,
-          file_bytes: released.bytes + blobs.bytes,
-          ..Default::default()
-        }
+                .iter()
+                .filter(|name| {
+                  (is_execution_id(name) && data_dir.shell(&target).join(name).is_dir())
+                    || (is_blob_id(name) && data_dir.blobs(&target).join(name).is_file())
+                })
+                .cloned()
+                .collect();
+              worker.management.defer_cleanup(
+                &target,
+                &existing,
+                before.unwrap_or_else(Timestamp::now).0,
+              )?;
+              session.prune_history_while_frozen(
+                before,
+                true,
+                Arc::new(references),
+                Some(history.selection),
+              )?;
+              if (history.messages > 0 || history.events > 0)
+                && let Some(slot) = &slot
+              {
+                let _ = slot.events.send(json!({"type":"history_pruned"}));
+              }
+            }
+            return Ok(Some((
+              CleanupSummary {
+                messages: history.messages,
+                events: history.events,
+                history_bytes: history.bytes,
+                ..Default::default()
+              },
+              None,
+            )));
+          }
+          let protected = session.resource_dependencies(references.clone())?;
+          let deferred = worker.management.deferred_cleanup(&target, before.map(|t| t.0))?;
+          if !deferred.is_empty() {
+            // A later message, event or pending input can reuse a deferred name.
+            // Never treat a past selection as current permission to delete it.
+            let mut used = HashSet::new();
+            for page in session.reader().get_entries().pages(0) {
+              for entry in page?.items {
+                references(&entry.message, &mut used);
+              }
+            }
+            for page in session.reader().get_events().pages(0) {
+              for event in page?.items {
+                crate::session::resources::collect(&json!(event), &mut used);
+              }
+            }
+            history.resources.extend(deferred.difference(&used).cloned());
+          }
+          history.resources.retain(|name| !protected.contains(name));
+          let mut plan = plan_files(
+            &data_dir,
+            &target,
+            &history.resources,
+            &protected,
+            scope,
+            slot.as_ref().and_then(|s| s.tools.tasks()),
+          )
+          .map_err(ApplicationError::internal)?;
+          let dir = data_dir.blobs(&target);
+          let mut archive = None;
+          let package_lock;
+          let _package_guard;
+          if let Some(batch) = batch_id {
+            let hidden = crate::storage::blobs::library::release_hidden(
+              &worker.management,
+              &target,
+              &dir,
+              &plan.candidates,
+              false,
+            )?;
+            plan.candidates = hidden.ids.iter().cloned().collect();
+            if history.messages + history.events + hidden.ids.len() as u64 > 0
+              || release_resources(&plan.resources, false)
+                .map_err(ApplicationError::internal)?
+                .resources
+                > 0
+            {
+              let mut w = super::archives::Writer::new(
+                &worker,
+                "history_prune",
+                Some(&target),
+                record["session"]["name"].as_str().unwrap_or(&target),
+                Some(&batch),
+                false,
+              )?;
+              super::archives::session::records(
+                &worker,
+                &target,
+                &mut w,
+                Some(&history.selection),
+                true,
+              )?;
+              if !hidden.ids.is_empty() {
+                super::archives::library_files(&worker, &target, &mut w, &dir, &hidden.ids)?;
+              }
+              let shell = data_dir.shell(&target);
+              for resource in &plan.resources {
+                let path = match resource {
+                  ResourceFiles::Directory { path } | ResourceFiles::File { path, .. } => path,
+                };
+                if let Ok(relative) = path.strip_prefix(&dir) {
+                  w.tree(&dir, relative, "blobs")?;
+                } else {
+                  w.tree(
+                    &shell,
+                    path.strip_prefix(&shell).map_err(ApplicationError::internal)?,
+                    "shell",
+                  )?;
+                }
+              }
+              let manifest = w.finish()?;
+              package_lock = super::archives::package_lock(super::archives::package_id(&manifest)?);
+              _package_guard = package_lock.lock().map_err(ApplicationError::internal)?;
+              super::archives::persist(&worker, &manifest, None)?;
+              if let Err(e) = session.prune_history_while_frozen(
+                before,
+                true,
+                Arc::new(references.clone()),
+                Some(history.selection),
+              ) {
+                super::archives::discard_unapplied(&worker, &manifest)?;
+                return Err(e.into());
+              }
+              archive = Some(manifest);
+            }
+          }
+          let tool_slot = slot.clone();
+          let released = {
+            let released =
+              release_resources(&plan.resources, apply).map_err(ApplicationError::internal)?;
+            let blobs = if plan.candidates.is_empty() {
+              Default::default()
+            } else {
+              crate::storage::blobs::library::release_hidden(
+                &worker.management,
+                &target,
+                &dir,
+                &plan.candidates,
+                apply,
+              )?
+            };
+            if apply && !deferred.is_empty() {
+              worker.management.finish_cleanup(
+                &target,
+                blobs.ids.iter().map(String::as_str).chain(
+                  history
+                    .resources
+                    .intersection(&deferred)
+                    .filter(|id| is_execution_id(id) && scope != Scope::Attachments)
+                    .map(String::as_str),
+                ),
+              )?;
+            }
+            if apply
+              && scope == Scope::All
+              && let Some(shell) = tool_slot.as_ref().and_then(|s| s.tools.tasks())
+            {
+              shell.forget_removed();
+            }
+            CleanupSummary {
+              files: released.resources + blobs.unused_hidden,
+              stale_entries: blobs.stale_entries,
+              unreadable_jobs: plan.unreadable_jobs,
+              file_bytes: released.bytes + blobs.bytes,
+              ..Default::default()
+            }
+          };
+          if apply
+            && (released.files > 0
+              || released.stale_entries > 0
+              || (!files_only && (history.messages > 0 || history.events > 0)))
+            && let Some(slot) = &slot
+          {
+            let _ = slot.events.send(json!({"type": "history_pruned"}));
+          }
+          if files_only {
+            return Ok(Some((released, None)));
+          }
+          Ok(Some((
+            CleanupSummary {
+              messages: history.messages,
+              events: history.events,
+              history_bytes: history.bytes,
+              ..released
+            },
+            archive,
+          )))
+        })
+        .await?;
+        Ok(match result {
+          Some((released, archive)) => Outcome::Measured(id, released, archive),
+          None => Outcome::Skipped(json!({"id":id,"reason":"running"})),
+        })
       };
-      if apply
-        && (released.files > 0
-          || released.stale_entries > 0
-          || (!files_only && (history.messages > 0 || history.events > 0)))
-        && let Some(slot) = &slot
-      {
-        let _ = slot.events.send(json!({"type": "history_pruned"}));
-      }
-      if files_only {
-        return Ok(Some((released, None)));
-      }
-      Ok(Some((
-        CleanupSummary {
-          messages: history.messages,
-          events: history.events,
-          history_bytes: history.bytes,
-          ..released
-        },
-        archive,
-      )))
+      async move { (index, work.await) }
     })
-    .await?;
-    let Some((released, archive)) = result else {
-      skipped.push(json!({"id": id, "reason": "running"}));
-      continue;
+    .buffer_unordered(if apply { 1 } else { 6 });
+  futures_util::pin_mut!(jobs);
+  while let Some((index, result)) = jobs.next().await {
+    let (id, released, archive) = match result? {
+      Outcome::Measured(id, released, archive) => (id, released, archive),
+      Outcome::Missing => continue,
+      Outcome::Skipped(item) => {
+        skipped.push((index, item));
+        continue;
+      }
     };
     if let Some(m) = archive {
       archives.push(m);
@@ -407,8 +448,15 @@ pub async fn prune(app: Arc<App>, input: PruneRequest) -> Result<Value, Applicat
     total.add(&released);
     let mut item = released.describe();
     item["id"] = json!(id);
-    sessions.push(item);
+    sessions.push((index, item));
   }
+  // Long histories must not stall dispatch of other readers. Restore request order here.
+  let ordered = |mut rows: Vec<(usize, Value)>| {
+    rows.sort_unstable_by_key(|(i, _)| *i);
+    rows.into_iter().map(|(_, row)| row).collect::<Vec<_>>()
+  };
+  let sessions = ordered(sessions);
+  let skipped = ordered(skipped);
   let mut result = total.describe();
   result["scope"] = json!(scope);
   result["supports_attachments_only"] = json!(true);
