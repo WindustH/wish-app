@@ -83,7 +83,58 @@ pub struct IndexedModelCall {
   pub started_at: i64,
   pub json: String,
 }
+// Both rankings and the time buckets must use the same definition of a token.
+const USAGE_SUMS: &str = "count(*),
+  sum(json_extract(record,'$.status')='Completed'), sum(json_extract(record,'$.usage.input_tokens') IS NOT NULL OR json_extract(record,'$.usage.output_tokens') IS NOT NULL),
+  sum(coalesce(json_extract(record,'$.usage.input_tokens'),0)),
+  sum(coalesce(json_extract(record,'$.usage.output_tokens'),0)),
+  sum(coalesce(json_extract(record,'$.usage.total_tokens'),json_extract(record,'$.usage.input_tokens')+json_extract(record,'$.usage.output_tokens'),0)),
+  sum(coalesce(json_extract(record,'$.usage.cached_input_tokens'),0)),
+  sum(coalesce(json_extract(record,'$.usage.cache_write_input_tokens'),0)),
+  sum(coalesce(json_extract(record,'$.usage.reasoning_tokens'),0))";
+fn read_usage(row: &Row) -> rusqlite::Result<Usage> {
+  Ok(Usage {
+    attempts: row.get(3)?,
+    completed: row.get(4)?,
+    with_usage: row.get(5)?,
+    input_tokens: row.get(6)?,
+    output_tokens: row.get(7)?,
+    total_tokens: row.get(8)?,
+    cached_input_tokens: row.get(9)?,
+    cache_write_input_tokens: row.get(10)?,
+    reasoning_tokens: row.get(11)?,
+  })
+}
+
+pub struct SessionUsage {
+  pub id: String,
+  pub name: Option<String>,
+  pub deleted: bool,
+  pub usage: Usage,
+}
+
 impl ManagementStore {
+  // Aggregate before joining titles. Keep orphaned calls counted until explicitly pruned.
+  pub fn session_usage(&self, from: i64, to: i64) -> Result<Vec<SessionUsage>, RepositoryError> {
+    let db = self.lock()?;
+    let mut statement = db.prepare(&format!(
+      "
+      SELECT json_extract(s.record,'$.session.name'),s.id IS NULL,u.*
+      FROM (SELECT session,{USAGE_SUMS} FROM calls
+        WHERE started_at>=?1 AND started_at<?2 GROUP BY session) u
+      LEFT JOIN sessions s ON s.id=u.session ORDER BY u.session"
+    ))?;
+    let rows = statement.query_map(params![from, to], |row| {
+      Ok(SessionUsage {
+        name: row.get(0)?,
+        deleted: row.get(1)?,
+        id: row.get(2)?,
+        usage: read_usage(row)?,
+      })
+    })?;
+    rows.map(|row| row.map_err(RepositoryError::from)).collect()
+  }
+
   /// Last indexed call; callers replay it because an in-flight call may have completed.
   pub fn last_call_position(&self, session: &str) -> Result<u64, RepositoryError> {
     let position: Option<i64> = self.lock()?.query_row(
@@ -127,23 +178,17 @@ impl ManagementStore {
     bucket: i64,
   ) -> Result<Vec<UsageBucket>, RepositoryError> {
     let db = self.lock()?;
-    let mut statement = db.prepare("SELECT provider,model,?2+((started_at-?2)/?4)*?4, count(*),sum(json_extract(record,'$.status')='Completed'), sum(json_extract(record,'$.usage.input_tokens') IS NOT NULL OR json_extract(record,'$.usage.output_tokens') IS NOT NULL),sum(coalesce(json_extract(record,'$.usage.input_tokens'),0)),sum(coalesce(json_extract(record,'$.usage.output_tokens'),0)),sum(coalesce(json_extract(record,'$.usage.total_tokens'),json_extract(record,'$.usage.input_tokens')+json_extract(record,'$.usage.output_tokens'),0)),sum(coalesce(json_extract(record,'$.usage.cached_input_tokens'),0)),sum(coalesce(json_extract(record,'$.usage.cache_write_input_tokens'),0)),sum(coalesce(json_extract(record,'$.usage.reasoning_tokens'),0)) FROM calls WHERE (?1 IS NULL OR session=?1) AND started_at>=?2 AND started_at<?3 GROUP BY provider,model,3 ORDER BY 3")?;
+    let mut statement = db.prepare(&format!(
+      "SELECT provider,model,?2+((started_at-?2)/?4)*?4, {USAGE_SUMS}
+      FROM calls WHERE (?1 IS NULL OR session=?1) AND started_at>=?2 AND started_at<?3
+      GROUP BY provider,model,3 ORDER BY 3"
+    ))?;
     let rows = statement.query_map(params![session, from, to, bucket], |row| {
       Ok(UsageBucket {
         provider: row.get(0)?,
         model: row.get(1)?,
         start_ms: row.get(2)?,
-        usage: Usage {
-          attempts: row.get(3)?,
-          completed: row.get(4)?,
-          with_usage: row.get(5)?,
-          input_tokens: row.get(6)?,
-          output_tokens: row.get(7)?,
-          total_tokens: row.get(8)?,
-          cached_input_tokens: row.get(9)?,
-          cache_write_input_tokens: row.get(10)?,
-          reasoning_tokens: row.get(11)?,
-        },
+        usage: read_usage(row)?,
       })
     })?;
     rows.map(|row| row.map_err(RepositoryError::from)).collect()

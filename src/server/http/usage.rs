@@ -10,6 +10,15 @@ use axum::{
 use serde_json::Value;
 use std::sync::Arc;
 
+pub async fn sessions(
+  State(app): State<Arc<App>>,
+  Query(range): Query<Range>,
+) -> Result<Json<Value>, ApiError> {
+  Ok(Json(usage_queries::sessions(app, range).await?))
+}
+pub async fn accounts(State(app): State<Arc<App>>) -> Result<Json<Value>, ApiError> {
+  Ok(Json(usage_queries::accounts(app).await?))
+}
 pub async fn global_usage(
   State(app): State<Arc<App>>,
   Query(range): Query<Range>,

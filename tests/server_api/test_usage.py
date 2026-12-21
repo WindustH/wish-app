@@ -5,12 +5,33 @@ import time
 from wish_test.server import ServerTestCase, paired_operator
 
 class UsageTests(ServerTestCase):
+    def test_statistics_rankings_and_sparse_heat(self):
+        a,b = self.create(), self.create()
+        with self.management() as db:
+            for i,(sid,model,at,n) in enumerate([(a,'x',0,8),(a,'y',5,4),(b,'x',6,7),('gone','x',7,2),(a,'x',10,100)]):
+                record = json.dumps(dict(status='Completed',usage=dict(input_tokens=n,output_tokens=1,cached_input_tokens=1)))
+                db.execute('INSERT INTO calls VALUES(?,?,?,?,?,?)',(sid,i+1,'mock',model,at,record))
+            db.commit()
+        data = self.api('GET','/api/usage/sessions?from_ms=0&to_ms=10')['sessions']
+        self.assertEqual({r['id']:r['totals']['tokens']['total_tokens'] for r in data},{a:14,b:8,'gone':3})
+        self.assertEqual([r['id'] for r in data if r['deleted']],['gone'])
+        self.assertEqual(sum(r['totals']['cache']['read_input_tokens'] for r in data),4)
+        totals=self.api('GET','/api/usage?totals_only=true&from_ms=0&to_ms=10')
+        self.assertNotIn('account_quota',totals)
+        self.assertEqual(totals['statistics']['totals']['tokens']['total_tokens'],25)
+        daily=self.api('GET','/api/usage/daily?days=1&end_date=1970-01-01&tz_offset_minutes=0&bucket_ms=43200000')
+        self.assertEqual({m['model']:m['points'] for m in daily['models']},{'x':[[0,121]],'y':[[0,5]]})
+        self.assertEqual([b['total_tokens'] for b in daily['buckets']],[126,0])
+        self.api('GET','/api/usage/sessions?from_ms=10&to_ms=10',expected=400)
+
     def test_quota_history_preserves_resets_and_extrema(self):
         label = json.dumps(dict(protocol='demo', unit='unknown'))
         with self.management() as db:
             db.executemany("INSERT INTO quota_samples(provider,account,kind,meter,unit,at_ms,value,label,source) VALUES('p','a','percent','primary','%',?,?,?,'reply')",
                            [(i, {1: 70, 500: 0, 501: 100, 3000: 71}.get(i, 50), label) for i in range(1, 3001)])
             db.commit()
+        [latest] = self.api('GET','/api/usage/accounts')['latest']
+        self.assertEqual(latest['points'],[[3000,71]])
         [week] = self.api('GET', '/api/usage')['account_quota']
         points = week['points']
         self.assertLessEqual(len(points), 1000)

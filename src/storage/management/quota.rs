@@ -35,6 +35,8 @@ pub(crate) struct QuotaSeries {
   pub meter: String,
   pub unit: String,
   pub label: Label,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub resets_at: Option<String>,
   pub count: i64,
   pub points: Vec<(i64, f64)>,
 }
@@ -62,13 +64,14 @@ impl ManagementStore {
     &self,
     from: i64,
     to: i64,
+    latest_only: bool,
   ) -> Result<Vec<QuotaSeries>, RepositoryError> {
     let mut series = vec![];
     {
       let db = self.lock()?;
       // SQLite's single max() selects the accompanying label from the last observation.
       let mut statement = db.prepare(
-        "SELECT provider,account,kind,meter,unit,label,max(at_ms),count(*)
+        "SELECT provider,account,kind,meter,unit,label,max(at_ms),count(*),resets_at,value
         FROM quota_samples WHERE at_ms>=?1 AND at_ms<?2 GROUP BY provider,account,kind,meter,unit",
       )?;
       let mut samples = db.prepare(
@@ -88,9 +91,15 @@ impl ManagementStore {
           meter: row.get(3)?,
           unit: row.get(4)?,
           label,
+          resets_at: row.get(8)?,
           count,
           points: vec![],
         };
+        if latest_only {
+          item.points.push((last, row.get(9)?));
+          series.push((std::cmp::Reverse(last), item));
+          continue;
+        }
         let mut points = samples.query(params![
           item.provider,
           item.account,

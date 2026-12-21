@@ -23,6 +23,8 @@ pub(super) fn operator() -> Router<Arc<App>> {
     .route("/storage/detail", get(storage::detail))
     .route("/storage/prune-usage", post(storage::prune_usage))
     .route("/usage", get(usage::global_usage))
+    .route("/usage/sessions", get(usage::sessions))
+    .route("/usage/accounts", get(usage::accounts))
     .route("/usage/series", get(usage::global_series))
     .route("/usage/daily", get(usage::global_daily))
     .route("/sessions/{id}/usage", get(usage::session_usage))

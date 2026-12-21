@@ -51,17 +51,25 @@ fn bucket_starts(from: i64, to: i64, step: i64) -> impl Iterator<Item = i64> {
 pub struct Range {
   from_ms: Option<i64>,
   to_ms: Option<i64>,
+  #[serde(default)]
+  totals_only: bool,
+}
+impl Range {
+  fn bounds(&self) -> Result<(i64, i64), ApplicationError> {
+    let from = self.from_ms.unwrap_or(0);
+    let to = self.to_ms.unwrap_or_else(|| now() + 1);
+    if from < 0 || to <= from {
+      return Err(ApplicationError::invalid("invalid usage range"));
+    }
+    Ok((from, to))
+  }
 }
 async fn usage(
   app: Arc<App>,
   session: Option<String>,
   range: Range,
 ) -> Result<Value, ApplicationError> {
-  let from = range.from_ms.unwrap_or(0);
-  let to = range.to_ms.unwrap_or_else(|| now() + 1);
-  if from < 0 || to <= from {
-    return Err(ApplicationError::invalid("invalid usage range"));
-  }
+  let (from, to) = range.bounds()?;
   let global = session.is_none();
   let management = app.management.clone();
   let rows =
@@ -83,24 +91,51 @@ async fn usage(
       "by_provider_model": by_provider_model,
     },
   });
-  if global {
-    let management = app.management.clone();
-    let series = blocking(move || Ok(management.quota_series(from, to)?)).await?;
-    let providers = app.get_providers();
-    let meters = series
-      .iter()
-      .map(|item| {
-        let mut meter = json!(item);
-        let account = providers
-          .get(&item.provider)
-          .and_then(|p| p.accounts.iter().find(|a| a.account_id == item.account));
-        meter["account_name"] = json!(account.map(|a| &a.name));
-        meter
-      })
-      .collect();
-    result["account_quota"] = Value::Array(meters);
+  if global && !range.totals_only {
+    result["account_quota"] = meters(&app, from, to, false).await?;
   }
   Ok(result)
+}
+async fn meters(
+  app: &App,
+  from: i64,
+  to: i64,
+  latest_only: bool,
+) -> Result<Value, ApplicationError> {
+  let management = app.management.clone();
+  let series = blocking(move || Ok(management.quota_series(from, to, latest_only)?)).await?;
+  let providers = app.get_providers();
+  let meters = series
+    .iter()
+    .map(|item| {
+      let mut meter = json!(item);
+      let account = providers
+        .get(&item.provider)
+        .and_then(|p| p.accounts.iter().find(|a| a.account_id == item.account));
+      meter["account_name"] = json!(account.map(|a| &a.name));
+      meter
+    })
+    .collect();
+  Ok(Value::Array(meters))
+}
+/// Latest recorded allowances across all time, independent of the history picker.
+pub async fn accounts(app: Arc<App>) -> Result<Value, ApplicationError> {
+  Ok(json!({"latest":meters(&app,0,now()+1,true).await?}))
+}
+pub async fn sessions(app: Arc<App>, range: Range) -> Result<Value, ApplicationError> {
+  let (from, to) = range.bounds()?;
+  let management = app.management.clone();
+  let rows = blocking(move || Ok(management.session_usage(from, to)?)).await?;
+  let sessions: Vec<_> = rows
+    .iter()
+    .filter(|r| r.usage.total_tokens > 0)
+    .map(|r| {
+      json!({
+        "id":r.id,"name":r.name,"deleted":r.deleted,"totals":describe_totals(&r.usage)
+      })
+    })
+    .collect();
+  Ok(json!({"sessions":sessions}))
 }
 pub async fn global_usage(app: Arc<App>, range: Range) -> Result<Value, ApplicationError> {
   usage(app, None, range).await
@@ -312,14 +347,33 @@ async fn daily(app: Arc<App>, id: Option<String>, query: Daily) -> Result<Value,
     }
     let rows = management.usage_buckets(id.as_deref(), first, to, step)?;
     let by_day = management.usage_buckets(id.as_deref(), first, to, DAY_MS)?;
-    let starting_at =
-      |rows: &[UsageBucket], at: i64| -> Usage { rows.iter().filter(|r| r.start_ms == at).sum() };
+    // Sparse per-model contributions preserve sub-day boundaries on every screen width.
+    let mut totals = BTreeMap::<i64, i64>::new();
+    let mut models = BTreeMap::<(String, String), Vec<(i64, i64)>>::new();
+    for row in rows {
+      let n = row.usage.total_tokens;
+      if n > 0 {
+        *totals.entry(row.start_ms).or_default() += n;
+        if id.is_none() {
+          models.entry((row.provider, row.model)).or_default().push((row.start_ms, n));
+        }
+      }
+    }
     let buckets: Vec<_> = bucket_starts(first, to, step)
-      .map(|at| json!({"start_ms":at,"total_tokens":starting_at(&rows, at).total_tokens}))
+      .map(|at| json!({"start_ms":at,"total_tokens":totals.get(&at).copied().unwrap_or(0)}))
       .collect();
+    let models: Vec<_> = models
+      .into_iter()
+      .map(|((provider, model), points)| json!({"provider":provider,"model":model,"points":points}))
+      .collect();
+    let mut daily = BTreeMap::<i64, Usage>::new();
+    for row in by_day {
+      let sum = daily.entry(row.start_ms).or_default();
+      *sum = *sum + row.usage;
+    }
     let mut days = Vec::new();
     for at in bucket_starts(first, to, DAY_MS) {
-      let usage = starting_at(&by_day, at);
+      let usage = daily.get(&at).copied().unwrap_or_default();
       days.push(json!({
         "date": calendar::format_date(at + offset)?,
         "input_tokens": usage.input_tokens,
@@ -339,6 +393,7 @@ async fn daily(app: Arc<App>, id: Option<String>, query: Daily) -> Result<Value,
         "bucket_ms": step,
       },
       "days": days,
+      "models":models,
       "buckets": buckets,
     }))
   })
