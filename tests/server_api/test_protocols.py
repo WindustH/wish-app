@@ -330,6 +330,27 @@ class ProtocolsTests(ServerTestCase):
         stored = self.api("GET", f"/api/sessions/{sid}/history/{reasoning[0]['record']['sequence']}")
         self.assertIn("unknown-format-signature", json.dumps(stored))
 
+    def test_google_tool_json_schema(self):
+        self.stop()
+        config = json.loads(self.config.read_text())
+        config["providers"]["google-replay"] = {
+            "protocol": "google_generate_content", "base_url": f"http://127.0.0.1:{self.upstream.server_port}",
+            "path": "/replay/google_generate_content", "auth": "none",
+        }
+        self.config.write_text(json.dumps(config))
+        self.start()
+        sid = self.create(model="gemini-4-helium", provider="google-replay", shell=True)
+        self.enqueue(sid)
+        self.api("POST", f"/api/sessions/{sid}/run", expected=202)
+        status = self.wait_finished(sid)["status"]
+        self.assertEqual(status["last_operation"]["outcome"], "Completed")
+        declarations = self.upstream.requests[-1]["tools"][0]["functionDeclarations"]
+        schemas = {d["name"]: d["parametersJsonSchema"] for d in declarations}
+        self.assertTrue(all("parameters" not in d for d in declarations))
+        self.assertFalse(schemas["perceive"]["additionalProperties"])
+        self.assertFalse(schemas["shell"]["additionalProperties"])
+        self.assertEqual(schemas["shell"]["properties"]["timeout"]["exclusiveMinimum"], 0)
+
     def test_google_stream_keeps_each_signed_thought_part(self):
         self.stop()
         config = json.loads(self.config.read_text())
