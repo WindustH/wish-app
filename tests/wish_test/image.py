@@ -68,6 +68,10 @@ class ImageUpstream(BaseHTTPRequestHandler):
         elif self.path.startswith('/fail/'):self.reply({'error':{'message':'deliberate failure'}},502)
         elif self.path.startswith('/gemini/'):self.reply({'candidates':[{'content':{'parts':[{'thought':True,'inlineData':{'mimeType':'image/png','data':'intermediate-not-final'}},{'inlineData':{'mimeType':'image/png','data':B64}}]}}]})
         elif self.path.startswith('/interactions/'):
+            if body.get('model')=='rejected-interactions':
+                self.reply({'error':{'status':'INVALID_ARGUMENT','message':'sensitive mock upstream detail'}},400);return
+            if body.get('model')=='uncertain-interactions':
+                self.reply({'error':{'status':'INTERNAL'}},500);return
             references=[item for item in body['input'] if item['type']=='image']
             if not references:
                 self.reply({'outputs':[{'type':'image','mime_type':'image/png','data':B64}]})

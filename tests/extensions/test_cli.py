@@ -176,6 +176,39 @@ class ExtensionCliTests(ServerTestCase):
         self.assertNotEqual(self.run_command(sid, "wish image_generate 'blocked'")[0], 0)
         self.assertEqual(len(server.seen), count)
 
+    def test_google_interactions_image_wire(self):
+        import threading
+        from http.server import ThreadingHTTPServer
+        from wish_test.image import ImageUpstream
+        server=ThreadingHTTPServer(('127.0.0.1',0),ImageUpstream)
+        server.seen=[]
+        threading.Thread(target=server.serve_forever,daemon=True).start()
+        self.addCleanup(server.server_close);self.addCleanup(server.shutdown)
+        config=self.api('GET','/api/config')
+        config['config']['accounts']={'images':{'name':'Images','preset':'custom','api_key':'synthetic-secret'}}
+        config['config']['image_generation']={'order':['gemini_images'],'providers':{'gemini_images':{
+            'preset':'gemini_interactions_images','credential_id':'images','model':'gemini-nano-banana-3',
+            'base_url':f'http://127.0.0.1:{server.server_port}/interactions','proxy_enabled':False}}}
+        self.api('PUT','/api/config',config)
+        sid=self.create(model='run-command',shell=True)
+        self.api('PUT',f'/api/sessions/{sid}/tools',{'image_generate':True})
+        args={'prompt':'test','service':'gemini_images'}
+        self.assertTrue(self.invoke(sid,'google_interactions_image',args)['images'])
+        _,path,headers,body=server.seen[-1]
+        self.assertEqual(path,'/interactions/interactions')
+        self.assertEqual({k.lower():v for k,v in headers.items()}['api-revision'],'2026-05-20')
+        self.assertEqual(body,{'model':'gemini-nano-banana-3','input':[{'type':'text','text':'test'}]})
+        self.invoke(sid,'google_interactions_image',{**args,'parameters':{'aspect_ratio':'16:9','image_size':'2K'}})
+        self.assertEqual(server.seen[-1][3]['response_format'],{'type':'image','aspect_ratio':'16:9','image_size':'2K'})
+        for model,expected,reason in [('rejected-interactions',2,'HTTP 400 INVALID_ARGUMENT'),
+                                       ('uncertain-interactions',3,'Inspect the state')]:
+            before=len(server.seen)
+            code,text=self.run_command(sid,'wish image_generate call google_interactions_image --json '+shlex.quote(json.dumps({**args,'model':model})))
+            self.assertEqual(code,expected,text)
+            self.assertIn(reason,text)
+            self.assertNotIn('sensitive mock upstream detail',text)
+            self.assertEqual(len(server.seen),before+1)
+
     def test_independent_image_wire_families(self):
         import threading
         from http.server import ThreadingHTTPServer

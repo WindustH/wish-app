@@ -39,6 +39,13 @@ impl Execution<'_> {
       } else {
         transport.execute(&call).await.map_err(|_| "Image request interrupted; upstream outcome may be unknown. Do not automatically submit it again.".to_string())?
       };
+      if !querying
+        && !reply.is_success()
+        && let Some(reason) = self.protocol.0.rejection(reply.status, &reply.body)
+      {
+        submitted.store(false, Ordering::Relaxed);
+        return Err(reason);
+      }
       // A successful submission or status query can still be pending. Preserve
       // its requested minimum; the enclosing operation owns cancellation.
       let minimum = Duration::from_millis(reply.get_retry_after_ms().unwrap_or_default());

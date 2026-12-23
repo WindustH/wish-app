@@ -50,11 +50,16 @@ pub(crate) fn submission(
   }) {
     return Err(Error::Build("unknown Gemini image response_format field".into()));
   }
-  format.insert("type".into(), json!("image"));
-  format.insert("delivery".into(), json!("inline"));
-  Draft::post_json(
-    &json!({"model":model,"input":input,"generation_config":generation,"response_format":format}),
-  )
+  // Use the documented minimal Nano Banana request for default generation.
+  let mut body = json!({"model":model,"input":input});
+  if !generation.is_empty() {
+    body["generation_config"] = Value::Object(generation);
+  }
+  if !format.is_empty() {
+    format.insert("type".into(), json!("image"));
+    body["response_format"] = Value::Object(format);
+  }
+  Draft::post_json(&body)
 }
 
 use crate::extensions::shared::images::ImageSource;

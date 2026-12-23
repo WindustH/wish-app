@@ -26,7 +26,25 @@ impl ImageDriver for GeminiInteractionsImages {
     credentials: &Credentials,
     draft: Draft,
   ) -> Result<Call, Error> {
-    super::endpoint::call(base, path, credentials, draft)
+    let mut call = super::endpoint::call(base, path, credentials, draft)?;
+    call.headers.push(("Api-Revision".into(), "2026-05-20".into()));
+    Ok(call)
+  }
+  fn rejection(&self, status: u16, body: &[u8]) -> Option<String> {
+    if !matches!(status, 400 | 401 | 403 | 404 | 429) {
+      return None;
+    }
+    let payload: Value = serde_json::from_slice(body).ok()?;
+    let code = payload.pointer("/error/status")?.as_str()?;
+    let reason = match (status, code) {
+      (400, "INVALID_ARGUMENT") => "check model and request parameters",
+      (401, "UNAUTHENTICATED") => "check provider credentials",
+      (403, "PERMISSION_DENIED") => "check API and model access",
+      (404, "NOT_FOUND") => "check endpoint and model availability",
+      (429, "RESOURCE_EXHAUSTED") => "check rate limits and quota",
+      _ => return None,
+    };
+    Some(format!("Gemini Interactions rejected image request: HTTP {status} {code}; {reason}"))
   }
   fn submission(&self, model: &str, prompt: &str, parameters: &Parameters) -> Result<Draft, Error> {
     super::interactions::with_images(model, prompt, parameters, &[])

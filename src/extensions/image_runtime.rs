@@ -20,6 +20,11 @@ pub type Upload<'a> = Pin<
 >;
 pub trait ImageDriver: Sync {
   fn id(&self) -> &'static str;
+  /// Only a verified provider rejection of the initial POST may clear uncertainty.
+  /// Never include untrusted response text or credentials in this message.
+  fn rejection(&self, _status: u16, _body: &[u8]) -> Option<String> {
+    None
+  }
   fn subscription(&self) -> bool {
     false
   }
