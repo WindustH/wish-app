@@ -35,13 +35,25 @@ impl ImageDriver for GeminiInteractionsImages {
       return None;
     }
     let payload: Value = serde_json::from_slice(body).ok()?;
-    let code = payload.pointer("/error/status")?.as_str()?;
+    // Interactions uses string error.code, while Google RPC envelopes use
+    // numeric code with a symbolic status. Only expose allowlisted facts.
+    let error = payload.get("error")?;
+    let code = error["code"].as_str().or_else(|| error["status"].as_str())?;
     let reason = match (status, code) {
-      (400, "INVALID_ARGUMENT") => "check model and request parameters",
-      (401, "UNAUTHENTICATED") => "check provider credentials",
-      (403, "PERMISSION_DENIED") => "check API and model access",
-      (404, "NOT_FOUND") => "check endpoint and model availability",
-      (429, "RESOURCE_EXHAUSTED") => "check rate limits and quota",
+      (400, "invalid_request" | "INVALID_ARGUMENT") => "check model and request parameters",
+      (401, "unauthenticated" | "UNAUTHENTICATED") => "check provider credentials",
+      (403, "permission_denied" | "PERMISSION_DENIED") => "check API and model access",
+      (404, "not_found" | "NOT_FOUND") => "check endpoint and model availability",
+      (429, "too_many_requests" | "RESOURCE_EXHAUSTED") => {
+        if error["message"]
+          .as_str()
+          .is_some_and(|text| text.contains("(limit: 0 input tokens per minute on Free Tier)"))
+        {
+          "Free Tier allows 0 input tokens per minute for this model. Check the project's billing tier and quota in Google AI Studio. Waiting or retrying will not help"
+        } else {
+          "check rate limits and quota in Google AI Studio"
+        }
+      }
       _ => return None,
     };
     Some(format!("Gemini Interactions rejected image request: HTTP {status} {code}; {reason}"))

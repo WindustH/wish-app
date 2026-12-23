@@ -68,6 +68,12 @@ class ImageUpstream(BaseHTTPRequestHandler):
         elif self.path.startswith('/fail/'):self.reply({'error':{'message':'deliberate failure'}},502)
         elif self.path.startswith('/gemini/'):self.reply({'candidates':[{'content':{'parts':[{'thought':True,'inlineData':{'mimeType':'image/png','data':'intermediate-not-final'}},{'inlineData':{'mimeType':'image/png','data':B64}}]}}]})
         elif self.path.startswith('/interactions/'):
+            if body.get('model')=='gemini-nano-banana-3' and body['input'][0]['text']=='zero-tier':
+                self.reply({'error':{'code':'too_many_requests','message':'Rate limit exceeded for model gemini-nano-banana-3 (limit: 0 input tokens per minute on Free Tier). sensitive mock upstream detail'}},429);return
+            if body.get('model')=='throttled-interactions':
+                self.reply({'error':{'code':'too_many_requests','message':'sensitive mock upstream detail'}},429);return
+            if body.get('model')=='invalid-interactions':
+                self.reply({'error':{'code':'invalid_request','message':'sensitive mock upstream detail'}},400);return
             if body.get('model')=='rejected-interactions':
                 self.reply({'error':{'status':'INVALID_ARGUMENT','message':'sensitive mock upstream detail'}},400);return
             if body.get('model')=='uncertain-interactions':

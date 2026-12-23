@@ -200,10 +200,13 @@ class ExtensionCliTests(ServerTestCase):
         self.assertEqual(body,{'model':'gemini-nano-banana-3','input':[{'type':'text','text':'test'}]})
         self.invoke(sid,'google_interactions_image',{**args,'parameters':{'aspect_ratio':'16:9','image_size':'2K'}})
         self.assertEqual(server.seen[-1][3]['response_format'],{'type':'image','aspect_ratio':'16:9','image_size':'2K'})
-        for model,expected,reason in [('rejected-interactions',2,'HTTP 400 INVALID_ARGUMENT'),
+        for model,expected,reason in [('gemini-nano-banana-3',2,'Free Tier allows 0 input tokens per minute'),
+                                       ('throttled-interactions',2,'HTTP 429 too_many_requests; check rate limits'),
+                                       ('invalid-interactions',2,'HTTP 400 invalid_request'),
+                                       ('rejected-interactions',2,'HTTP 400 INVALID_ARGUMENT'),
                                        ('uncertain-interactions',3,'Inspect the state')]:
             before=len(server.seen)
-            code,text=self.run_command(sid,'wish image_generate call google_interactions_image --json '+shlex.quote(json.dumps({**args,'model':model})))
+            code,text=self.run_command(sid,'wish image_generate call google_interactions_image --json '+shlex.quote(json.dumps({**args,'model':model,'prompt':'zero-tier'})))
             self.assertEqual(code,expected,text)
             self.assertIn(reason,text)
             self.assertNotIn('sensitive mock upstream detail',text)
