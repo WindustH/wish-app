@@ -1,30 +1,104 @@
-//! Sound is attached to enabled Codex model accounts. No parallel credentials, provider
-//! fallback, or integration with user-supplied MCP endpoints. Only audio is published.
-use super::{app::App, session::SessionSlot};
+//! Ordered Sound services share ChatGPT credentials, not model enablement or endpoints.
+//! One service per account, one submission, no account fallback or retry.
+use super::{
+  accounts::{AccountConfig, AccountRegistry},
+  config::Config,
+  error::ApplicationError,
+  session::SessionSlot,
+};
 use crate::{
   extensions::invocation::{Failure, Report, SoundRequest},
   tool::providers::{Catalog, Provider},
   utils::{atomic_file, bounded_file},
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-pub(super) fn catalog(app: &App, current: &str) -> Catalog {
-  let accounts = app.get_service_accounts();
-  let mut models = app.get_providers().into_iter().collect::<Vec<_>>();
-  models.sort_by_key(|(id, _)| id != current);
-  let mut providers: Vec<Provider> = vec![];
-  for (_, model) in models {
-    if !model.config.enabled || model.config.preset.as_deref() != Some("openai_codex") {
-      continue;
-    }
-    for id in model.config.effective_credential_ids() {
-      let Some(a) = accounts.get(&format!("account:{id}")) else { continue };
-      if !a.enabled || !a.config.is_codex() || providers.iter().any(|p| p.id == id) {
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SoundConfig {
+  pub order: Vec<String>,
+  pub providers: BTreeMap<String, SoundService>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SoundService {
+  pub credential_id: String,
+  pub enabled: bool,
+  pub proxy_enabled: bool,
+}
+
+impl SoundConfig {
+  pub(super) fn from_models(config: &Config) -> Self {
+    let mut services = Self::default();
+    let mut models = config.providers.iter().collect::<Vec<_>>();
+    models.sort_by_key(|(id, _)| *id != &config.defaults.provider);
+    for (_, model) in models {
+      if !model.enabled || model.preset.as_deref() != Some("openai_codex") {
         continue;
       }
+      for id in model.effective_credential_ids() {
+        let Some(account) = config.accounts.get(id).filter(|a| a.is_codex()) else { continue };
+        if services.providers.contains_key(id) {
+          continue;
+        }
+        // Retain the service ID used by existing commands and pending receipts.
+        services.order.push(id.to_owned());
+        services.providers.insert(
+          id.to_owned(),
+          SoundService {
+            credential_id: id.to_owned(),
+            enabled: true,
+            proxy_enabled: account.proxy_enabled,
+          },
+        );
+      }
+    }
+    services
+  }
+
+  pub(super) fn validate(
+    &self,
+    accounts: &BTreeMap<String, AccountConfig>,
+  ) -> Result<(), ApplicationError> {
+    let mut ids = BTreeSet::new();
+    if self.providers.len() != self.order.len()
+      || self
+        .order
+        .iter()
+        .any(|id| id.trim().is_empty() || !self.providers.contains_key(id) || !ids.insert(id))
+    {
+      return Err(
+        ApplicationError::invalid("invalid Sound service order").with_code("media.invalid_order"),
+      );
+    }
+    let mut bound = BTreeSet::new();
+    for service in self.providers.values() {
+      let id = &service.credential_id;
+      if !accounts.get(id).is_some_and(AccountConfig::is_codex) {
+        return Err(
+          ApplicationError::invalid("Sound requires a ChatGPT account")
+            .with_code("media.account_incompatible"),
+        );
+      }
+      if !bound.insert(id) {
+        return Err(
+          ApplicationError::invalid("duplicate Sound account").with_code("sound.account_duplicate"),
+        );
+      }
+    }
+    Ok(())
+  }
+
+  pub(super) fn catalog(&self, accounts: &AccountRegistry) -> Catalog {
+    let mut providers = vec![];
+    for (id, service) in &self.providers {
+      let Some(a) = accounts.get(&format!("account:{}", service.credential_id)) else { continue };
       providers.push(Provider {
-        id: id.into(),
+        id: id.clone(),
         name: a.config.name.clone(),
         preset: "openai_codex".into(),
         model: None,
@@ -33,15 +107,15 @@ pub(super) fn catalog(app: &App, current: &str) -> Catalog {
         image_required: None,
         reference_images: None,
         image_options: None,
-        enabled: true,
-        available: !a.client.get_api_key().is_empty(),
+        enabled: service.enabled,
+        available: a.enabled && a.config.is_codex() && !a.client.get_api_key().is_empty(),
       });
     }
-  }
-  Catalog {
-    default_order: providers.iter().map(|p| p.id.clone()).collect(),
-    providers,
-    failure_policy: "one_account_no_resubmission",
+    Catalog {
+      default_order: self.order.clone(),
+      providers,
+      failure_policy: "one_account_no_resubmission",
+    }
   }
 }
 
@@ -53,22 +127,22 @@ pub(super) async fn run(
   let app = owner.app.upgrade().ok_or("server closed")?;
   let session = owner.get_descriptor().id;
   let config = app.config_file.lock().await;
-  if !config
+  let binding = config
     .config
-    .providers
-    .values()
-    .any(|p| p.enabled && p.preset.as_deref() == Some("openai_codex") && p.uses_account(service))
-  {
-    return Err("The Codex model account is no longer enabled".into());
-  }
+    .sound
+    .as_ref()
+    .and_then(|sound| sound.providers.get(service))
+    .filter(|binding| binding.enabled)
+    .ok_or("Sound service is no longer enabled")?;
+  let credential_id = binding.credential_id.clone();
   let account = app
     .get_service_accounts()
-    .get(&format!("account:{service}"))
+    .get(&format!("account:{credential_id}"))
     .filter(|a| a.enabled && a.config.is_codex() && !a.client.get_api_key().is_empty())
     .cloned()
     .ok_or("ChatGPT account unavailable")?;
   let credentials = account.client.get_credentials();
-  let proxy = config.config.proxy.policy(account.config.proxy_enabled);
+  let proxy = config.config.proxy.policy(binding.proxy_enabled);
   drop(config);
   let root = app.data_dir.shell(&session).join("sound");
   let receipt = request.receipt().unwrap_or_else(uuid::Uuid::new_v4);
@@ -79,7 +153,12 @@ pub(super) async fn run(
       .await
       .map_err(|_| "Sound receipt not found in this session")?;
     saved = serde_json::from_slice(&bytes).map_err(|_| "invalid Sound receipt")?;
-    if saved["service"] != service || saved["account"] != json!(credentials.account_id) {
+    // Pre-service receipts used the account key itself as the service ID.
+    let original = saved["credential_id"].as_str().or_else(|| saved["service"].as_str());
+    if saved["service"] != service
+      || original != Some(credential_id.as_str())
+      || saved["account"] != json!(credentials.account_id)
+    {
       return Err("Check status with the original Sound account".into());
     }
   }
@@ -96,7 +175,7 @@ pub(super) async fn run(
     if request.receipt().is_none()
       && let Some(task) = result.task
     {
-      let record = json!({"task":task,"service":service,"account":credentials.account_id});
+      let record = json!({"task":task,"service":service,"credential_id":credential_id,"account":credentials.account_id});
       atomic_file::write(&path, record.to_string().as_bytes())
         .await
         .map_err(|_| Failure::Unknown("Cannot store Sound receipt. Do not resubmit.".into()))?;

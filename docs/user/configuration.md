@@ -388,7 +388,7 @@ You can browse every supported preset and its fields in the web UI under **Setti
 
 Image catalog entries may include `service: {id, name}` to group model templates under one service in the UI. The template `id` selects the wire contract. Selecting another model template changes both `preset` and `model`, retaining the configured account and endpoint override.
 
-Bundled extensions use native model accounts. Sign in to ChatGPT, enable its Codex model provider, then enable **Audio generation** in tool permissions. This is ChatGPT Sound, not the OpenAI API speech endpoint. Availability and usage limits depend on the account. No separate Sound key is needed. `wish audio_generate list` shows eligible local services without checking remote entitlements. Use `--service ID` to pin the same account across calls.
+Bundled extensions use native model accounts. Sign in to ChatGPT, add a service in **Extension tools → Audio generation**, then enable **Audio generation** in tool permissions. `sound` uses an ordered `providers` map (one service per ChatGPT account, with `credential_id`, `enabled` and `proxy_enabled`) and `order`. The endpoint is fixed. Older installations start with their existing enabled Codex bindings; saving an empty list leaves Sound unconfigured. Service priority and enablement are independent of chat models. Reordering never causes a submitted job to retry. This is ChatGPT Sound, not the OpenAI API speech endpoint. Availability and usage limits depend on the account. No separate Sound key is needed. `wish audio_generate list` shows eligible local services without checking remote entitlements. Use `--service ID` to pin the same account across calls.
 
 ```sh
 wish audio_generate voices --filter Mandarin

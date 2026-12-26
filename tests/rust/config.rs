@@ -84,3 +84,30 @@ fn only_retired_bindings_leave_stored_config() {
   assert!(!new.defaults.tools.sound);
   assert!(!super::super::config_file::ConfigFile::normalize_stored(&new).unwrap().1);
 }
+
+#[test]
+fn sound_imports_each_enabled_model_account_once_and_respects_explicit_empty_settings() {
+  use super::super::config_file::ConfigFile;
+  let old:Config=serde_json::from_value(json!({
+    "accounts":{"a":{"preset":"openai_codex","api_key":"a","proxy_enabled":false},"b":{"preset":"openai_codex","api_key":"b"},"c":{"preset":"openai_codex"},"other":{"preset":"deepseek"}},
+    "providers":{"first":{"preset":"openai_codex","protocol":"codex_responses","base_url":"https://example.org","path":"/responses","credential_ids":["a","b"]},"default":{"preset":"openai_codex","protocol":"codex_responses","base_url":"https://example.org","path":"/responses","credential_id":"b"},"off":{"enabled":false,"preset":"openai_codex","protocol":"codex_responses","base_url":"https://example.org","path":"/responses","credential_id":"c"}},
+    "defaults":{"provider":"default"}
+  })).unwrap();
+  let (mut new, migrated) = ConfigFile::normalize_stored(&old).unwrap();
+  assert!(!migrated);
+  new.validate().unwrap();
+  let services = new.sound.as_ref().unwrap();
+  assert_eq!(services.order, ["b", "a"]);
+  assert!(!services.providers["a"].proxy_enabled);
+  let mut bad = services.clone();
+  bad.providers.get_mut("a").unwrap().credential_id = "other".into();
+  assert!(bad.validate(&new.accounts).is_err());
+  bad.providers.get_mut("a").unwrap().credential_id = "b".into();
+  assert!(bad.validate(&new.accounts).is_err());
+  let mut bad = services.clone();
+  bad.order[1] = "b".into();
+  assert!(bad.validate(&new.accounts).is_err());
+  new.sound = Some(Default::default());
+  assert!(ConfigFile::normalize_stored(&new).unwrap().0.sound.unwrap().providers.is_empty());
+  assert!(!new.defaults.tools.sound);
+}

@@ -64,6 +64,9 @@ class SoundTests(ServerTestCase):
         self.upstream.fail_sound=False
         settings=self.api('GET','/api/config')
         settings['config']['providers']['chatgpt']=self.codex_provider()
+        settings = self.api('PUT','/api/config',settings)
+        settings['config']['sound'] = {'order':['model-chatgpt'], 'providers':{
+            'model-chatgpt':{'credential_id':'model-chatgpt','enabled':True,'proxy_enabled':False}}}
         self.api('PUT','/api/config',settings)
         self.sid=self.create(model='run-command',shell=True)
 
@@ -107,3 +110,31 @@ class SoundTests(ServerTestCase):
         self.upstream.fail_sound=True
         self.invoke('rain --seconds 4',3)
         self.assertEqual(len(self.upstream.sound_calls),1)
+
+    def test_live_service_priority_and_removal(self):
+        self.api('PUT', f'/api/sessions/{self.sid}/tools', {'sound':True})
+        state = self.api('GET','/api/config')
+        config = state['config']
+        config['providers']['chatgpt']['enabled'] = False
+        config['accounts']['other'] = {'name':'Other','preset':'openai_codex','api_key':'second-token'}
+        sound = config['sound']
+        sound['providers']['second']={'credential_id':'other','enabled':True,'proxy_enabled':False}
+        sound['order']=['second','model-chatgpt']
+        state=self.api('PUT','/api/config',state)
+        self.assertEqual(self.invoke('list')['tools'][0]['services'],['second','model-chatgpt'])
+        self.invoke('voices --service model-chatgpt')
+        state['config']['sound']['providers']['second']['enabled']=False
+        state=self.api('PUT','/api/config',state)
+        self.invoke('voices --service second',2)
+        self.assertEqual(self.invoke('voices')['provider'],'model-chatgpt')
+        job=self.invoke('rain --seconds 2')
+        state['config']['sound']={'order':['model-chatgpt'], 'providers':{
+            'model-chatgpt':{'credential_id':'other','enabled':True,'proxy_enabled':False}}}
+        state=self.api('PUT','/api/config',state)
+        self.invoke('status '+job['receipt'],2)
+        state['config']['sound']={'order':[],'providers':{}}
+        state=self.api('PUT','/api/config',state)
+        self.assertEqual(self.invoke('list')['tools'],[])
+        self.invoke('voices',2)
+        self.assertIn('model-chatgpt',state['config']['accounts'])
+        self.assertEqual(len(self.upstream.sound_calls),3)

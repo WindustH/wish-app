@@ -29,7 +29,7 @@ pub(crate) const REGISTRATION: Registration = Registration {
     input_schema:json!({"type":"object","additionalProperties":false,"properties":{
       "action":{"enum":["generate","status","voices","preview"],"type":"string","default":"generate"},
       "prompt":{"type":"string","minLength":1,"maxLength":4000},"seconds":{"type":"number","minimum":0.1,"maximum":180,"multipleOf":0.1},
-      "service":{"type":"string","description":"ChatGPT account service ID, defaults to an enabled Codex model account."},
+      "service":{"type":"string","description":"Sound service ID; defaults to the first available service in settings order."},
       "voice_id":{"type":"string"},"text":{"type":"string","maxLength":8000},"filter":{"type":"string","maxLength":100},"page":{"type":"integer","minimum":1},"receipt":{"type":"string"}
     }})}
   },

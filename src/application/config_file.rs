@@ -25,6 +25,11 @@ impl ConfigFile {
     canonical.normalize_accounts()?;
     let migrated = serde_json::to_value(config).map_err(ApplicationError::internal)?
       != serde_json::to_value(&canonical).map_err(ApplicationError::internal)?;
+    // Expose legacy model bindings to the editor without rewriting an otherwise unchanged
+    // file on startup. The next settings save persists the list, even when intentionally empty.
+    if canonical.sound.is_none() {
+      canonical.sound = Some(super::sound::SoundConfig::from_models(&canonical));
+    }
     Ok((canonical, migrated))
   }
   pub fn open(path: PathBuf, config: Config) -> Result<Self, ApplicationError> {
@@ -48,6 +53,10 @@ impl ConfigFile {
     restore(&mut value, &serde_json::to_value(&self.config).map_err(ApplicationError::internal)?)?;
     let mut config: Config =
       serde_json::from_value(value).map_err(|_| ApplicationError::config_document())?;
+    // A client that predates Sound must not reset an explicit order or resurrect removed services.
+    if config.sound.is_none() {
+      config.sound.clone_from(&self.config.sound);
+    }
     config.normalize_accounts()?;
     Ok(config)
   }

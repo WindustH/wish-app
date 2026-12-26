@@ -368,7 +368,11 @@ impl Config {
               .providers
               .values()
               .any(|service| service.enabled && service.uses_account(id))
-            || self.image_generation.providers.values().any(|s| s.enabled && s.uses_account(id));
+            || self.image_generation.providers.values().any(|s| s.enabled && s.uses_account(id))
+            || self
+              .sound
+              .as_ref()
+              .is_some_and(|s| s.providers.values().any(|p| p.enabled && p.credential_id == *id));
         let environment_ready = config
           .api_key_env
           .iter()

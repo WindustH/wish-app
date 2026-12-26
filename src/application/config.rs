@@ -40,6 +40,9 @@ pub struct Config {
   pub search: SearchConfig,
   pub fetch: super::fetch::FetchConfig,
   pub image_generation: super::image_generation::ImageConfig,
+  /// Absent only in pre-service configurations. An explicit empty list disables all routing.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub sound: Option<super::sound::SoundConfig>,
   // Accept retired service sections from disk without validating or re-emitting them.
   #[serde(rename = "video_generation", skip_serializing)]
   _video_generation: Option<serde::de::IgnoredAny>,
@@ -179,6 +182,9 @@ impl Config {
     self.resolved_search()?.validate(&providers)?;
     self.fetch.validate(&self.accounts)?;
     self.image_generation.validate(&self.accounts)?;
+    if let Some(sound) = &self.sound {
+      sound.validate(&self.accounts)?;
+    }
     self.defaults.run.budget.validate()?;
     self.usage.validate()
   }
@@ -554,6 +560,7 @@ impl Default for Config {
       search: Default::default(),
       fetch: Default::default(),
       image_generation: Default::default(),
+      sound: None,
       _video_generation: None,
       _audio_generation: None,
       _audio_transcription: None,

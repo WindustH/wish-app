@@ -93,7 +93,7 @@ impl Host for Adapter<'_> {
         .services
         .iter()
         .find(|p| request.service.as_ref().is_none_or(|id| id == &p.id))
-        .ok_or("No enabled ChatGPT model account for Sound. Sign in under Accounts.")?;
+        .ok_or("No matching Sound service. Check Audio generation and ChatGPT sign-in.")?;
       crate::application::sound::run(owner, &service.id, request).await
     })
   }

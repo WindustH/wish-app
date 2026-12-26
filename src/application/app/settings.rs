@@ -184,6 +184,7 @@ impl App {
     self.search.apply(search);
     self.fetch.apply(fetch);
     self.images.apply(images);
+    *self.sound.write().unwrap() = config.sound.clone().unwrap_or_default();
     self.management.set_stream_sample_limit(config.usage.stream_sample_limit);
     let management = self.management.clone();
     self.lifecycle.while_open(|| {

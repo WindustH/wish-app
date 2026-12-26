@@ -67,6 +67,7 @@ pub struct App {
   pub(super) search: SearchHub,
   pub(super) fetch: super::fetch::FetchHub,
   pub(super) images: super::image_generation::ImageHub,
+  pub(super) sound: RwLock<super::sound::SoundConfig>,
   pub(super) accounts: RwLock<AccountRegistry>,
 }
 
@@ -157,6 +158,7 @@ impl App {
         config.proxy.clone(),
         pools.clone(),
       )?,
+      sound: RwLock::new(config.sound.clone().unwrap_or_default()),
       images: super::image_generation::ImageHub::new(
         &config.image_generation,
         &config.proxy,
