@@ -85,17 +85,25 @@ fn paid(error: crate::tool::paid_operation::Failure) -> Failure {
   }
 }
 impl Host for Adapter<'_> {
+  fn sound(&self, request: crate::extensions::invocation::SoundRequest) -> Future<'_> {
+    Box::pin(async move {
+      self.require(Permission::AudioGeneration)?;
+      let owner = self.tools.slot.upgrade().ok_or("session is closed")?;
+      let service = self
+        .services
+        .iter()
+        .find(|p| request.service.as_ref().is_none_or(|id| id == &p.id))
+        .ok_or("No enabled ChatGPT model account for Sound. Sign in under Accounts.")?;
+      crate::application::sound::run(owner, &service.id, request).await
+    })
+  }
   fn image(&self, mut request: ImageRequest) -> Future<'_> {
     Box::pin(async move {
       self.require(Permission::ImageGeneration)?;
       let owner = self.tools.slot.upgrade().ok_or("session is closed")?;
       let mut snapshots = vec![];
-      for image in request
-        .images
-        .iter_mut()
-        .chain(request.mask.iter_mut())
-        .chain(request.markup.iter_mut())
-        .chain(request.references.iter_mut().map(|reference| &mut reference.image))
+      for image in
+        request.images.iter_mut().chain(request.mask.iter_mut()).chain(request.markup.iter_mut())
       {
         if owner.get_descriptor().tools.shell {
           *image = owner.aliases.expand(image).map_err(|e| e.to_string())?;
@@ -120,7 +128,6 @@ impl Host for Adapter<'_> {
         protocol.accepts_options(model, &request.options)
           && protocol.accepts_reference_count(model, request.images.len())
           && request.images.iter().all(|image| protocol.accepts_input(model, image))
-          && (request.references.is_empty() || protocol.precise_references(model))
           && (request.mask.is_none() || protocol.mask_editing(model))
           && (request.markup.is_none() || protocol.markup_editing(model))
       });

@@ -8,6 +8,7 @@ pub(crate) mod image_tool;
 pub mod preparation;
 pub(crate) mod search;
 pub(crate) mod search_tool;
+pub(crate) mod sound;
 pub mod sources;
 pub mod subscription_image;
 

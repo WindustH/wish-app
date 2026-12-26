@@ -77,6 +77,9 @@ pub(super) fn listing(
     Capability::WebSearch => Ok(app.search.provider_catalog(&accounts)),
     Capability::WebFetch => Ok(app.fetch.provider_catalog(&accounts)),
     Capability::ImageGenerate => Ok(app.images.provider_catalog(&accounts)),
+    Capability::AudioGenerate => {
+      Ok(crate::application::sound::catalog(&app, &owner.get_descriptor().provider))
+    }
     _ => Err("tool does not support provider discovery".into()),
   }
 }

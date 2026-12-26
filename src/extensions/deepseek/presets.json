@@ -19,6 +19,7 @@
       "key": "required",
       "base_url": "https://api.deepseek.com",
       "path": "/v1/tools/fetch",
+      "account_presets": ["deepseek"],
       "protocol": "deepseek_fetch"
     }
   ]

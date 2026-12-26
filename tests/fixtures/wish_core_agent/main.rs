@@ -1980,7 +1980,7 @@ fn upstream_retry_policies_and_progress() {
       wish_core::extension_host::search::SearchQuery { query: "test".into(), ..Default::default() };
     assert!(
       client
-        .search("brave_search".parse().unwrap(), &search, None, &[])
+        .search("deepseek_search".parse().unwrap(), &search, None, &[])
         .await
         .is_err()
     );

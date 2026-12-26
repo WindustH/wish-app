@@ -338,7 +338,6 @@ impl SearchHub {
           markup_editing: None,
           image_required: None,
           image_options: None,
-          precise_references: None,
           enabled: built.config.enabled,
           available: usable(built, accounts).is_ok(),
         })

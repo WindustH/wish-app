@@ -16,8 +16,6 @@ pub struct Provider {
   #[serde(skip_serializing_if = "Option::is_none")]
   pub reference_images: Option<bool>,
   #[serde(skip_serializing_if = "Option::is_none")]
-  pub precise_references: Option<bool>,
-  #[serde(skip_serializing_if = "Option::is_none")]
   pub image_options: Option<&'static [&'static str]>,
   pub enabled: bool,
   /// Local configuration/credential readiness, not a remote health or quota check.

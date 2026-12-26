@@ -20,6 +20,7 @@ pub struct Package {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Permission {
   ImageGeneration,
+  AudioGeneration,
   WebSearch,
   WebFetch,
 }

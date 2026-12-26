@@ -52,6 +52,7 @@ pub(crate) mod settings;
 mod shortcuts;
 pub(crate) mod skill_access;
 pub(crate) mod skills;
+mod sound;
 pub(crate) mod storage_cleanup;
 pub(crate) mod storage_usage;
 pub(crate) mod task_access;

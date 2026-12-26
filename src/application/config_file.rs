@@ -21,6 +21,7 @@ impl ConfigFile {
   /// checks the caller revision and restores redacted secrets before validation.
   pub(super) fn normalize_stored(config: &Config) -> Result<(Config, bool), ApplicationError> {
     let mut canonical = config.clone();
+    retire_services(&mut canonical);
     canonical.normalize_accounts()?;
     let migrated = serde_json::to_value(config).map_err(ApplicationError::internal)?
       != serde_json::to_value(&canonical).map_err(ApplicationError::internal)?;
@@ -83,6 +84,17 @@ impl ConfigFile {
     }
     super::provider::Provider::configured(id, &provider, &config, Default::default())
   }
+  /// Keep an exact, private copy before rewriting legacy settings, including inline secrets.
+  pub(super) async fn backup_before_migration(&self) -> Result<(), ApplicationError> {
+    let bytes = tokio::fs::read(&self.path).await.map_err(ApplicationError::internal)?;
+    if hash(&bytes) != self.revision {
+      return Err(ApplicationError::conflict("configuration changed during migration"));
+    }
+    let path = self.path.with_extension(format!("{}.bak", uuid::Uuid::new_v4()));
+    crate::utils::atomic_file::write(&path, &bytes).await.map_err(ApplicationError::internal)?;
+    eprintln!("Wish: stored a backup before settings migration: {}", path.display());
+    Ok(())
+  }
   /// Writes a configuration over the file and takes it as the current one.
   pub async fn write(&mut self, config: Config) -> Result<(), ApplicationError> {
     let bytes = serde_json::to_vec_pretty(&config).map_err(ApplicationError::internal)?;
@@ -91,6 +103,51 @@ impl ConfigFile {
     self.revision = hash(&bytes);
     Ok(())
   }
+}
+
+/// Retired built-ins are not valid targets for new settings. Remove their bindings and
+/// order entries at startup, never the underlying accounts (which may still be shared).
+fn retire_services(config: &mut Config) {
+  macro_rules! retire {
+    ($section:ident, $($preset:literal),+) => {{
+      let section = &mut config.$section;
+      section.providers.retain(|id, p| {
+        if matches!(p.preset.as_str(), $($preset)|+) {
+          section.order.retain(|s| s != id);
+          false
+        } else { true }
+      });
+    }};
+  }
+  retire!(
+    search,
+    "bocha",
+    "brave",
+    "exa",
+    "jina",
+    "metaso",
+    "perplexity_search",
+    "searxng",
+    "serper",
+    "tavily",
+    "tavily_keyless"
+  );
+  retire!(fetch, "jina_reader");
+  retire!(
+    image_generation,
+    "bfl_images",
+    "bfl_fill_images",
+    "fal_images",
+    "jimeng_images",
+    "novelai_images",
+    "replicate_images",
+    "runninghub_images",
+    "seedream_images",
+    "seedream_ark_images",
+    "stability_images",
+    "together_images",
+    "xai_images"
+  );
 }
 
 fn hash(bytes: &[u8]) -> String {

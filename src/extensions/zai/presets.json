@@ -6,7 +6,7 @@
       "protocol": "zai_search",
       "key": "required",
       "region": "global",
-      "borrows_from": [],
+      "account_presets": ["zai_global"],
       "brand": "Z.AI",
       "docs_url": "https://docs.z.ai/api-reference/tools/web-search",
       "key_url": "https://z.ai/manage-apikey/apikey-list"
@@ -19,6 +19,7 @@
       "key": "required",
       "base_url": "https://api.z.ai/api/paas/v4",
       "path": "/reader",
+      "account_presets": ["zai_global"],
       "protocol": "zai_reader"
     }
   ]

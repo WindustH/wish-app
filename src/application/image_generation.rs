@@ -1,4 +1,4 @@
-//! Configured image services: one paid submission, bounded polling, then session-local resources.
+//! Configured image services: one paid submission, then session-local resources.
 use super::{
   accounts::{AccountConfig, AccountRegistry},
   config::ProxyConfig,
@@ -298,7 +298,6 @@ impl ImageHub {
           image_required: Some(built.spec.protocol.image_required(&built.config.model)),
           reference_images: Some(built.spec.protocol.reference_images(&built.config.model)),
           image_options: Some(built.spec.protocol.request_options(&built.config.model)),
-          precise_references: Some(built.spec.protocol.precise_references(&built.config.model)),
           enabled: built.config.enabled,
           available: built.config.enabled
             && built.config.ready_account(accounts, |c| built.spec.protocol.credentials_ready(c)),
@@ -322,7 +321,6 @@ impl ImageHub {
       markup,
       options,
       provider,
-      references,
     } = request;
     if let Some(model) = model {
       crate::extensions::catalog::validate_model(model)?;
@@ -339,18 +337,6 @@ impl ImageHub {
     }) {
       return Err(
         "mask/markup requires session resource IDs and a local first source image".into(),
-      );
-    }
-    if references.len() > 8
-      || references.iter().any(|r| {
-        !resources::is_resource_id(&r.image)
-          || !(0.0..=1.0).contains(&r.strength)
-          || !(0.0..=1.0).contains(&r.fidelity)
-      })
-    {
-      return Err(
-        "precise references require at most eight session resource IDs, with strength/fidelity in 0..1"
-          .into(),
       );
     }
     if prompt.trim().is_empty() || prompt.len() > 32 * 1024 {
@@ -384,11 +370,6 @@ impl ImageHub {
                   || p.spec.protocol.mask_editing(model.as_deref().unwrap_or(&p.config.model)))
                 && (markup.is_none()
                   || p.spec.protocol.markup_editing(model.as_deref().unwrap_or(&p.config.model)))
-                && (references.is_empty()
-                  || p
-                    .spec
-                    .protocol
-                    .precise_references(model.as_deref().unwrap_or(&p.config.model)))
                 && p.accepts_options(model.as_deref().unwrap_or(&p.config.model), options)
                 && p.spec.protocol.accepts_reference_count(
                   model.as_deref().unwrap_or(&p.config.model),
@@ -450,21 +431,13 @@ impl ImageHub {
           service.config.model
         ));
       }
-      if !references.is_empty() && !spec.protocol.precise_references(&service.config.model) {
-        return Err("selected provider/model does not support precise references".into());
-      }
       if mask.is_some() && !spec.protocol.mask_editing(&service.config.model) {
         return Err("selected image provider/model does not support mask editing".into());
       }
       if markup.is_some() && !spec.protocol.markup_editing(&service.config.model) {
         return Err("selected image provider/model does not support markup editing".into());
       }
-      let ids = image_ids
-        .iter()
-        .cloned()
-        .chain(references.iter().map(|r| r.image.clone()))
-        .chain(overlay_id.cloned())
-        .collect::<Vec<_>>();
+      let ids = image_ids.iter().cloned().chain(overlay_id.cloned()).collect::<Vec<_>>();
       let mut images = load_references(management, owner, directory, &ids).await?;
       let overlay = if overlay_id.is_some() {
         match images.pop() {
@@ -481,23 +454,13 @@ impl ImageHub {
       let driver = spec.protocol;
       let prepare_model = service.config.model.clone();
       let prepare_parameters = parameters.clone();
-      let (mut images, overlay) = crate::utils::blocking::cpu(move || {
+      let (images, overlay) = crate::utils::blocking::cpu(move || {
         let overlay =
           driver.0.prepare(&prepare_model, &prepare_parameters, &mut images, overlay)?;
         Ok::<_, String>((images, overlay))
       })
       .await
       .map_err(|e| e.to_string())??;
-      let reference_images = images.split_off(image_ids.len());
-      let settings =
-        references.iter().map(|r| (r.kind, r.strength, r.fidelity)).collect::<Vec<_>>();
-      let prepared = if reference_images.is_empty() {
-        Vec::new()
-      } else {
-        crate::utils::blocking::cpu(move || driver.0.prepare_references(reference_images, settings))
-          .await
-          .map_err(|e| e.to_string())??
-      };
       let path = spec.path.replace("{model}", &service.config.model);
       let base_url = service
         .config
@@ -506,12 +469,11 @@ impl ImageHub {
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(&spec.base_url);
       let parameters = &parameters;
-      let prepared = &prepared;
       let overlay = overlay.as_ref();
       let bindings = service.config.effective_credential_ids();
       let pooled = bindings.len() > 1;
       let mut images = Some(images);
-      let (credentials, initial) = self
+      let initial = self
         .pools
         .route(
           ("image", id, true),
@@ -531,18 +493,11 @@ impl ImageHub {
               if !spec.protocol.credentials_ready(credentials) {
                 return Err(Error::Build("image account lacks required credentials".into()));
               }
-              let images = spec
-                .protocol
-                .0
-                .upload(images, &service.transport, base_url, credentials)
-                .await
-                .map_err(|e| e.0)?;
               let draft = spec.protocol.submission_with_images(
                 &service.config.model,
                 prompt,
                 parameters,
                 &images,
-                prepared,
                 overlay,
               )?;
               let mut initial = spec.protocol.call(base_url, path, credentials, draft)?;
@@ -554,22 +509,15 @@ impl ImageHub {
                     .unwrap_or_else(|| super::identity::WISH_USER_AGENT.into()),
                 ));
               }
-              Ok((credentials, initial))
+              Ok(initial)
             }
           },
         )
         .await
         .map_err(|e| e.to_string())?;
       // Only a fully prepared call leaves the router. No paid network send can be replayed.
-      let execution = wire::execution::Execution {
-        protocol: spec.protocol,
-        model: &service.config.model,
-        base_url,
-        path: &path,
-        credentials,
-        parameters,
-      };
-      let images = execution.run(&service.transport, initial, &submitted).await?;
+      let images =
+        wire::execution::run(spec.protocol, &service.transport, initial, &submitted).await?;
       let mut decoded = Vec::new();
       let mut total = 0;
       for image in images {
@@ -585,7 +533,7 @@ impl ImageHub {
               &service.transport,
               &url,
               super::identity::WISH_USER_AGENT,
-              execution.base_url,
+              base_url,
             )
             .await?
           }

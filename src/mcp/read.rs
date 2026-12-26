@@ -1,4 +1,4 @@
-//! A bounded, single-use Streamable HTTP exchange for fixed, read-only extension endpoints.
+//! A bounded, single-use Streamable HTTP exchange for fixed extension endpoints.
 //! No generic MCP registry, redirects, reconnects, or automatic call resubmissions.
 use crate::{
   protocol::{
@@ -76,6 +76,8 @@ struct Exchange<'a> {
   authorization: HeaderValue,
   session: Option<HeaderValue>,
   version: Option<&'static str>,
+  headers: reqwest::header::HeaderMap,
+  connector: Option<&'static str>,
 }
 impl Client {
   pub(crate) fn new(proxy: Proxy) -> Result<Self, Error> {
@@ -106,6 +108,18 @@ impl Client {
     tool: Tool,
     arguments: impl FnOnce(&Value) -> Result<Value, Error>,
   ) -> Result<Value, Error> {
+    self.fixed_call(endpoint, key, tool, Default::default(), None, arguments).await
+  }
+  /// Fixed host and connector are selected by bundled code, never by model arguments.
+  pub(crate) async fn fixed_call(
+    &self,
+    endpoint: &'static str,
+    key: &str,
+    tool: Tool,
+    headers: reqwest::header::HeaderMap,
+    connector: Option<&'static str>,
+    arguments: impl FnOnce(&Value) -> Result<Value, Error>,
+  ) -> Result<Value, Error> {
     let mut authorization = HeaderValue::from_str(&format!("Bearer {key}"))
       .map_err(|_| Error::Build("invalid Coding Plan account key".into()))?;
     authorization.set_sensitive(true);
@@ -113,11 +127,21 @@ impl Client {
     let fixture = fixture_endpoint(endpoint)?;
     #[cfg(feature = "mcp-read-test-fixtures")]
     let endpoint = &fixture;
-    let mut exchange =
-      Exchange { http: &self.http, endpoint, authorization, session: None, version: None };
-    tokio::time::timeout(self.timeout, exchange.run(tool, arguments))
-      .await
-      .map_err(|_| timeout())?
+    let mut exchange = Exchange {
+      http: &self.http,
+      endpoint,
+      authorization,
+      session: None,
+      version: None,
+      headers,
+      connector,
+    };
+    tokio::time::timeout(
+      if connector.is_some() { Duration::from_secs(180) } else { self.timeout },
+      exchange.run(tool, arguments),
+    )
+    .await
+    .map_err(|_| timeout())?
   }
 }
 impl Exchange<'_> {
@@ -131,7 +155,7 @@ impl Exchange<'_> {
         Some(1),
         Stage::Initialize,
         json!({
-          "protocolVersion":"2025-03-26","capabilities":{},
+          "protocolVersion":if self.connector.is_some() {"2025-06-18"} else {"2025-03-26"},"capabilities":{},
           "clientInfo":{"name":"wish","version":env!("CARGO_PKG_VERSION")},
         }),
       )
@@ -156,6 +180,9 @@ impl Exchange<'_> {
         list["tools"].as_array().ok_or_else(|| malformed(Stage::ToolsList, Reason::ListShape))?
       {
         if let Some(name) = tool.names.iter().copied().find(|&name| entry["name"] == name) {
+          if self.connector.is_some_and(|id| entry["_meta"]["connector_id"] != id) {
+            return Err(malformed(Stage::ToolsList, Reason::ToolNotFound));
+          }
           if selected.is_some() {
             return Err(malformed(Stage::ToolsList, Reason::ToolDuplicate));
           }
@@ -204,6 +231,7 @@ impl Exchange<'_> {
     let mut request = self
       .http
       .post(self.endpoint)
+      .headers(self.headers.clone())
       .header(AUTHORIZATION, self.authorization.clone())
       .header(ACCEPT, "application/json, text/event-stream")
       .header(CONTENT_TYPE, "application/json")
@@ -341,6 +369,7 @@ fn fixture_endpoint(endpoint: &str) -> Result<String, Error> {
   const CN: &str = "WISH_TEST_MCP_READ_CN_LOOPBACK";
   const GLOBAL: &str = "WISH_TEST_MCP_READ_GLOBAL_LOOPBACK";
   let (env, peer) = match production.host_str() {
+    Some("chatgpt.com") => ("WISH_TEST_SOUND_LOOPBACK", GLOBAL),
     Some("open.bigmodel.cn") => (CN, GLOBAL),
     Some("api.z.ai") => (GLOBAL, CN),
     _ => return Err(bad()),

@@ -2,11 +2,10 @@
 pub(crate) mod execution;
 pub use crate::extensions::image_runtime::*;
 use crate::protocol::{
-  attempt::{Call, Method},
+  attempt::Call,
   endpoint::{Credentials, Draft},
   error::Error,
 };
-use serde_json::Value;
 #[derive(Clone, Copy)]
 pub struct ImageProtocol(pub &'static dyn ImageDriver);
 impl ImageProtocol {
@@ -24,12 +23,6 @@ impl ImageProtocol {
   }
   pub fn call(self, base: &str, path: &str, c: &Credentials, d: Draft) -> Result<Call, Error> {
     self.0.call(base, path, c, d)
-  }
-  pub fn decode(self, body: &Value, url: &str, result: Option<&str>) -> Result<ImageReply, Error> {
-    self.0.decode(body, url, result)
-  }
-  pub fn task_status(self, model: &str, task: &str, p: &Parameters) -> Result<Draft, Error> {
-    self.0.task_status(model, task, p)
   }
   pub fn request_options(self, model: &str) -> &'static [&'static str] {
     self.capabilities(model).options
@@ -72,16 +65,12 @@ impl ImageProtocol {
   pub fn image_required(self, model: &str) -> bool {
     self.capabilities(model).image_required
   }
-  pub fn precise_references(self, model: &str) -> bool {
-    self.0.precise_references(model)
-  }
   pub fn submission_with_images(
     self,
     model: &str,
     prompt: &str,
     p: &Parameters,
     images: &[ReferenceInput],
-    references: &[PreciseReference],
     overlay: Option<&EditOverlay>,
   ) -> Result<Draft, Error> {
     if overlay.is_some_and(|v| match v {
@@ -93,7 +82,7 @@ impl ImageProtocol {
     if !self.accepts_reference_count(model, images.len()) {
       return Err(Error::Build("unsupported reference image count".into()));
     }
-    self.0.with_images(model, prompt, p, images, references, overlay)
+    self.0.with_images(model, prompt, p, images, overlay)
   }
 }
 impl std::fmt::Debug for ImageProtocol {
@@ -121,22 +110,4 @@ impl<'de> serde::Deserialize<'de> for ImageProtocol {
       .map(|driver| Self(*driver))
       .ok_or_else(|| serde::de::Error::custom(format!("unknown image implementation: {id}")))
   }
-}
-pub fn poll_call(protocol: ImageProtocol, initial: &Call, url: &str) -> Result<Call, Error> {
-  let origin = crate::extensions::shared::urls::validate_url(&initial.url)?;
-  let target = crate::extensions::shared::urls::validate_url(url)?;
-  if !protocol.0.permits_poll_origin(&origin, &target) {
-    return Err(Error::Build("image polling URL has an untrusted origin".into()));
-  }
-  Ok(Call {
-    method: Method::Get,
-    url: target.into(),
-    headers: initial
-      .headers
-      .iter()
-      .filter(|(key, _)| !key.eq_ignore_ascii_case("content-type"))
-      .cloned()
-      .collect(),
-    body: bytes::Bytes::new(),
-  })
 }

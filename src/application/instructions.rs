@@ -23,8 +23,7 @@ pub fn agent_instructions(switches: ToolSwitches) -> String {
       }
     }
     if has_service_commands(&switches) {
-      commands
-        .push("Web and image providers: `wish <command> list`, `inspect TOOL`, `--service ID`.");
+      commands.push("Service selection: `wish <command> list`, `inspect TOOL`, `--service ID`.");
     }
     commands.push("Usage: `wish <command> --help`");
     sections.push(commands.join("\n"));
@@ -40,6 +39,10 @@ pub fn agent_instructions(switches: ToolSwitches) -> String {
       (Capability::WebSearch, "web_search {query}"),
       (Capability::WebFetch, "web_fetch {url}"),
       (Capability::ImageGenerate, "image_generate {prompt, reference_images?}"),
+      (
+        Capability::AudioGenerate,
+        "audio_generate {prompt, seconds} — ChatGPT Sound. Never resubmit an unknown outcome.",
+      ),
     ] {
       if switches.enabled(capability) && !switches.advertised(capability) {
         text.push('\n');
@@ -71,15 +74,21 @@ pub fn agent_instructions(switches: ToolSwitches) -> String {
 }
 
 fn has_service_commands(switches: &ToolSwitches) -> bool {
-  [Capability::WebSearch, Capability::WebFetch, Capability::ImageGenerate]
-    .into_iter()
-    .any(|c| switches.enabled(c) && !switches.advertised(c))
+  [
+    Capability::WebSearch,
+    Capability::WebFetch,
+    Capability::ImageGenerate,
+    Capability::AudioGenerate,
+  ]
+  .into_iter()
+  .any(|c| switches.enabled(c) && !switches.advertised(c))
 }
 fn direct_extensions(switches: &ToolSwitches) -> String {
   let tags = [
     (Capability::WebSearch, "search"),
     (Capability::WebFetch, "fetch"),
     (Capability::ImageGenerate, "image"),
+    (Capability::AudioGenerate, "audio"),
   ]
   .into_iter()
   .filter_map(|(c, tag)| switches.advertised(c).then_some(tag))
@@ -212,6 +221,13 @@ pub fn delivery_notice(previous: ToolSwitches, next: ToolSwitches) -> String {
       next.image_generate,
       previous.image_generate_delivery,
       next.image_generate_delivery,
+    ),
+    (
+      "Sound / wish audio_generate",
+      previous.sound,
+      next.sound,
+      previous.sound_delivery,
+      next.sound_delivery,
     ),
     (
       "web_fetch / wish web_fetch",

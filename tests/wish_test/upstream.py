@@ -36,22 +36,6 @@ class Upstream(BaseHTTPRequestHandler):
             from wish_test.google_subscription import handle
             if handle(self, b""):
                 return
-        if "/search?" in self.path:
-            self.server.searches.append((self.path, {k.lower(): v for k, v in self.headers.items()}, None))
-            if self.path.startswith("/html-only/"):
-                data = b"<html><body>Forbidden</body></html>"
-                self.send_response(403)
-                self.send_header("Content-Type", "text/html")
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
-            elif self.path.startswith("/brave/"):
-                self.reply({"type": "search", "web": {"results": [{"title": "Brave result", "url": "https://brave.example.com/a",
-                    "description": "From Brave.", "page_age": "2026-09-28T10:00:00", "profile": {"name": "Example"}}]}})
-            else:
-                self.reply({"query": "Wish", "results": [{"title": "SearXNG result", "url": "https://searx.example.com/a",
-                    "content": "From the engines.", "publishedDate": None}], "unresponsive_engines": [["startpage", "CAPTCHA"]]})
-            return
         if self.path.partition("?")[0] == "/backend-api/codex/models":
             self.server.codex_catalog_request = (self.path, {k.lower(): v for k, v in self.headers.items()})
             self.reply({"models": self.server.codex_models})
@@ -151,10 +135,10 @@ class Upstream(BaseHTTPRequestHandler):
             })
             return
         body = json.loads(raw)
-        if self.path in ("/v1/tools/fetch", "/reader", "/jina/"):
+        if self.path in ("/v1/tools/fetch", "/reader"):
             self.server.searches.append((self.path, {k.lower(): v for k, v in self.headers.items()}, body))
             page = {"title": "Reader fixture", "content": "甲乙" * 11000 + "END"}
-            self.reply({"reader_result": page} if self.path == "/reader" else {"data": page} if self.path == "/jina/" else page)
+            self.reply({"reader_result": page} if self.path == "/reader" else page)
             return
         if self.path == "/web_search":
             self.server.searches.append((self.path, {k.lower(): v for k, v in self.headers.items()}, body))
@@ -167,7 +151,7 @@ class Upstream(BaseHTTPRequestHandler):
                 return
             if self.path.startswith("/down/"):
                 data = json.dumps({"detail": {"error": "This request exceeds your plan's set usage limit."}}).encode()
-                self.send_response(432)
+                self.send_response(400)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
@@ -509,7 +493,7 @@ class Upstream(BaseHTTPRequestHandler):
             message = {"role": "assistant", "tool_calls": [{"id": f"fetch-{len(results)}", "type": "function", "function": {"name": "deepseek_fetch", "arguments": json.dumps(args)}}]}
             finish = "tool_calls"
         elif body["model"] == "search" and not any(m["role"] == "tool" for m in messages):
-            tool = getattr(self.server, "search_tool", "tavily_search")
+            tool = getattr(self.server, "search_tool", "deepseek_search")
             arguments = {"query": "configure wish", "allowed_domains": ["example.com"]}
             if tool != "zai_search": arguments["recency"] = "month"
             if getattr(self.server, "search_service", None): arguments["service"] = self.server.search_service

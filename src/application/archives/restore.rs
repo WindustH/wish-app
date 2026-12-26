@@ -450,6 +450,7 @@ fn safe_descriptor(app: &App, mut desc: Descriptor, package: &Package) -> Descri
     &mut desc.tools.sessions,
     &mut desc.tools.skills,
     &mut desc.tools.image_generate,
+    &mut desc.tools.sound,
     &mut desc.tools.library,
     &mut desc.tools.elicit,
   ] {

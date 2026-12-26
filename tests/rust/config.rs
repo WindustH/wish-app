@@ -44,3 +44,43 @@ fn retired_media_switches_in_session_records_do_not_reappear() {
   stored["unknown_setting"] = json!(true);
   assert!(serde_json::from_value::<ToolSwitches>(stored).is_err());
 }
+
+#[test]
+fn builtin_extensions_only_offer_native_model_accounts() {
+  for category in ["fetch", "search", "image"] {
+    for preset in crate::extensions::catalog::presets(category) {
+      let ids = preset["account_presets"].as_array().or_else(|| preset["borrows_from"].as_array());
+      let accounts = ids
+        .map(|a| a.iter().collect::<Vec<_>>())
+        .unwrap_or_else(|| vec![&preset["account_preset"]]);
+      assert!(!accounts.is_empty());
+      for id in accounts {
+        assert!(
+          super::super::presets::find_provider(id.as_str().unwrap()).is_some(),
+          "{category} {}: {id}",
+          preset["id"]
+        );
+      }
+    }
+  }
+}
+#[test]
+fn only_retired_bindings_leave_stored_config() {
+  let config:Config=serde_json::from_value(json!({
+    "accounts":{"a":{"preset":"openai_codex","api_key":"test"}},
+    "search":{"providers":{"old":{"preset":"brave"},"live":{"preset":"openai_codex_search","credential_id":"a"}},"order":["old","live"]},
+    "fetch":{"providers":{"reader":{"preset":"jina_reader"}},"order":["reader"]},
+    "image_generation":{"providers":{"old":{"preset":"seedream_images","model":"test"}},"order":["old"]},
+    "defaults":{"tools":{"audio_generate":true}}
+  })).unwrap();
+  assert!(config.validate().is_err());
+  let (new, changed) = super::super::config_file::ConfigFile::normalize_stored(&config).unwrap();
+  assert!(changed);
+  new.validate().unwrap();
+  assert_eq!(new.search.order, ["live"]);
+  assert!(new.fetch.order.is_empty());
+  assert!(new.image_generation.providers.is_empty());
+  assert_eq!(new.accounts["a"].api_key.as_deref(), Some("test"));
+  assert!(!new.defaults.tools.sound);
+  assert!(!super::super::config_file::ConfigFile::normalize_stored(&new).unwrap().1);
+}

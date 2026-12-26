@@ -110,6 +110,7 @@ impl App {
     let accounts = config.build_accounts()?;
     let mut config_file = ConfigFile::open(config_path, config.clone())?;
     if migrated {
+      config_file.backup_before_migration().await?;
       config_file.write(config.clone()).await?;
     }
     let (events, _) = tokio::sync::broadcast::channel(256);

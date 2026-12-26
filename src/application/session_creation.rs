@@ -146,6 +146,8 @@ impl App {
         web_fetch: false,
         image_generate: delivery_defaults.image_generate,
         image_generate_delivery: delivery_defaults.image_generate_delivery,
+        sound: delivery_defaults.sound,
+        sound_delivery: delivery_defaults.sound_delivery,
         skills: true,
         sessions: delivery_defaults.sessions,
         sessions_delivery: delivery_defaults.sessions_delivery,

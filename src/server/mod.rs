@@ -18,7 +18,7 @@ pub(crate) async fn run() -> Result<(), Box<dyn std::error::Error>> {
   match std::env::args().nth(1).as_deref() {
     Some("--help" | "-h" | "help") => {
       println!(
-        "Wish: agent service and session commands\n\nServer: wish [--config PATH]\nCommands: docs, web_search, web_fetch, image_generate, history, task, library, browser, ask_user, elicit, mcp, skill, session\nRun wish <command> --help for its manual. Session commands run inside a Wish session shell.\nOffline manual: wish docs (no server or configuration needed)."
+        "Wish: agent service and session commands\n\nServer: wish [--config PATH]\nCommands: docs, web_search, web_fetch, image_generate, audio_generate, history, task, library, browser, ask_user, elicit, mcp, skill, session\nRun wish <command> --help for its manual. Session commands run inside a Wish session shell.\nOffline manual: wish docs (no server or configuration needed)."
       );
       return Ok(());
     }
@@ -29,7 +29,7 @@ pub(crate) async fn run() -> Result<(), Box<dyn std::error::Error>> {
     Some(command @ ("ask_user" | "elicit")) => {
       std::process::exit(cli::tool_commands::run(command, args.skip(1).collect()).await)
     }
-    Some(command @ ("web_search" | "web_fetch" | "image_generate")) => {
+    Some(command @ ("web_search" | "web_fetch" | "image_generate" | "audio_generate")) => {
       std::process::exit(cli::shortcuts::run(command, args.skip(1).collect()).await)
     }
     Some("history") => std::process::exit(cli::history::run(args.skip(1).collect()).await),

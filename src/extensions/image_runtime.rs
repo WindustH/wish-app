@@ -6,18 +6,8 @@ use crate::protocol::{
   endpoint::{Credentials, Draft},
   error::Error,
 };
-use crate::transport::ReqwestTransport;
 use serde_json::{Map, Value};
-use std::{future::Future, pin::Pin};
 pub type Parameters = Map<String, Value>;
-pub type Upload<'a> = Pin<
-  Box<
-    dyn Future<
-        Output = Result<Vec<ReferenceInput>, crate::extensions::shared::operation::Preparation>,
-      > + Send
-      + 'a,
-  >,
->;
 pub trait ImageDriver: Sync {
   fn id(&self) -> &'static str;
   /// Only a verified provider rejection of the initial POST may clear uncertainty.
@@ -43,23 +33,7 @@ pub trait ImageDriver: Sync {
     draft: Draft,
   ) -> Result<Call, Error>;
   fn submission(&self, model: &str, prompt: &str, parameters: &Parameters) -> Result<Draft, Error>;
-  fn decode(
-    &self,
-    body: &Value,
-    current_url: &str,
-    result_url: Option<&str>,
-  ) -> Result<ImageReply, Error>;
-  fn task_status(
-    &self,
-    _model: &str,
-    _task: &str,
-    _parameters: &Parameters,
-  ) -> Result<Draft, Error> {
-    Err(Error::Build("extension has no image task endpoint".into()))
-  }
-  fn permits_poll_origin(&self, origin: &reqwest::Url, target: &reqwest::Url) -> bool {
-    origin.origin() == target.origin()
-  }
+  fn decode(&self, body: &Value) -> Result<ImageReply, Error>;
   fn validate_configuration(&self, model: &str, parameters: &Parameters) -> Result<(), Error> {
     self.validate(model, parameters)
   }
@@ -76,26 +50,15 @@ pub trait ImageDriver: Sync {
     self.validate(model, &defaults)?;
     Ok(defaults)
   }
-  fn prepare_references(
-    &self,
-    _images: Vec<ReferenceInput>,
-    _settings: Vec<(ReferenceKind, f64, f64)>,
-  ) -> Result<Vec<PreciseReference>, String> {
-    Err("extension does not support precise references".into())
-  }
-  fn precise_references(&self, _model: &str) -> bool {
-    false
-  }
   fn with_images(
     &self,
     model: &str,
     prompt: &str,
     parameters: &Parameters,
     images: &[ReferenceInput],
-    references: &[PreciseReference],
     overlay: Option<&EditOverlay>,
   ) -> Result<Draft, Error> {
-    if !images.is_empty() || !references.is_empty() || overlay.is_some() {
+    if !images.is_empty() || overlay.is_some() {
       return Err(Error::Build("extension does not support these image inputs".into()));
     }
     self.submission(model, prompt, parameters)
@@ -109,22 +72,5 @@ pub trait ImageDriver: Sync {
   ) -> Result<Option<EditOverlay>, String> {
     Ok(overlay)
   }
-  fn upload<'a>(
-    &'a self,
-    images: Vec<ReferenceInput>,
-    _transport: &'a ReqwestTransport,
-    _base: &'a str,
-    _credentials: &'a Credentials,
-  ) -> Upload<'a> {
-    Box::pin(async move { Ok(images) })
-  }
 }
-
-pub struct PreciseReference {
-  pub image: ReferenceImage,
-  pub kind: ReferenceKind,
-  pub strength: f64,
-  pub fidelity: f64,
-}
-
-pub use super::shared::image_request::{ImageRequest, PreciseReferenceRequest};
+pub use super::shared::image_request::ImageRequest;

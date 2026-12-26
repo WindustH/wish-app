@@ -7,6 +7,7 @@ pub const PACKAGE: Package = Package {
     &super::fetch_tool::REGISTRATION,
     &super::image_tool::REGISTRATION,
     &super::chatgpt_image_tool::REGISTRATION,
+    &super::sound::REGISTRATION,
   ],
   images: &[&super::image_driver::DRIVER, &super::codex_driver::DRIVER],
   search: &[&super::search::CODEC],

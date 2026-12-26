@@ -14,16 +14,6 @@ pub enum Recency {
 }
 
 impl Recency {
-  /// The period's name, as most services spell it.
-  pub fn get_name(self) -> &'static str {
-    match self {
-      Self::Day => "day",
-      Self::Week => "week",
-      Self::Month => "month",
-      Self::Year => "year",
-    }
-  }
-
   /// The period in days, for the services that take a count.
   pub fn get_days(self) -> u64 {
     match self {

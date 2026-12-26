@@ -170,7 +170,7 @@ pub(crate) fn generation(
 pub(crate) fn decode(
   body: &serde_json::Value,
 ) -> Result<crate::extensions::shared::images::ImageReply, crate::protocol::error::Error> {
-  use crate::extensions::shared::images::{ImageReply, ImageSource};
+  use crate::extensions::shared::images::ImageSource;
   let mut images = Vec::new();
   for item in body["data"].as_array().into_iter().flatten() {
     if let Some(data) =
@@ -188,7 +188,7 @@ pub(crate) fn decode(
       "image response contains no supported images or exceeds 8 images".into(),
     ));
   }
-  Ok(ImageReply::Complete(images))
+  Ok(images)
 }
 
 pub fn capabilities(model: &str) -> crate::extensions::shared::images::ImageCapabilities {

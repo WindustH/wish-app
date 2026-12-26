@@ -77,6 +77,7 @@ impl SessionTools {
   fn extension_enabled(&self, permission: Permission) -> bool {
     match permission {
       Permission::ImageGeneration => &self.image_generate_on,
+      Permission::AudioGeneration => &self.sound_on,
       Permission::WebSearch => &self.web_search_on,
       Permission::WebFetch => &self.web_fetch_on,
     }
@@ -215,7 +216,7 @@ fn describe(p: &Provider) -> Value {
   let mut capabilities = json!({
     "image_options":p.image_options, "reference_images":p.reference_images,
     "mask_editing":p.mask_editing,"markup_editing":p.markup_editing,
-    "image_required":p.image_required,"precise_references":p.precise_references,
+    "image_required":p.image_required,
   });
   if let Some(fields) = capabilities.as_object_mut() {
     fields.retain(|_, v| !v.is_null());

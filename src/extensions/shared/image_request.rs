@@ -1,5 +1,4 @@
 //! Provider-independent image invocation inputs shared by tools, hosts and extensions.
-use super::images::ReferenceKind;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -18,20 +17,5 @@ pub struct ImageRequest {
   #[serde(default)]
   pub markup: Option<String>,
   #[serde(default)]
-  pub references: Vec<PreciseReferenceRequest>,
-  #[serde(default)]
   pub provider: Option<String>,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PreciseReferenceRequest {
-  pub image: String,
-  pub kind: ReferenceKind,
-  #[serde(default = "reference_default")]
-  pub strength: f64,
-  #[serde(default = "reference_default")]
-  pub fidelity: f64,
-}
-fn reference_default() -> f64 {
-  1.0
 }

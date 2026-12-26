@@ -1,4 +1,5 @@
 //! Erased execution dispatch for concrete tool requests.
+pub(crate) use super::openai::sound::Request as SoundRequest;
 pub use super::shared::operation::{Failure, Report};
 use super::{image_runtime::ImageRequest, shared::web_search::SearchQuery};
 use std::pin::Pin;
@@ -12,6 +13,7 @@ pub struct Read {
 }
 /// Scoped host facilities. Permission and service identity are captured by the host, not supplied by a tool.
 pub trait Host: Sync {
+  fn sound(&self, request: SoundRequest) -> Future<'_>;
   fn image(&self, request: ImageRequest) -> Future<'_>;
   fn read(&self, request: Read) -> Future<'_>;
   fn search(&self, query: SearchQuery, service: Option<String>) -> Future<'_>;

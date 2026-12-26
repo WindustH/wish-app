@@ -37,12 +37,7 @@ impl ImageDriver for AntigravityImages {
   fn submission(&self, model: &str, prompt: &str, parameters: &Parameters) -> Result<Draft, Error> {
     submission(model, prompt, parameters, &[])
   }
-  fn decode(
-    &self,
-    body: &Value,
-    _current_url: &str,
-    _result_url: Option<&str>,
-  ) -> Result<ImageReply, Error> {
+  fn decode(&self, body: &Value) -> Result<ImageReply, Error> {
     super::image::decode(super::antigravity::response(body)?)
   }
   fn capabilities(&self, model: &str) -> ImageCapabilities {
@@ -67,7 +62,6 @@ impl ImageDriver for AntigravityImages {
     prompt: &str,
     parameters: &Parameters,
     images: &[ReferenceInput],
-    _references: &[PreciseReference],
     _overlay: Option<&EditOverlay>,
   ) -> Result<Draft, Error> {
     submission(model, prompt, parameters, images)

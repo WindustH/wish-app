@@ -1,41 +1,10 @@
-import hashlib
-import hmac
 import json
 import urllib.request
 import threading
 from http.server import ThreadingHTTPServer
-from urllib.parse import parse_qsl, quote, urlsplit
 
 from wish_test.extensions import ExtensionTestCase
 from wish_test.image import B64, PNG, ImageUpstream
-
-
-class JimengSigningUpstream(ImageUpstream):
-    def do_POST(self):
-        raw = self.rfile.read(int(self.headers['Content-Length']))
-        self.server.seen.append(('POST', self.path, dict(self.headers), raw))
-        headers={k.lower():v for k,v in self.headers.items()}
-        date=headers.get('x-date','')
-        auth=headers.get('authorization','')
-        signed='content-type;host;x-content-sha256;x-date;x-security-token'
-        canonical_headers=''.join(k+':'+headers.get(k,'')+'\n' for k in signed.split(';'))
-        query='&'.join(quote(k,safe='-_.~')+'='+quote(v,safe='-_.~') for k,v in sorted(parse_qsl(urlsplit(self.path).query)))
-        body_hash=hashlib.sha256(raw).hexdigest()
-        canonical='POST\n/\n'+query+'\n'+canonical_headers+'\n'+signed+'\n'+body_hash
-        scope=date[:8]+'/cn-north-1/cv/request'
-        to_sign='HMAC-SHA256\n'+date+'\n'+scope+'\n'+hashlib.sha256(canonical.encode()).hexdigest()
-        key=b'visual-secret'
-        for part in [date[:8],'cn-north-1','cv','request',to_sign]:key=hmac.new(key,part.encode(),hashlib.sha256).digest()
-        expected='HMAC-SHA256 Credential=visual-ak/'+scope+', SignedHeaders='+signed+', Signature='+key.hex()
-        if auth!=expected or headers.get('x-content-sha256')!=body_hash or headers.get('x-security-token')!='visual-sts':
-            self.reply({'error':'signature mismatch'},401);return
-        if 'CVSync2AsyncSubmitTask' in self.path:
-            self.reply({'code':10000,'data':{'task_id':'visual-task'}})
-        elif 'CVSync2AsyncGetResult' in self.path and json.loads(raw)['req_key'] == 'jimeng_seedream46_cvtob':
-            asset = f'http://127.0.0.1:{self.server.server_port}/asset'
-            self.reply({'code':10000,'data':{'status':'done','image_urls':[asset]}})
-        else:
-            self.reply({'error':'unexpected action'},404)
 
 
 class ImageGenerationTests(ExtensionTestCase):
@@ -102,7 +71,6 @@ class ImageGenerationTests(ExtensionTestCase):
             if images[0].startswith('https:'):
                 self.assertIn('codex_images',text)
                 self.assertIn('session-owned image resource IDs',text)
-                self.assertNotIn('NovelAI',text)
         other=self.create(model='run-command',shell=True)
         self.api('PUT',f'/api/sessions/{other}/tools',{'image_generate':True})
         code,text=self.run_command(other,"wish image_generate call chatgpt_image --json '"+json.dumps({'prompt':'edit','reference_images':[resource]})+"'")
@@ -139,37 +107,6 @@ class ImageGenerationTests(ExtensionTestCase):
         self.assertTrue(user_agents[0].startswith('antigravity/cli/1.5.17 (aidev_client;'))
         self.assertEqual(body['project'],'synthetic-project')
         self.assertEqual(body['requestType'],'image_gen')
-
-    def test_jimeng_signs_submission_and_poll(self):
-        server = ThreadingHTTPServer(('127.0.0.1', 0), JimengSigningUpstream)
-        server.seen = []
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        self.addCleanup(server.server_close)
-        self.addCleanup(server.shutdown)
-        sid = self.create(model='run-command', shell=True)
-        settings = self.api('GET', '/api/config')
-        settings['config']['accounts']['visual'] = {
-            'name': 'Visual', 'preset': 'volcengine_visual',
-            'credentials': {'access_key_id': 'visual-ak', 'secret_access_key': 'visual-secret',
-                            'session_token': 'visual-sts'},
-        }
-        settings['config']['image_generation'] = {'order': ['jimeng_images'], 'providers': {'jimeng_images': {
-            'preset': 'jimeng_images', 'credential_id': 'visual', 'model': 'jimeng_seedream46_cvtob',
-            'base_url': f'http://127.0.0.1:{server.server_port}', 'proxy_enabled': False,
-        }}}
-        self.api('PUT', '/api/config', settings)
-        self.api('PUT', f'/api/sessions/{sid}/tools', {'image_generate': True})
-
-        output = self.command(sid, 'jimeng_image', {'prompt': 'A paper crane'})
-        self.assertEqual(self.model_path(sid, output['images'][0]['path']).read_bytes(), PNG)
-        self.assertEqual([(method, path) for method, path, _, _ in server.seen], [
-            ('POST', '/?Action=CVSync2AsyncSubmitTask&Version=2022-08-31'),
-            ('POST', '/?Action=CVSync2AsyncGetResult&Version=2022-08-31'),
-            ('GET', '/asset'),
-        ])
-        self.assertEqual(json.loads(server.seen[1][3])['task_id'], 'visual-task')
-        self.assertTrue({'authorization', 'x-security-token'}.isdisjoint(
-            name.lower() for name in server.seen[2][2]))
 
     def test_image_service_base_rejects_query_and_fragment(self):
         settings = self.api('GET', '/api/config')

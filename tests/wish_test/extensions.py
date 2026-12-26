@@ -10,7 +10,7 @@ def service_command(tool):
         return 'web_search'
     if tool.endswith('_fetch'):
         return 'web_fetch'
-    if tool.endswith('_image') or tool in ('novelai_generate', 'bfl_generate', 'bfl_fill'):
+    if tool.endswith('_image'):
         return 'image_generate'
     raise ValueError(f'No CLI category for {tool}')
 

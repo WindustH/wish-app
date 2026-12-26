@@ -32,7 +32,7 @@ class SelectionTests(ServerTestCase):
         config = settings['config']
         config['accounts']['fixture'] = {'name': 'Fixture', 'preset': 'custom', 'api_key': 'synthetic-only'}
         presets = {p['id']: p for p in self.api('GET', '/api/image-presets')['presets']}
-        services = {'first': 'openai_images', 'second': 'seedream_ark_images', 'third': 'openai_images',
+        services = {'first': 'openai_images', 'second': 'gemini_images', 'third': 'openai_images',
                     'off': 'openai_images', 'unordered': 'openai_images'}
         config['image_generation'] = {'order': ['first', 'second', 'third', 'off'], 'providers': {
             name: {'preset': preset, 'credential_id': 'fixture', 'model': presets[preset]['model'],
@@ -50,7 +50,7 @@ class SelectionTests(ServerTestCase):
         self.assertEqual(code, 0, result)
         self.assertNotIn('synthetic-only', result)
         self.assertEqual({row['tool']: row['services'] for row in json.loads(result)['tools']},
-                         {'openai_image': ['first', 'third'], 'seedream_image': ['second']})
+                         {'openai_image': ['first', 'third'], 'google_image': ['second']})
         self.assertEqual(seen, [])
         for name in ('first', 'second', 'third'):
             suffix = '' if name == 'first' else f' --service {name}'
@@ -107,7 +107,7 @@ class SelectionTests(ServerTestCase):
         self.assertIn('third', result)
         self.assertEqual(len(seen), 1)
         self.assertTrue(seen[0][1].startswith('/third/'))
-        for name in ('extension_tools', 'shell', 'seedream_image'):
+        for name in ('extension_tools', 'shell', 'google_image'):
             request(action='call', tool=name, arguments_json=arguments)
         request(action='call', tool='openai_image', arguments_json=arguments, tags=['image'])
         request(action='call', tool='openai_image', arguments_json='[]')

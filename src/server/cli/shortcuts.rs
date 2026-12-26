@@ -4,12 +4,20 @@ use serde_json::{Value, json};
 const SEARCH: &str =
   "wish web_search 'query' [--service ID]\nExample: wish web_search 'Rust documentation'";
 const FETCH: &str = "wish web_fetch URL [--service ID]\nwish web_fetch --cursor CURSOR --service ID\nExample: wish web_fetch 'https://example.org/'";
+const AUDIO: &str = "wish audio_generate 'description' --seconds N [--service ID]
+  Generate original sound effects, ambience or instrumental music (0.1–180 s, tenths).
+wish audio_generate voices [--filter TEXT] [--page N]
+wish audio_generate preview VOICE_ID
+wish audio_generate 'delivery and setting' --seconds N --voice VOICE_ID --text 'speech'
+wish audio_generate status RECEIPT
+  Audition a catalog voice before using it. No voice cloning. Use --service ID to select the same ChatGPT account for each step. Status checks never render a new take. Never resubmit failed or uncertain requests.";
 const IMAGE: &str = "wish image_generate 'prompt' [--reference RESOURCE_ID ...] [--service ID]\nRepeat --reference for multiple inputs. Paid: do not resubmit an unknown outcome.\nExample: wish image_generate 'A paper crane'";
 pub async fn run(command: &str, args: Vec<String>) -> i32 {
   let (key, help, permission, tag) = match command {
     "web_search" => ("query", SEARCH, Permission::WebSearch, "search"),
     "web_fetch" => ("url", FETCH, Permission::WebFetch, "fetch"),
     "image_generate" => ("prompt", IMAGE, Permission::ImageGeneration, "image"),
+    "audio_generate" => ("prompt", AUDIO, Permission::AudioGeneration, "audio"),
     _ => unreachable!(),
   };
   if args.is_empty()
@@ -58,7 +66,8 @@ Inspect first. Set service in the JSON object to choose a specific service.");
     // Never interpret a malformed subcommand as a query or a paid prompt.
     "list" | "inspect" | "call" => {}
     _ => {
-      if let Some(input) = parse(key, &args) {
+      let parsed = if command == "audio_generate" { audio(&args) } else { parse(key, &args) };
+      if let Some(input) = parsed {
         return super::tool_commands::run(command, vec!["--json".into(), input.to_string()]).await;
       }
     }
@@ -98,6 +107,42 @@ fn parse(key: &str, args: &[String]) -> Option<Value> {
     }
   } else {
     input.get(key)?;
+  }
+  Some(input)
+}
+
+fn audio(args: &[String]) -> Option<Value> {
+  let mut args = args.iter().map(String::as_str);
+  let mut input = json!({});
+  match args.next()? {
+    "voices" => input["action"] = json!("voices"),
+    "preview" => {
+      input["action"] = json!("preview");
+      input["voice_id"] = json!(args.next()?);
+    }
+    "status" => {
+      input["action"] = json!("status");
+      input["receipt"] = json!(args.next()?);
+    }
+    "--" => input["prompt"] = json!(args.next()?),
+    prompt if !prompt.starts_with('-') => input["prompt"] = json!(prompt),
+    _ => return None,
+  }
+  while let Some(flag) = args.next() {
+    let value = args.next().filter(|v| !v.starts_with("--") && !v.trim().is_empty())?;
+    let (key, value) = match flag {
+      "--seconds" => ("seconds", json!(value.parse::<f64>().ok()?)),
+      "--service" => ("service", json!(value)),
+      "--filter" => ("filter", json!(value)),
+      "--page" => ("page", json!(value.parse::<u32>().ok()?)),
+      "--voice" => ("voice_id", json!(value)),
+      "--text" => ("text", json!(value)),
+      _ => return None,
+    };
+    if input.get(key).is_some() {
+      return None;
+    }
+    input[key] = value;
   }
   Some(input)
 }

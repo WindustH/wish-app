@@ -258,7 +258,6 @@ impl FetchHub {
             markup_editing: None,
             image_required: None,
             image_options: None,
-            precise_references: None,
             enabled: built.config.enabled,
             available: built.config.enabled && (!built.requires_key || ready),
           }

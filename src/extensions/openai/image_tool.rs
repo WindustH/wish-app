@@ -51,7 +51,6 @@ impl crate::extensions::invocation::Executable for Request {
           images: self.reference_images,
           mask: self.mask,
           markup: self.markup,
-          references: Vec::new(),
         })
         .await
     })

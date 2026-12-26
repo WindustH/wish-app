@@ -209,17 +209,15 @@ class ProvidersTests(ServerTestCase):
         settings["config"]["accounts"] = {"reader": {"api_key": "reader-secret"}}
         settings["config"]["fetch"] = {"order": ["deepseek"], "providers": {
             "deepseek": {"preset": "deepseek_fetch", "credential_id": "reader", "base_url": base},
-            "zai": {"preset": "zai_reader", "credential_id": "reader", "base_url": base},
-            "jina": {"preset": "jina_reader", "base_url": base + "/jina"}}}
+            "zai": {"preset": "zai_reader", "credential_id": "reader", "base_url": base}}}
         settings["config"]["search"] = {"order": ["zai"], "providers": {"zai": {"preset": "zai_search", "credential_id": "reader", "base_url": base}}}
         self.api("PUT", "/api/config", settings)
-        for provider in ["deepseek", "zai", "jina"]:
+        for provider in ["deepseek", "zai"]:
             page = self.api("POST", f"/api/fetch/providers/{provider}/check", {})
             self.assertEqual(page["title"], "Reader fixture")
             self.assertTrue(page["content"].endswith("END"))
         for path, headers, body in self.upstream.searches[:2]:
             self.assertEqual(headers["authorization"], "Bearer reader-secret")
-        self.assertNotIn("authorization", self.upstream.searches[2][1])
         result = self.api("POST", "/api/search/providers/zai/check")
         self.assertEqual(result["results"][0]["url"], "https://example.com/zai")
         self.assertEqual(self.upstream.searches[-1][2]["search_engine"], "search-prime")
@@ -240,10 +238,11 @@ class ProvidersTests(ServerTestCase):
 
     def test_web_search_selects_services_explicitly_and_keeps_results_for_the_page(self):
         base = f"http://127.0.0.1:{self.upstream.server_port}"
-        self.configure_search({
-            "spent": {"preset": "tavily", "api_key": "tvly-test", "base_url": base + "/down"},
-            "free": {"preset": "tavily_keyless", "base_url": base},
-        }, ["spent", "free"])
+        settings = self.api("GET", "/api/config")
+        settings["config"]["accounts"] = {k:{"preset":"deepseek","api_key":k+"-test"} for k in ["spent","free"]}
+        settings["config"]["search"] = {"order":["spent","free"],"providers":{
+            k:{"preset":"deepseek_search","credential_id":k,"base_url":base+"/"+("down" if k=="spent" else "ds")} for k in ["spent","free"]}}
+        self.api("PUT", "/api/config",settings)
         self.assertTrue(self.api("GET", "/api/search/providers")["available"])
         settings = self.api("GET", "/api/config")
         self.assertEqual(settings["config"]["accounts"][settings["config"]["search"]["providers"]["spent"]["credential_id"]]["api_key"], "<redacted>")
@@ -267,14 +266,11 @@ class ProvidersTests(ServerTestCase):
         self.api("POST", f"/api/sessions/{sid}/input", {"text": "use the free service"}, expected=202)
         self.assertEqual(self.wait_finished(sid, drain_queue=True)["status"]["last_operation"]["outcome"], "Completed")
         [first, second] = self.upstream.searches
-        self.assertEqual(first[0], "/down/search")
-        self.assertEqual(first[1]["authorization"], "Bearer tvly-test")
-        self.assertEqual(first[2]["include_domains"], ["example.com"])
-        self.assertEqual(first[2]["time_range"], "month")
-        self.assertEqual(second[0], "/search")
-        self.assertEqual(second[1]["x-tavily-access-mode"], "keyless")
-        self.assertNotIn("authorization", second[1])
-        self.assertTrue(second[1]["user-agent"].startswith("wish/"))
+        self.assertEqual(first[0], "/down/v1/tools/search")
+        self.assertEqual(first[1]["authorization"], "Bearer spent-test")
+        self.assertIn('site:example.com after:',first[2]['query'])
+        self.assertEqual(second[0], '/ds/v1/tools/search')
+        self.assertEqual(second[1]['authorization'],'Bearer free-test')
         # The model reads the results as text; the page keeps them, with who found them.
         tool = next(m for m in self.upstream.requests[-1]["messages"] if m["role"] == "tool")
         output = tool["content"]
@@ -284,12 +280,12 @@ class ProvidersTests(ServerTestCase):
         [result] = [e["message"]["ToolResult"] for e in self.api("GET", f"/api/sessions/{sid}/entries")["items"]
                     if "ToolResult" in e["message"]]
         self.assertEqual(result["metadata"]["provider"], "free")
-        self.assertEqual(result["metadata"]["provider_name"], "Tavily Free")
+        self.assertEqual(result["metadata"]["provider_name"], "DeepSeek")
         self.assertEqual([hit["url"] for hit in result["metadata"]["results"]], ["https://docs.example.com/wish"])
-        self.assertEqual(result["metadata"]["results"][0]["published"], "Tue, 11 Mar 2025 17:00:00 GMT")
+        self.assertEqual(result["metadata"]["results"][0]["published"], "2026-06-01")
         # The selected failing service preserves its actionable upstream error.
         self.upstream.search_service = None
-        self.configure_search({"spent": {"preset": "tavily", "api_key": "tvly-test", "base_url": base + "/down"}}, ["spent"])
+        self.configure_search({"spent": {"preset": "deepseek_search", "credential_id": "spent", "base_url": base + "/down"}}, ["spent"])
         again = self.api("POST", "/api/sessions", {"provider": "mock", "cwd": str(self.root), "tools": {"web_search": True, "web_search_delivery": "tool"},
             "config": {"model": "search", "stream": False, "tools": [], "run": {"tools": "Serial"}}}, 201)["session"]["id"]
         self.api("POST", f"/api/sessions/{again}/input", {"text": "again"}, expected=202)
@@ -299,31 +295,6 @@ class ProvidersTests(ServerTestCase):
         self.assertTrue(failure.startswith("Failed:"))
         self.assertIn("spent: upstream error", failure)
         self.assertIn("usage limit", failure)
-
-    def test_web_search_services_asked_by_query_string(self):
-        base = f"http://127.0.0.1:{self.upstream.server_port}"
-        self.configure_search({
-            "searx": {"preset": "searxng", "base_url": base + "/searx"},
-            "html": {"preset": "searxng", "base_url": base + "/html-only"},
-            "brave": {"preset": "brave", "api_key": "brave-key", "base_url": base + "/brave"},
-        }, ["searx", "html", "brave"])
-        found = self.api("POST", "/api/search/providers/searx/check")
-        self.assertEqual([hit["url"] for hit in found["results"]], ["https://searx.example.com/a"])
-        path, headers, _ = self.upstream.searches[-1]
-        query = parse_qs(urlparse(path).query)
-        self.assertEqual(urlparse(path).path, "/searx/search")
-        self.assertEqual((query["q"], query["format"]), (["Wish"], ["json"]))
-        self.assertIn("text/html", headers["accept"])
-        error = self.api("POST", "/api/search/providers/html/check", expected=400)["error"]
-        self.assertEqual(error["code"], "search.searxng_forbidden")
-        self.assertEqual(error["details"], {"status":403})
-        self.assertIn("search.formats", error["message"])
-        found = self.api("POST", "/api/search/providers/brave/check")
-        self.assertEqual(found["results"][0]["site"], "Example")
-        self.assertEqual(found["results"][0]["published"], "2026-09-28")
-        path, headers, _ = self.upstream.searches[-1]
-        self.assertEqual(headers["x-subscription-token"], "brave-key")
-        self.assertEqual(parse_qs(urlparse(path).query)["text_decorations"], ["false"])
 
     def test_web_search_reads_a_failure_inside_a_successful_reply(self):
         base = f"http://127.0.0.1:{self.upstream.server_port}"
@@ -376,11 +347,11 @@ class ProvidersTests(ServerTestCase):
             ({"x": {"preset": "openai_codex_search", "auth_provider": "absent"}}, ["x"], "search.auth_provider", "not_found"),
             ({"x": {"preset": "openai_codex_search"}}, ["x"], "search.auth_provider", "required"),
             ({"x": {"preset": "openai_codex_search", "auth_provider": "codex", "api_key": "k"}}, ["x"], "search.api_key", "borrowed_account"),
-            ({"x": {"preset": "tavily"}}, ["x"], "search.api_key", "required"),
-            ({"x": {"preset": "tavily", "auth_provider": "codex"}}, ["x"], "search.auth_provider", "not_supported"),
+            ({"x": {"preset": "zai_search"}}, ["x"], "search.api_key", "required"),
+            ({"x": {"preset": "zai_search", "auth_provider": "codex"}}, ["x"], "search.auth_provider", "not_supported"),
             ({"x": {"preset": "nonexistent"}}, ["x"], "search.preset", "not_found"),
-            ({"x": {"preset": "tavily_keyless"}}, ["x", "y"], "search.order", "not_found"),
-            ({"x": {"preset": "tavily_keyless", "base_url": "ftp://example.com"}}, ["x"], "search.base_url", "invalid_url"),
+            ({"x": {"preset": "zai_search", "api_key": "fixture"}}, ["x", "y"], "search.order", "not_found"),
+            ({"x": {"preset": "zai_search", "api_key": "fixture", "base_url": "ftp://example.com"}}, ["x"], "search.base_url", "invalid_url"),
         ]:
             settings = self.api("GET", "/api/config")
             settings["config"]["providers"].update(codex)
@@ -392,8 +363,8 @@ class ProvidersTests(ServerTestCase):
     def test_search_availability_reports_200_problem_and_check_refusal(self):
         settings = self.api('GET', '/api/config')
         settings['config']['search'] = {'order':['disabled', 'ready'], 'providers':{
-            'disabled': {'preset':'tavily_keyless','enabled':False},
-            'ready': {'preset':'tavily_keyless'},
+            'disabled': {'preset':'zai_search','api_key':'fixture','enabled':False},
+            'ready': {'preset':'zai_search','api_key':'fixture'},
         }}
         self.api('PUT', '/api/config', settings)
         status = self.api('GET', '/api/search/providers')

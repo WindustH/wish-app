@@ -16,11 +16,12 @@ pub enum Capability {
   WebFetch,
   WebSearch,
   ImageGenerate,
+  AudioGenerate,
   ExtensionDiscovery,
 }
 impl Capability {
   /// Stable advertisement order for a newly built generation.
-  pub const ALL: [Self; 15] = [
+  pub const ALL: [Self; 16] = [
     Self::History,
     Self::Perceive,
     Self::Library,
@@ -34,6 +35,7 @@ impl Capability {
     Self::WebFetch,
     Self::WebSearch,
     Self::ImageGenerate,
+    Self::AudioGenerate,
     Self::ExtensionDiscovery,
     Self::Browser,
   ];
@@ -62,6 +64,7 @@ impl Capability {
     use crate::extensions::catalog::Permission;
     match permission {
       Permission::ImageGeneration => Self::ImageGenerate,
+      Permission::AudioGeneration => Self::AudioGenerate,
       Permission::WebSearch => Self::WebSearch,
       Permission::WebFetch => Self::WebFetch,
     }
@@ -71,6 +74,7 @@ impl Capability {
       "web_search" => Some(Self::WebSearch),
       "web_fetch" => Some(Self::WebFetch),
       "image_generate" => Some(Self::ImageGenerate),
+      "audio_generate" => Some(Self::AudioGenerate),
       _ => Self::from_tool(name),
     }
   }
@@ -86,6 +90,9 @@ impl Capability {
       }
       Self::WebSearch => "`wish web_search 'query'`",
       Self::WebFetch => "`wish web_fetch 'URL'`",
+      Self::AudioGenerate => {
+        "`wish audio_generate 'description' --seconds N` — ChatGPT Sound. Speech: see --help. Uses quota; never repeat an uncertain submission."
+      }
       Self::ImageGenerate => {
         "`wish image_generate 'prompt' [--reference RESOURCE_ID]` — paid; do not retry unknown outcomes"
       }

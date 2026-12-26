@@ -1,7 +1,6 @@
 """Loopback wire assertions: count paid submissions separately from preparatory uploads."""
 import json
 import time
-from urllib.request import ProxyHandler, build_opener
 from wish_test.extensions import ExtensionTestCase
 from wish_test.image import PNG
 from wish_test.upstream import Upstream
@@ -39,12 +38,7 @@ class PoolWire(Upstream):
             return self.reply({'search_result': [{'title': 'ok', 'link': 'https://example.invalid/'}]})
         if self.path.endswith('/fetch'):
             return self.reply({'title': 'ok', 'content': 'fixture only'})
-        if self.path.endswith('/binary'):
-            return self.reply({'code': 200, 'data': {'download_url': 'https://example.invalid/reference'}})
-        if self.path.endswith('/query'):
-            return self.reply({'taskId': 't', 'status': 'SUCCESS', 'results': [{'outputType': 'png',
-                'url': f'http://127.0.0.1:{self.server.server_port}/asset'}]})
-        return self.reply({'taskId': 't', 'status': 'RUNNING'})
+        return self.reply({'data':[{'url': f'http://127.0.0.1:{self.server.server_port}/asset'}]})
 
 
 class ExtensionPoolTests(ExtensionTestCase):
@@ -129,9 +123,9 @@ class ExtensionPoolTests(ExtensionTestCase):
         self.assertEqual([key for _, key in self.upstream.hits], ['a', 'b'])
 
     def test_supplier_quota_codes_are_account_scoped(self):
-        for preset,refusal in [('tavily',432),('minimax_coding_plan_search','minimax')]:
+        for preset,refusal in [('minimax_coding_plan_search','minimax')]:
             with self.subTest(preset=preset):
-                for key in 'ab':self.cfg['accounts'][key]['preset']='minimax_token_global' if refusal=='minimax' else 'custom'
+                for key in 'ab':self.cfg['accounts'][key]['preset']='minimax_token_global'
                 self.service('search',preset);g=self.cfg['search'];g['providers'][preset]=g['providers'].pop('pool');g['order']=[preset];self.api('PUT','/api/config',self.settings)
                 self.upstream.fail=lambda path,key:refusal if key=='a' else 0
                 self.upstream.hits.clear();self.api('POST',f'/api/search/providers/{preset}/check');self.assertEqual([k for _,k in self.upstream.hits],['a','b'])
@@ -157,34 +151,19 @@ class ExtensionPoolTests(ExtensionTestCase):
         self.upstream.fail=lambda path,key:403 if key=='first' else 0
         self.api('POST','/api/search/providers/pool/check');self.assertEqual([k for _,k in self.upstream.hits[-2:]],['first','google-access'])
 
-    def test_image_paid_submission_pins_preflight_account_and_never_replays(self):
-        preset = next(p for p in self.api('GET', '/api/image-presets')['presets'] if p['id'] == 'runninghub_images')
-        self.service('image_generation', preset['id'], '/img', preset['model'])
-        self.api('PUT', '/api/config', self.settings)
-        sid = self.create(model='run-command', shell=True)
-        self.api('PUT', f'/api/sessions/{sid}/tools', {'image_generate': True})
-        request = self.operator_request('POST', f'/api/sessions/{sid}/resources', PNG,
-                                        {'Authorization': 'Bearer test-secret'})
-        with build_opener(ProxyHandler({})).open(request, timeout=5) as response:
-            resource = json.load(response)['id']
-        args = {'prompt': 'mock', 'reference_images': [resource]}
-        for model in ['publisher//model', 'model?options', 'bad name']:
-            self.command(sid, 'runninghub_image', dict(args, model=model), False)
-        self.assertEqual(self.upstream.hits, [], 'malformed models fail before uploading references')
-
-        self.upstream.fail = lambda path, key: 429 if path.endswith('/binary') and key == 'a' else 0
-        output = self.command(sid, 'runninghub_image', args)
-        self.assertEqual(self.model_path(sid, output['images'][0]['path']).read_bytes(), PNG)
-        self.assertEqual([(path.rsplit('/', 1)[-1], key) for path, key in self.upstream.hits],
-                         [('binary', 'a'), ('binary', 'b'), ('image-to-image', 'b'), ('query', 'b')])
+    def test_image_paid_submission_is_single_and_artifact_credentials_are_omitted(self):
+        self.service('image_generation','openai_images','/img','gpt-image-1')
+        self.api('PUT','/api/config',self.settings)
+        sid = self.create(model='run-command',shell=True)
+        self.api('PUT', f'/api/sessions/{sid}/tools', {'image_generate':True})
+        args = {'prompt':'mock'}
+        output = self.command(sid,'openai_image',args)
+        self.assertEqual(self.model_path(sid, output['images'][0]['path']).read_bytes(),PNG)
         self.assertEqual(len(self.upstream.artifact_headers), 1)
         self.assertNotIn('authorization', {key.lower() for key in self.upstream.artifact_headers[0]})
-
         for failure in (429, 'reset'):
             with self.subTest(failure=failure):
-                self.upstream.fail = lambda path, key: failure if path.endswith('/image-to-image') else 0
+                self.upstream.fail=lambda path,key:failure
                 self.upstream.hits.clear()
-                self.assertIn('Inspect the state before retrying',
-                              self.command(sid, 'runninghub_image', args, False, failure_code=3))
-                self.assertEqual([(path.rsplit('/', 1)[-1], key) for path, key in self.upstream.hits],
-                                 [('binary', 'b'), ('image-to-image', 'b')])
+                self.assertIn('Inspect the state before retrying',self.command(sid,'openai_image',args,False,failure_code=3))
+                self.assertEqual(self.upstream.hits,[('/img/images/generations','a')])

@@ -5,7 +5,6 @@ class GenerationServicePresetsTests(ServerTestCase):
     def test_catalog_groups_keep_model_contracts_and_existing_template_ids(self):
         before = self.api('GET', '/api/config')
         families = {
-            'bfl_images': {'bfl_images', 'bfl_fill_images'},
             'gemini_images': {'gemini_images', 'gemini_interactions_images'},
         }
         presets = self.api('GET', '/api/image-presets')['presets']
@@ -22,7 +21,7 @@ class GenerationServicePresetsTests(ServerTestCase):
     def test_existing_and_selected_model_templates_round_trip_without_rewriting(self):
         settings = self.api('GET', '/api/config')
         config = settings['config']
-        ids = ['bfl_images', 'bfl_fill_images', 'gemini_images', 'gemini_interactions_images']
+        ids = ['gemini_images', 'gemini_interactions_images']
         catalog = {p['id']: p for p in self.api('GET', '/api/image-presets')['presets']}
         section = 'image_generation'
         config[section] = {'order': ids, 'providers': {}}
@@ -44,6 +43,4 @@ class GenerationServicePresetsTests(ServerTestCase):
 
     def test_grouped_models_keep_distinct_capabilities(self):
         images = {p['id']: p for p in self.api('GET', '/api/image-presets')['presets']}
-        self.assertFalse(images['bfl_images']['image_required'])
-        self.assertTrue(images['bfl_fill_images']['image_required'])
         self.assertNotEqual(images['gemini_images']['path'], images['gemini_interactions_images']['path'])

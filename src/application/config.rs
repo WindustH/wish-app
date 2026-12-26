@@ -508,6 +508,8 @@ impl Default for Defaults {
         web_fetch: true,
         image_generate: false,
         image_generate_delivery: ToolDelivery::Tool,
+        sound: false,
+        sound_delivery: ToolDelivery::Command,
         skills: true,
         sessions: true,
         sessions_delivery: ToolDelivery::Command,

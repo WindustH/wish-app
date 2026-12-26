@@ -77,7 +77,7 @@ Store credentials once under `accounts.<id>` so model providers, search, fetch, 
 
 For model services an explicit pool is primary/backup, not round-robin. An open session stays on the account that served it, even after an earlier account recovers. Before a reply is handed to the caller, a quota or credential failure can select another ready member. After streamed output starts, Wish never replays that generation under another account. Quota cooldowns are per model; credential failures are account-wide and a successful login/renewal clears that global cooldown. Cooldowns are shared across pools in the running server, not persisted across restarts. Single-account services retain their existing retry behavior. The account-status endpoint reports each pool member and its active cooldown deadlines (Unix milliseconds); `cooldown_until` is the maximum active deadline, not a claim that every model is unavailable.
 
-An account takes a human label (`name`), an optional `preset`, and credentials—either `api_key` / `api_key_env`, OAuth fields (`refresh_token`, `expires_at`), or multi-field `credentials` / `credentials_env` maps (used by AWS Bedrock, Jimeng, or Google Antigravity). `proxy_enabled` (default `true`) controls whether sign-in and token refresh use the configured proxy.
+An account takes a human label (`name`), an optional `preset`, and credentials—either `api_key` / `api_key_env`, OAuth fields (`refresh_token`, `expires_at`), or multi-field `credentials` / `credentials_env` maps (used by AWS Bedrock or Google Antigravity). `proxy_enabled` (default `true`) controls whether sign-in and token refresh use the configured proxy.
 
 Three presets support interactive subscription login without copying raw keys:
 - **ChatGPT (`openai_codex`)**: PKCE OAuth (`localhost:1455` callback, or paste the redirect URL if running remotely).
@@ -274,6 +274,7 @@ Each capability has an enable toggle and, for CLI-capable tools, a delivery mode
 | `sessions` | `true` | `sessions_delivery` | `"command"` |
 | `mcp`, `skills` | `true` | — | Shell commands (`wish mcp`, `wish skill`) |
 | `image_generate` | `false` | `image_generate_delivery` | `"tool"` |
+| `sound` | `false` | `sound_delivery` | `"command"` |
 
 ### Context scripting (`defaults.tools.context`)
 
@@ -387,7 +388,19 @@ You can browse every supported preset and its fields in the web UI under **Setti
 
 Image catalog entries may include `service: {id, name}` to group model templates under one service in the UI. The template `id` selects the wire contract. Selecting another model template changes both `preset` and `model`, retaining the configured account and endpoint override.
 
-Built-in video generation, audio generation, and speech-to-text are no longer available. Older configuration files still load: `video_generation`, `audio_generation`, `audio_transcription`, and their tool switches are ignored and omitted on the next configuration save. Existing entries under `accounts` are retained, as are stored session files and history. To use these capabilities, configure an external MCP server or invoke an external tool from the session shell.
+Bundled extensions use native model accounts. Sign in to ChatGPT, enable its Codex model provider, then enable **Audio generation** in tool permissions. This is ChatGPT Sound, not the OpenAI API speech endpoint. Availability and usage limits depend on the account. No separate Sound key is needed. `wish audio_generate list` shows eligible local services without checking remote entitlements. Use `--service ID` to pin the same account across calls.
+
+```sh
+wish audio_generate voices --filter Mandarin
+wish audio_generate preview VOICE_ID
+wish audio_generate 'Calm voice in a quiet studio' --voice VOICE_ID --text 'Welcome.' --seconds 2
+wish audio_generate 'Light rain on a window' --seconds 5
+wish audio_generate status RECEIPT
+```
+
+Rendering consumes quota. Submit only once. Check pending jobs using the returned local receipt in the same session and follow the wait hint. Stop on failure or uncertainty; do not generate replacements. Completed WAVs are stored in the session library. Continuation data, if supplied, stays private. Older standalone image, search and reader services are removed on startup with a private backup of the pre-migration configuration. Accounts and existing resources stay intact.
+
+Legacy video, audio and speech-to-text providers remain retired. Older configuration files still load: `video_generation`, `audio_generation`, `audio_transcription`, and their tool switches are ignored and omitted on the next configuration save. Existing entries under `accounts` are retained, as are stored session files and history. To use these capabilities, configure an external MCP server or invoke an external tool from the session shell.
 
 ## Secrets and data directory
 

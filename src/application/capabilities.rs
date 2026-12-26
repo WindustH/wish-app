@@ -116,6 +116,9 @@ tool_settings! {
   pub image_generate: bool,
   #[serde(default)]
   pub image_generate_delivery: ToolDelivery,
+  // Do not grant the new paid capability to sessions with a retired audio_generate switch.
+  #[serde(default)] pub sound: bool,
+  #[serde(default = "command_delivery")] pub sound_delivery: ToolDelivery,
   /// Whether `wish skill` in the session's shell may read skills. Like `mcp`, it changes neither
   /// the tools nor the instructions, so switching it keeps the prompt cache.
   pub skills: bool,
@@ -147,6 +150,7 @@ impl ToolSwitches {
       Capability::Elicit => self.elicit,
       Capability::WebFetch => self.web_fetch,
       Capability::ImageGenerate => self.image_generate,
+      Capability::AudioGenerate => self.sound,
       Capability::WebSearch => self.web_search,
     }
   }
@@ -171,6 +175,7 @@ impl ToolSwitches {
       Capability::Elicit => self.elicit_delivery,
       Capability::WebFetch => self.web_fetch_delivery,
       Capability::ImageGenerate => self.image_generate_delivery,
+      Capability::AudioGenerate => self.sound_delivery,
       Capability::WebSearch => self.web_search_delivery,
       Capability::Perceive | Capability::Shell | Capability::Script | Capability::Context => {
         ToolDelivery::Tool

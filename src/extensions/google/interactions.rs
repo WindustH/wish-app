@@ -115,7 +115,7 @@ pub(crate) fn decode(body: &Value) -> Result<crate::extensions::shared::images::
       "Interactions response contains no supported images or exceeds 8 images".into(),
     ));
   }
-  Ok(crate::extensions::shared::images::ImageReply::Complete(images))
+  Ok(images)
 }
 
 pub fn capabilities(_model: &str) -> crate::extensions::shared::images::ImageCapabilities {

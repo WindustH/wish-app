@@ -20,6 +20,14 @@ pub(super) fn command(capability: Capability) -> Option<Tool> {
       json!({"url":{"type":"string"},"cursor":{"type":"string"}}),
       json!([]),
     ),
+    Capability::AudioGenerate => {
+      let mut tool = catalog::registrations()
+        .iter()
+        .find(|r| r.permission == catalog::Permission::AudioGeneration)?
+        .tool();
+      tool.name = "audio_generate".into();
+      return Some(tool);
+    }
     Capability::ImageGenerate => (
       "image_generate",
       "Generate an image. For edits include source resource IDs in reference_images. Paid: never retry an unknown outcome.",

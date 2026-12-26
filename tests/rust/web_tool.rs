@@ -4,6 +4,9 @@ use crate::extensions::{catalog, image_runtime::ImageRequest, invocation::Report
 // Exercise the catalog's actual parse/execute callbacks without services or network access.
 struct RecordingHost;
 impl Host for RecordingHost {
+  fn sound(&self, _: crate::extensions::invocation::SoundRequest) -> Future<'_> {
+    panic!("expected a web call")
+  }
   fn image(&self, _: ImageRequest) -> Future<'_> {
     panic!("expected a web call")
   }
@@ -33,20 +36,11 @@ impl Host for RecordingHost {
 #[tokio::test]
 async fn search_registrations_keep_their_contract_and_forward_arguments() {
   for (name, presets, recency) in [
-    ("bocha_search", &["bocha"][..], true),
-    ("brave_search", &["brave"][..], true),
     ("deepseek_search", &["deepseek_search"][..], true),
-    ("exa_search", &["exa"][..], true),
     ("google_search", &["google_antigravity_search"][..], true),
-    ("jina_search", &["jina"][..], false),
     ("kimi_search", &["kimi_code_search"][..], false),
-    ("metaso_search", &["metaso"][..], false),
     ("minimax_search", &["minimax_coding_plan_search"][..], false),
     ("openai_search", &["openai_codex_search"][..], true),
-    ("perplexity_search", &["perplexity_search"][..], true),
-    ("searxng_search", &["searxng"][..], true),
-    ("serper_search", &["serper"][..], true),
-    ("tavily_search", &["tavily_keyless", "tavily"][..], true),
     ("zai_search", &["zai_search"][..], false),
   ] {
     let registration = catalog::find(name).expect(name);
@@ -122,7 +116,6 @@ async fn search_registrations_keep_their_contract_and_forward_arguments() {
 async fn fetch_registrations_keep_cursor_refresh_and_the_host_report() {
   for (name, preset) in [
     ("deepseek_fetch", "deepseek_fetch"),
-    ("jina_fetch", "jina_reader"),
     ("openai_fetch", "codex_fetch"),
     ("zai_fetch", "zai_reader"),
   ] {

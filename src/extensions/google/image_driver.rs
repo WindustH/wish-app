@@ -27,12 +27,7 @@ impl ImageDriver for GeminiImages {
   fn submission(&self, model: &str, prompt: &str, parameters: &Parameters) -> Result<Draft, Error> {
     super::image::submission(model, prompt, parameters, &[])
   }
-  fn decode(
-    &self,
-    body: &Value,
-    _current_url: &str,
-    _result_url: Option<&str>,
-  ) -> Result<ImageReply, Error> {
+  fn decode(&self, body: &Value) -> Result<ImageReply, Error> {
     crate::extensions::google::image::decode(body)
   }
   fn capabilities(&self, model: &str) -> ImageCapabilities {
@@ -57,7 +52,6 @@ impl ImageDriver for GeminiImages {
     prompt: &str,
     parameters: &Parameters,
     images: &[ReferenceInput],
-    _references: &[PreciseReference],
     _overlay: Option<&EditOverlay>,
   ) -> Result<Draft, Error> {
     super::image::submission(model, prompt, parameters, images)

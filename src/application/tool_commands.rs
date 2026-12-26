@@ -34,6 +34,7 @@ pub async fn execute(
           | Capability::AskUser
           | Capability::Elicit
           | Capability::ImageGenerate
+          | Capability::AudioGenerate
       )
     })
     .ok_or_else(ApplicationError::not_found)?;

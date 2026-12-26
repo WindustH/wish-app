@@ -1,13 +1,10 @@
 """Local-only upstream coordination. Exercise real request counts and late replies."""
 from concurrent.futures import ThreadPoolExecutor
-from email.utils import formatdate
-from http.server import ThreadingHTTPServer
 import threading
 import time
 from unittest.mock import patch
 
 from wish_test import mcp_server
-from wish_test.image import ImageUpstream
 from wish_test.server import ServerTestCase
 from wish_test.upstream import Upstream
 from . import test_incremental
@@ -138,39 +135,3 @@ class HandshakeTests(ServerTestCase):
         self.wait_finished(sid)
         self.assertTrue(hasattr(self.upstream, 'refused'))
         self.assertEqual(self.upstream.requests, [])
-
-
-class PollingUpstream(ImageUpstream):
-    def do_GET(self):
-        if self.path == '/bfl/result':
-            self.server.polls.append(time.time())
-            if len(self.server.polls) == 1:
-                self.server.resume_at = int(time.time()) + 4
-                self.send_response(503)
-                self.send_header('Retry-After', formatdate(self.server.resume_at, usegmt=True))
-                self.send_header('Content-Length', '0')
-                self.end_headers()
-                return
-        super().do_GET()
-
-
-class PollingTests(ServerTestCase):
-    def test_only_status_query_is_retried_after_http_date(self):
-        server = ThreadingHTTPServer(('127.0.0.1', 0), PollingUpstream)
-        server.seen, server.polls = [], []
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        self.addCleanup(server.server_close)
-        self.addCleanup(server.shutdown)
-        snapshot = self.api('GET', '/api/config')
-        snapshot['config']['accounts'] = {'images': {'api_key': 'synthetic-key'}}
-        snapshot['config']['image_generation'] = {'order': ['test'], 'providers': {'test': {
-            'preset': 'bfl_images', 'credential_id': 'images', 'model': 'example',
-            'base_url': f'http://127.0.0.1:{server.server_port}/bfl', 'proxy_enabled': False}}}
-        self.api('PUT', '/api/config', snapshot)
-        sid = self.create(model='run-command', shell=True)
-        self.api('PUT', f'/api/sessions/{sid}/tools', {'image_generate': True})
-        code, text = self.run_command(sid, '''wish image_generate call bfl_generate --json '{"prompt":"A lake"}' ''')
-        self.assertEqual(code, 0, text)
-        self.assertEqual(sum(m == 'POST' for m, *_ in server.seen), 1)
-        self.assertEqual(len(server.polls), 2)
-        self.assertGreaterEqual(server.polls[1] + .01, server.resume_at)

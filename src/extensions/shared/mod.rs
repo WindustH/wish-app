@@ -4,7 +4,6 @@ pub(crate) mod artifacts;
 pub(crate) mod auth;
 pub mod image_pixels;
 pub mod images;
-pub(crate) mod polling;
 pub mod read;
 pub(crate) mod read_budget;
 pub(crate) mod urls;

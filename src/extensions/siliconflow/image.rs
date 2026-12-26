@@ -19,7 +19,7 @@ pub(crate) fn decode(body: &Value) -> Result<crate::extensions::shared::images::
   if images.is_empty() || images.len() > 8 {
     return Err(Error::Malformed("no supported images or too many images".into()));
   }
-  Ok(crate::extensions::shared::images::ImageReply::Complete(images))
+  Ok(images)
 }
 
 pub(crate) fn generation(

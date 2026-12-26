@@ -49,6 +49,7 @@ pub struct SessionTools {
   web_search_on: AtomicBool,
   web_fetch_on: AtomicBool,
   image_generate_on: AtomicBool,
+  sound_on: AtomicBool,
   image_generate: crate::tool::image_generate::Backend,
   pub web_fetch: crate::application::fetch::reader::PageReader,
   pub web_search: SearchService,
@@ -61,7 +62,13 @@ pub struct SessionTools {
 impl SessionTools {
   pub(crate) fn resolve_command(&self, call: &mut ToolCall) -> Result<(), String> {
     if let Some(c) = Capability::from_command(&call.name)
-      && matches!(c, Capability::WebSearch | Capability::WebFetch | Capability::ImageGenerate)
+      && matches!(
+        c,
+        Capability::WebSearch
+          | Capability::WebFetch
+          | Capability::ImageGenerate
+          | Capability::AudioGenerate
+      )
       && crate::extensions::catalog::find(&call.name).is_none()
     {
       let listing = services::listing(&self.slot, c)?;
@@ -89,7 +96,10 @@ impl SessionTools {
       Capability::Elicit => vec![crate::application::elicit::specification()],
       Capability::AskUser => vec![self.ask_user.get_specification()],
       Capability::ExtensionDiscovery => vec![extensions::specification(delivery)],
-      Capability::WebFetch | Capability::WebSearch | Capability::ImageGenerate => Vec::new(),
+      Capability::WebFetch
+      | Capability::WebSearch
+      | Capability::ImageGenerate
+      | Capability::AudioGenerate => Vec::new(),
     }
   }
 
@@ -112,6 +122,7 @@ impl SessionTools {
       web_search_on: AtomicBool::new(false),
       web_fetch_on: AtomicBool::new(false),
       image_generate_on: AtomicBool::new(false),
+      sound_on: AtomicBool::new(false),
       image_generate: services::make_image_generate(slot.clone()),
       web_fetch,
       web_search: SearchService::new(services::search_backend(slot.clone()), session_id.to_owned()),
@@ -200,6 +211,7 @@ impl SessionTools {
     self.web_search_on.store(switches.web_search, Ordering::Release);
     self.web_fetch_on.store(switches.web_fetch, Ordering::Release);
     self.image_generate_on.store(switches.image_generate, Ordering::Release);
+    self.sound_on.store(switches.sound, Ordering::Release);
     Ok(())
   }
   async fn execute_shell(&self, call: &ToolCall, control: &ExecutionControl) -> ToolOutcome {
@@ -507,9 +519,12 @@ impl SessionTools {
         }
         self.ask_user.execute(call, control).await
       }
-      Some(Capability::ImageGenerate | Capability::WebFetch | Capability::WebSearch) => {
-        ToolOutcome::Failed("use an extension tool; discover tools with extension_tools".into())
-      }
+      Some(
+        Capability::ImageGenerate
+        | Capability::AudioGenerate
+        | Capability::WebFetch
+        | Capability::WebSearch,
+      ) => ToolOutcome::Failed("use an extension tool; discover tools with extension_tools".into()),
       Some(Capability::History) => {
         if !self.history_on.load(Ordering::Acquire) {
           return ToolOutcome::Failed("history search is disabled for this session".into());

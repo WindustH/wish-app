@@ -28,12 +28,7 @@ impl ImageDriver for SiliconflowImages {
   fn submission(&self, model: &str, prompt: &str, parameters: &Parameters) -> Result<Draft, Error> {
     super::image::generation(model, prompt, parameters)
   }
-  fn decode(
-    &self,
-    body: &Value,
-    _current_url: &str,
-    _result_url: Option<&str>,
-  ) -> Result<ImageReply, Error> {
+  fn decode(&self, body: &Value) -> Result<ImageReply, Error> {
     crate::extensions::siliconflow::image::decode(body)
   }
 }
