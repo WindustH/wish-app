@@ -17,6 +17,7 @@ mod model_catalog;
 mod observer;
 pub(crate) mod resources;
 pub(crate) use crate::protocol::retry;
+pub(crate) mod steering;
 mod stream;
 mod stream_recovery;
 pub(crate) mod turn;
@@ -683,6 +684,10 @@ impl<T: Transport + Send + Sync> Client<T> {
         account,
         self.account_observer.clone(),
       );
+      if matches!(self.model_use, ModelUseProtocol::OpenAiResponses(m) if m.deployment==ResponsesDeployment::Platform)
+      {
+        stream.steering = steering::Steering::from_create(&call.body);
+      }
       stream.socket = Some(wire);
       stream
     } else {

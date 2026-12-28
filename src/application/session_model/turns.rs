@@ -62,6 +62,41 @@ fn declined_upgrade(error: &Error) -> bool {
 }
 
 impl SessionModel {
+  pub(in crate::application) fn extend_turn(&self, prior_len: usize, next: &Request) {
+    let mut slot = self.pending.lock().unwrap();
+    let Some(pending) = slot.as_mut() else { return };
+    // Never re-use a parent cursor for its successor. Preserve previously
+    // projected media hashes and extend only for a simple text handoff.
+    let Some(added) = next.conversation.get(prior_len..) else {
+      slot.take();
+      return;
+    };
+    if pending.messages.len() != prior_len
+      || !matches!(added.last(), Some(Message::User { .. }))
+      || added.iter().any(|m| {
+        !matches!(m, Message::User { .. } | Message::Assistant { .. } | Message::Reasoning { .. })
+      })
+    {
+      slot.take();
+      return;
+    }
+    pending.messages.extend(added.iter().map(digest));
+  }
+  pub(in crate::application) fn turn_protocol(&self, request: &Request) -> Option<Protocol> {
+    let cfg = &self.provider.config;
+    if request.stream
+      && cfg.incremental.is_none()
+      && cfg.protocol == "openai_responses"
+      && crate::client::steering::supports_model(&request.model)
+      && matches!(
+        (cfg.base_url.trim_end_matches('/'), cfg.path.as_str()),
+        ("https://api.openai.com/v1", "/responses") | ("https://api.openai.com", "/v1/responses")
+      )
+    {
+      return Some(Protocol::ResponsesWebsocket);
+    }
+    self.incremental_protocol(request.stream)
+  }
   pub(in crate::application) fn incremental_protocol(&self, stream: bool) -> Option<Protocol> {
     let config = &self.provider.config;
     let protocol = config.incremental.or_else(|| {
@@ -80,7 +115,7 @@ impl SessionModel {
     notice: Option<&Message>,
   ) -> Result<CallResponse<<Self as ModelCaller>::Stream>, Error> {
     self.pending.lock().unwrap().take();
-    let Some(protocol) = self.incremental_protocol(original.stream) else {
+    let Some(protocol) = self.turn_protocol(original) else {
       client.turn = None;
       return self.call_full(original, &client, notice).await;
     };

@@ -38,10 +38,10 @@ pub struct PendingSelection {
 
 // Only the executor's boundary callback replaces this pointer. An active request retains
 // its own model/client; HTTP edits merely update the pending descriptor.
-pub struct SwitchingModel(RwLock<Arc<SessionModel>>);
+pub struct SwitchingModel(RwLock<Arc<SessionModel>>, Arc<super::overload::SteeringSlot>);
 impl SwitchingModel {
   pub fn new(model: SessionModel) -> Self {
-    Self(RwLock::new(Arc::new(model)))
+    Self(RwLock::new(Arc::new(model)), Default::default())
   }
   fn current(&self) -> Arc<SessionModel> {
     self.0.read().unwrap().clone()
@@ -53,6 +53,15 @@ impl SwitchingModel {
 }
 impl ModelCaller for SwitchingModel {
   type Stream = super::overload::TurnStream;
+  fn try_steer(&self, text: &str) -> bool {
+    self.1.offer(text)
+  }
+  fn take_successor(&self) -> Result<Option<Self::Stream>, Error> {
+    self.1.take()
+  }
+  fn steer_committed(&self, prior_len: usize, next: &Request) {
+    self.current().extend_turn(prior_len, next);
+  }
   // A mutable upstream conversation may already contain this turn: never fork it
   // by replaying a partial response. Those transports take the next boundary.
   fn can_yield_generation(&self) -> bool {
@@ -85,7 +94,11 @@ impl ModelCaller for SwitchingModel {
     request: &Request,
     generation: usize,
   ) -> Result<CallResponse<Self::Stream>, Error> {
-    Box::pin(Self::Stream::open(self.current(), request, generation)).await
+    let mut call = Box::pin(Self::Stream::open(self.current(), request, generation)).await?;
+    if let CallResponse::Stream(stream) = &mut call {
+      stream.arm(&self.1);
+    }
+    Ok(call)
   }
   fn checkpoint(&self, messages: &[Message]) -> Option<Box<dyn FnOnce() + Send>> {
     self.current().checkpoint(messages)

@@ -11,9 +11,29 @@ use crate::{
   },
   utils::retry::{RetryPolicy, WaitBudget},
 };
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 type Wire = <SessionModel as ModelCaller>::Stream;
+// One rendezvous per run. No background reader or writer can outlive the
+// operation. A successor is handed back only at its response.created frame.
+#[derive(Default)]
+pub(super) struct SteeringSlot {
+  ready: Mutex<Option<tokio::sync::oneshot::Sender<String>>>,
+  result: Mutex<Option<Option<Box<Wire>>>>,
+}
+impl SteeringSlot {
+  pub fn offer(&self, text: &str) -> bool {
+    self.ready.lock().unwrap().take().is_some_and(|tx| tx.send(text.to_owned()).is_ok())
+  }
+  pub fn take(self: &Arc<Self>) -> Result<Option<TurnStream>, Error> {
+    let next = self.result.lock().unwrap().take().ok_or_else(crate::client::steering::unknown)?;
+    Ok(next.map(|wire| {
+      let mut stream = TurnStream { wire: Some(wire), restart: None, slot: None, yielded: false };
+      stream.arm(self);
+      stream
+    }))
+  }
+}
 struct Restart {
   model: Arc<SessionModel>,
   request: Request,
@@ -27,14 +47,27 @@ struct Restart {
   current: Usage,
 }
 pub struct TurnStream {
-  wire: Option<Wire>,
+  slot: Option<Arc<SteeringSlot>>,
+  yielded: bool,
+  wire: Option<Box<Wire>>,
   restart: Option<Box<Restart>>,
 }
 impl TurnStream {
+  pub(super) fn arm(&mut self, slot: &Arc<SteeringSlot>) {
+    if let Some(tx) = self.wire.as_mut().and_then(|wire| wire.enable_steering()) {
+      *slot.ready.lock().unwrap() = Some(tx);
+      self.slot = Some(slot.clone());
+    }
+  }
   pub fn plain(call: CallResponse<Wire>) -> CallResponse<Self> {
     match call {
       CallResponse::Complete(r) => CallResponse::Complete(r),
-      CallResponse::Stream(w) => CallResponse::Stream(Self { wire: Some(w), restart: None }),
+      CallResponse::Stream(w) => CallResponse::Stream(Self {
+        wire: Some(Box::new(w)),
+        restart: None,
+        slot: None,
+        yielded: false,
+      }),
     }
   }
   pub async fn open(
@@ -71,13 +104,13 @@ impl TurnStream {
       current: Usage::default(),
     });
     let wire = match wire {
-      Ok(w) => Some(w),
+      Ok(w) => Some(Box::new(w)),
       Err(e) => {
         restart.reject(e)?;
         None
       }
     };
-    Ok(CallResponse::Stream(Self { wire, restart: Some(restart) }))
+    Ok(CallResponse::Stream(Self { wire, restart: Some(restart), slot: None, yielded: false }))
   }
 }
 impl Restart {
@@ -108,7 +141,48 @@ impl ModelStream for TurnStream {
       self.restart.as_ref().unwrap().model.get_model_use_protocol().unwrap(),
     )
   }
+  fn yielded_for_steering(&self) -> bool {
+    self.yielded
+  }
   async fn next(&mut self) -> Result<Option<StreamEvent>, Error> {
+    if let Some(slot) = &self.slot {
+      if self.yielded {
+        return Ok(None);
+      }
+      let wire = self.wire.as_mut().unwrap();
+      if let Some(r) = &mut self.restart
+        && r.checkpoint
+      {
+        r.checkpoint = false;
+        return Ok(Some(StreamEvent::Checkpoint { revision: 0 }));
+      }
+      let event = Box::pin(wire.next()).await;
+      if let Ok(Some(StreamEvent::Usage(usage))) = &event
+        && let Some(r) = &mut self.restart
+      {
+        r.current = *usage;
+      }
+      if wire.steer_submitted() && !matches!(event, Ok(Some(_))) {
+        self.yielded = true;
+        if wire.steer_declined() {
+          *slot.result.lock().unwrap() = Some(None);
+        } else if wire.begin_successor() {
+          *slot.result.lock().unwrap() = Some(self.wire.take());
+        }
+        // Missing acknowledgement or broken socket: no overloaded retry,
+        // and no socket reuse. The executor will preserve the partial turn.
+        return Ok(None);
+      }
+      match event {
+        Err(e) if self.restart.is_some() => {
+          self.restart.as_mut().unwrap().reject(e)?;
+          self.wire.take();
+          self.slot = None;
+          return Ok(Some(StreamEvent::Rewind { revision: 0 }));
+        }
+        _ => return event,
+      }
+    }
     let Some(restart) = self.restart.as_mut() else {
       return self.wire.as_mut().unwrap().next().await;
     };
@@ -128,7 +202,7 @@ impl ModelStream for TurnStream {
         // No accepted checkpoint: reconstruct from the original logical input. In
         // particular never continue from a failed response id or a half-used socket.
         match Box::pin(restart.model.call_turn(&restart.request, restart.generation)).await {
-          Ok(CallResponse::Stream(w)) => self.wire = Some(w),
+          Ok(CallResponse::Stream(w)) => self.wire = Some(Box::new(w)),
           Ok(CallResponse::Complete(_)) => {
             return Err(Error::Malformed("expected a stream on retry".into()));
           }

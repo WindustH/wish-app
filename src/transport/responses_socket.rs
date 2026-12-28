@@ -157,6 +157,15 @@ impl ResponsesSocket {
   }
 }
 impl ResponseFrames {
+  pub(crate) async fn send_control(&mut self, value: &serde_json::Value) -> Result<(), Error> {
+    let conn =
+      self.connection.as_mut().ok_or_else(|| build_read_error("closed steering socket"))?;
+    let deadline = self.deadline.min(Instant::now() + self.slot.limits.first_byte);
+    timeout_at(deadline, conn.wire.send(Message::Text(value.to_string().into())))
+      .await
+      .map_err(|_| build_read_error("steer send timed out"))?
+      .map_err(|_| build_read_error("steer send failed"))
+  }
   pub fn headers(&self) -> &[(String, String)] {
     self.connection.as_ref().map_or(&[], |c| c.headers.as_slice())
   }

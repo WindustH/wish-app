@@ -181,6 +181,20 @@ complete first request. The durable conversation stays usable independently of t
 | `mistral_conversations` | Mistral Conversations. Appends inputs to the stored conversation's endpoint. An ambiguous append failure ends the attempt. |
 | `disabled` | Sends full model requests, including on the official Codex deployment. |
 
+For a streaming GPT-6 family model on `https://api.openai.com/v1/responses`,
+`openai_responses` also selects WebSocket mode by default. An explicit `incremental`
+setting takes precedence. Compatible endpoints must opt in with `responses_websocket`.
+This does not turn ChatGPT/Codex sessions into OpenAI Platform requests.
+
+**Insert now** (`insert` in the quick palette) uses OpenAI [mid-turn steering](https://developers.openai.com/api/docs/guides/steering)
+when one plain-text correction is waiting and the active Platform socket has a response ID.
+Images, mixed input, or an earlier queued instruction use local interruption and replay
+when safe. The default **Send at next step** and **Send after the run ends** do not steer.
+The server acknowledging an update is not the same as applying it. Wish waits for the
+successor to start, returning cancelled results for matched calls not yet executed.
+A definite steering rejection falls back to local delivery. An ambiguous disconnect
+stops the run for review instead of submitting another copy.
+
 Stored responses, uploaded files, and explicit prefix caches use the provider's retention
 and billing rules. Enable each feature on the specific endpoint that implements it. A
 Chat Completions endpoint with automatic token caching still receives full message history.

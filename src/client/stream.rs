@@ -1,4 +1,5 @@
 //! One streamed call in flight: the body's records decoded into the protocol's normalized events.
+use super::steering::{self, Decision, Steering};
 use super::{AttemptObserver, stream_recovery::Recovery};
 use crate::{
   executor::model::ModelStream,
@@ -14,6 +15,10 @@ use crate::{
 use std::collections::VecDeque;
 
 pub struct EventStream<T: Transport> {
+  pub(super) steering: Option<Steering>,
+  steering_rx: Option<tokio::sync::oneshot::Receiver<String>>,
+  automatic: Option<String>,
+  reading_head: bool,
   pub(super) socket: Option<crate::transport::ResponseFrames>,
   pub(super) turn: Option<super::turn::TurnAttempt>,
   pub(super) recovery: Option<Recovery>,
@@ -40,6 +45,10 @@ impl<T: Transport + Send + Sync> EventStream<T> {
   ) -> Self {
     Self {
       transport,
+      steering: None,
+      steering_rx: None,
+      automatic: None,
+      reading_head: false,
       recovery: None,
       socket: None,
       turn: None,
@@ -59,6 +68,31 @@ impl<T: Transport + Send + Sync> EventStream<T> {
     StreamAccumulator::for_protocol(self.protocol).with_account_state(self.account_state.clone())
   }
 
+  pub(crate) fn enable_steering(&mut self) -> Option<tokio::sync::oneshot::Sender<String>> {
+    if self.done || self.steering.as_ref()?.parent.is_none() || self.socket.is_none() {
+      return None;
+    }
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    self.steering_rx = Some(rx);
+    Some(tx)
+  }
+  pub(crate) fn steer_submitted(&self) -> bool {
+    self.steering.as_ref().is_some_and(|s| s.submitted)
+  }
+  pub(crate) fn steer_declined(&self) -> bool {
+    self.steering.as_ref().is_some_and(|s| s.declined)
+  }
+  pub(crate) fn begin_successor(&mut self) -> bool {
+    let Some(id) = self.automatic.take() else { return false };
+    let previous = self.steering.take().unwrap();
+    self.steering = Some(previous.successor(id.clone()));
+    if let Some(turn) = &self.turn {
+      *turn.returned.lock().unwrap() = Some(id);
+    }
+    self.decoder = self.protocol.create_stream_decoder();
+    self.done = false;
+    true
+  }
   /// Abandon local reading without flushing parsers or synthesizing a normal EOF.
   /// This does not confirm remote cancellation or stop upstream billing.
   pub fn abort(self) {
@@ -86,7 +120,23 @@ impl<T: Transport + Send + Sync> EventStream<T> {
         continue;
       }
       let read = match &mut self.socket {
-        Some(wire) => wire.next().await,
+        Some(wire) => {
+          if let Some(rx) = &mut self.steering_rx {
+            tokio::select! {biased;
+              command=rx=>{
+                self.steering_rx=None;
+                if let Ok(text)=command {
+                  let frame=self.steering.as_mut().unwrap().frame(&text)?;
+                  wire.send_control(&frame).await?;
+                }
+                continue;
+              }
+              event=wire.next()=>event,
+            }
+          } else {
+            wire.next().await
+          }
+        }
         None => match self.records.as_mut() {
           Some(records) => records.next().await,
           None => {
@@ -114,6 +164,27 @@ impl<T: Transport + Send + Sync> EventStream<T> {
           } else {
             (record.data, None, false)
           };
+          if let Some(steer) = &mut self.steering {
+            let value: serde_json::Value =
+              serde_json::from_str(&data).map_err(|_| steering::unknown())?;
+            match steer.inspect(&value)? {
+              Decision::Continue => {}
+              Decision::Declined => {
+                self.socket.take();
+                self.done = true;
+                return Ok(None);
+              }
+              Decision::Successor(id) => {
+                self.automatic = Some(id);
+                self.done = true;
+                return Ok(None);
+              }
+              Decision::Supply(frame) => {
+                self.socket.as_mut().unwrap().send_control(&frame).await?;
+                continue;
+              }
+            }
+          }
           if let Some(turn) = &self.turn
             && (turn.returned.lock().unwrap().is_none() || data.contains("\"store\""))
             && let Ok(value) = serde_json::from_str(&data)
@@ -168,6 +239,16 @@ impl<T: Transport + Send + Sync> EventStream<T> {
             StreamEvent::Stop(reason) => Some(reason),
             _ => None,
           }) {
+            if let Some(steer) = &mut self.steering
+              && steer.submitted
+            {
+              // Retain normalized item completions and real usage. The old
+              // terminal isn't the end of the socket or the end of the run.
+              steer.terminal(*reason);
+              self.pending.extend(events);
+              continue;
+            }
+            self.steering_rx = None;
             if let Some(mut wire) = self.socket.take()
               && *reason != crate::protocol::StopReason::MaxOutputLengthExceeded
             {
@@ -177,6 +258,12 @@ impl<T: Transport + Send + Sync> EventStream<T> {
             self.observer.take();
           }
           self.pending.extend(events);
+          if self.reading_head
+            && self.steering.as_ref().is_some_and(|s| s.parent.is_some())
+            && self.pending.is_empty()
+          {
+            return Ok(None);
+          }
         }
         None => {
           if self.recovery.as_ref().is_some_and(|r| r.token.is_some() && !r.terminal) {
@@ -276,7 +363,12 @@ impl<T: Transport + Send + Sync> EventStream<T> {
   /// Reads the first event ahead, to be handed over first. Until it is in hand the attempt has
   /// delivered nothing, so a failure here may still replace it.
   pub(super) async fn read_ahead(&mut self) -> Result<(), Error> {
-    if let Some(event) = self.next().await? {
+    // response.created is enough to arm a native steer, including during
+    // a long period of silent reasoning before the first visible delta.
+    self.reading_head = true;
+    let event = self.next().await?;
+    self.reading_head = false;
+    if let Some(event) = event {
       self.pending.push_front(event);
     }
     Ok(())

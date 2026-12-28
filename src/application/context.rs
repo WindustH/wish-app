@@ -170,7 +170,7 @@ impl Workspace {
         "budget":budget,
         "upstreamCompaction":model.supports_upstream_compaction(),
         "upstreamTokenCount":provider.client.get_token_count_protocol().is_some(),
-        "incremental":model.incremental_protocol(base.projection().settings.stream).is_some(),
+        "incremental":model.turn_protocol(&base.projection().settings).is_some(),
         "generation":base.generation().0,"previousUsage":previous,
         "lastEdit":slot.tools.context.last(),"fixedPrefixLength":base.fixed_prefix_len()});
     Ok(Self {

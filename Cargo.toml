@@ -13,7 +13,7 @@ name = "wish"
 path = "src/main.rs"
 
 [dependencies]
-wish-core = { git = "https://github.com/WindustH/wish-core.git", rev = "64785e399ce84e3257bdb8b44c4204b46507f41a" }
+wish-core = { git = "https://github.com/WindustH/wish-core.git", rev = "4ee9c923ab0e1b8c27ffd07a2c726d3c97137078" }
 boa_engine = { version = "0.22", default-features = false }
 grep-regex = "0.1"
 grep-searcher = "0.1"

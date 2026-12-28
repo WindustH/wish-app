@@ -164,10 +164,43 @@ class IncrementalUpstream(Upstream):
             if getattr(self.server, "expire_socket", False) and "previous_response_id" in self.server.requests[-1][1]:
                 self.server.expire_socket = False
                 events = [{"type": "error", "code": "previous_response_not_found", "message": "previous response not found"}]
+            mode = getattr(self.server, 'native', None)
+            if mode:
+                frame = json.loads(data)
+                parent = frame.get('previous_response_id')
+                ack = {"previous_response_id": parent, "id": "steer_1"}
+                if frame['type'] == 'response.steer':
+                    events = [{"type": "response.steer.accepted", "steer": ack}]
+                    if mode == 'reject':
+                        events = [{"type": "response.steer.failed", "steer": {"previous_response_id":parent},
+                                   "error":{"code":"steering_not_supported"}}]
+                    elif mode == 'tool':
+                        call = {"type":"function_call", "id":"fc_1", "name":"edit", "call_id":"call_1", "arguments":"{}"}
+                        events += [responses_events(parent)[3], {"type":"response.output_item.added", "item":call},
+                                   {"type":"response.output_item.done", "item":dict(call,status="completed")},
+                                   responses_events(parent)[4],
+                                   {"type":"response.steer.pending", "steer":ack, "reason":"waiting_for_required_input",
+                                    "required_input":[{"type":"function_call_output", "call_id":"call_1", "name":"edit"}]}]
+                    elif mode != 'lost':
+                        terminal = responses_events(parent)[4]
+                        if mode != 'normal':
+                            terminal = {"type":"response.incomplete", "response":{"id":parent,"status":"incomplete",
+                                        "incomplete_details":{"reason":"steered"}}}
+                        successor = responses_events('successor' if parent=='socket-one' else 'second')
+                        successor[0]['response']['previous_response_id'] = 'foreign' if mode=='foreign' else parent
+                        successor[2]['delta'] = 'corrected' if parent=='socket-one' else 'final'
+                        if mode=='twice' and parent=='socket-one':
+                            successor=successor[:3]
+                        events += [responses_events(parent)[3],terminal,*successor]
+                elif parent and mode == 'tool':
+                    events = responses_events('tool-successor')
+                    events[2]['delta'] = 'corrected'
             for event in events:
                 payload = json.dumps(event).encode()
                 size = bytes([len(payload)]) if len(payload) < 126 else b"\x7e" + struct.pack(">H", len(payload))
                 self.wfile.write(b"\x81" + size + payload)
+            if mode == 'lost' and frame['type']=='response.steer':
+                return
             if events[-1]["type"] == "response.output_text.delta":
                 self.server.sent.set()
 
@@ -176,13 +209,13 @@ class IncrementalTests(ServerTestCase):
     upstream_handler = IncrementalUpstream
     image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
 
-    def session(self, protocol, path, incremental=None, resources=None, stream=False):
+    def session(self, protocol, path, incremental=None, resources=None, stream=False, model="example"):
         snapshot = self.api("GET", "/api/config")
         provider = {"protocol": protocol, "base_url": f"http://127.0.0.1:{self.upstream.server_port}",
                     "path": path, "auth": "none", "incremental": incremental, "resources": resources}
         snapshot["config"]["providers"]["subject"] = provider
         self.api("PUT", "/api/config", snapshot)
-        config = {"model": "example", "stream": stream, "tools": [], "run": {"tools": "Serial"}}
+        config = {"model": model, "stream": stream, "tools": [], "run": {"tools": "Serial"}}
         if protocol == "anthropic_messages":
             config["max_output_tokens"] = 100
         return self.api("POST", "/api/sessions", {"provider": "subject", "cwd": str(self.root),
@@ -287,6 +320,75 @@ class IncrementalTests(ServerTestCase):
         _, followup = self.upstream.requests[-1]
         self.assertEqual(followup["previous_response_id"], "socket-one")
         self.assertNotIn("redirect", json.dumps(followup["input"]))
+
+    def native_steer(self, mode):
+        sid = self.session("openai_responses", "/socket", "responses_websocket", stream=True, model="gpt-6-astra")
+        self.upstream.sent = threading.Event()
+        self.upstream.hold_socket = True
+        self.upstream.native = mode
+        path = f"/api/sessions/{sid}"
+        self.api("POST", path+"/input", {"text":"initial"},202)
+        self.assertTrue(self.upstream.sent.wait(3))
+        time.sleep(.1)
+        correction = {"text":"redirect", "mode":"immediate", "request_id":str(uuid.uuid4())}
+        self.api("POST",path+"/input",correction,202)
+        status = self.wait_finished(sid,drain_queue=True,timeout=4)["status"]
+        frames = [body for p,body in self.upstream.requests if p=="/socket"]
+        self.assertEqual(frames[1], {"type":"response.steer", "previous_response_id":"socket-one", "input":"redirect"})
+        self.assertEqual([text for _,text,_ in self.history_texts(sid,"User")],["initial","redirect"])
+        if mode in ('lost','foreign'):
+            self.assertNotEqual(status["last_operation"]["outcome"],"Completed")
+            time.sleep(.15)
+            self.assertEqual(len(self.upstream.requests),3)
+            return
+        self.assertEqual(status["last_operation"]["outcome"],"Completed",status)
+        if mode=='reject':
+            self.assertEqual(len(frames),3)
+            self.assertEqual(json.dumps(frames[2]["input"]).count('"redirect"'),1)
+            return
+        self.assertEqual([text for _,text,_ in self.history_texts(sid,"Assistant")],["answer","corrected"])
+        self.assertEqual(sum(p=="/upgrade" for p,_ in self.upstream.requests),1)
+        self.assertEqual(len(frames),3 if mode=='tool' else 2)
+        if mode=='tool':
+            self.assertEqual(frames[-1]["previous_response_id"],"socket-one")
+            self.assertEqual(frames[-1]["input"],[{"type":"function_call_output","call_id":"call_1","output":'{"status":"cancelled"}'}])
+            self.assertEqual(len(self.history_texts(sid,"ToolResult")),1)
+        for kind,n in (("TurnStarted",2),("Finished",1),("ChatRunSettled",1),("ToolStarted",0)):
+            events=self.api("POST",path+"/history/query",{"filter":{"event_types":[kind]},"page":{"limit":10}})
+            self.assertEqual(len(events["items"]),n,kind)
+
+    def test_native_continuous_corrections(self):
+        sid = self.session("openai_responses", "/socket", "responses_websocket", stream=True, model="gpt-6.3-astra")
+        self.upstream.sent = threading.Event()
+        self.upstream.hold_socket = True
+        self.upstream.native = "twice"
+        path = f"/api/sessions/{sid}"
+        for text, mode in [("initial", "steer"), ("first update", "immediate"), ("last update", "immediate")]:
+            self.upstream.sent.clear()
+            body = {"text": text, "mode": mode, "request_id": str(uuid.uuid4())}
+            receipt = self.api("POST", path + "/input", body, 202)
+            if text != "last update":
+                self.assertTrue(self.upstream.sent.wait(3))
+                time.sleep(.1)
+            self.assertEqual(self.api("POST", path + "/input", body, 202)["entry"], receipt["entry"])
+        status = self.wait_finished(sid, drain_queue=True)["status"]
+        self.assertEqual(status["last_operation"]["outcome"], "Completed", status)
+        self.assertEqual([text for kind,text,_ in self.history_texts(sid) if kind in ("User","Assistant")],
+                         ["initial", "answer", "first update", "corrected", "last update", "final"])
+        self.assertEqual(len(self.api("GET", path + "/calls")["items"]), 3)
+        self.turn(sid,"ordinary follow-up")
+        self.assertEqual([p for p,_ in self.upstream.requests], ["/upgrade"] + ["/socket"] * 4)
+        frames = [body for p,body in self.upstream.requests if p=="/socket"]
+        self.assertEqual([v["type"] for v in frames], ["response.create", "response.steer", "response.steer", "response.create"])
+        self.assertEqual([v.get("previous_response_id") for v in frames], [None, "socket-one", "successor", "second"])
+        self.assertNotIn("update",json.dumps(frames[-1]["input"]))
+
+    def test_native_steered(self): self.native_steer('steered')
+    def test_native_completed(self): self.native_steer('normal')
+    def test_native_pending(self): self.native_steer('tool')
+    def test_native_lost(self): self.native_steer('lost')
+    def test_native_wrong_parent(self): self.native_steer('foreign')
+    def test_native_rejected(self): self.native_steer('reject')
 
     def test_socket_stays_open_across_runs(self):
         sid = self.session("codex_responses", "/socket", "responses_websocket", stream=True)
