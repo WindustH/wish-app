@@ -149,6 +149,9 @@ class IncrementalUpstream(Upstream):
             data = bytes(b ^ mask[i % 4] for i, b in enumerate(self.rfile.read(length)))
             self.server.requests.append(("/socket", json.loads(data)))
             events = responses_events("socket-one")
+            if getattr(self.server, "hold_socket", False):
+                self.server.hold_socket = False
+                events = events[:3]
             if getattr(self.server, "audio_call", False):
                 self.server.audio_call = False
                 item = {"type": "function_call", "id": "fc_0", "call_id": "call_0", "name": "perceive"}
@@ -165,6 +168,8 @@ class IncrementalUpstream(Upstream):
                 payload = json.dumps(event).encode()
                 size = bytes([len(payload)]) if len(payload) < 126 else b"\x7e" + struct.pack(">H", len(payload))
                 self.wfile.write(b"\x81" + size + payload)
+            if events[-1]["type"] == "response.output_text.delta":
+                self.server.sent.set()
 
 
 class IncrementalTests(ServerTestCase):
@@ -258,6 +263,30 @@ class IncrementalTests(ServerTestCase):
         for kind in ("ResponseInterrupted", "Finished", "ChatRunSettled"):
             results = self.api("POST", path + "/history/query", {"filter": {"event_types": [kind]}, "page": {"limit": 20}})
             self.assertEqual(len(results["items"]), 1, kind)
+
+    def test_socket_immediate_forks_from_local_context_without_reusing_a_partial_parent(self):
+        sid = self.session("codex_responses", "/socket", "responses_websocket", stream=True)
+        self.upstream.sent = threading.Event()
+        self.upstream.hold_socket = True
+        path = f"/api/sessions/{sid}"
+        self.api("POST", path + "/input", {"text": "initial"}, 202)
+        self.assertTrue(self.upstream.sent.wait(3))
+        # Don't race the server's write against the client's first decoded chunk.
+        time.sleep(.15)
+        data = {"text": "redirect", "mode": "immediate", "request_id": str(uuid.uuid4())}
+        receipt = self.api("POST", path + "/input", data, 202)
+        status = self.wait_finished(sid, drain_queue=True, timeout=4)["status"]
+        self.assertEqual(status["last_operation"]["outcome"], "Completed", status)
+        self.assertEqual(receipt["entry"], self.api("POST", path + "/input", data, 202)["entry"])
+        self.turn(sid, "follow-up")
+        self.assertEqual([p for p, _ in self.upstream.requests], ["/upgrade", "/socket", "/upgrade", "/socket", "/socket"])
+        _, retry = self.upstream.requests[-2]
+        self.assertNotIn("previous_response_id", retry)
+        for item in ("initial", "answer", "redirect"):
+            self.assertEqual(json.dumps(retry["input"]).count(json.dumps(item)), 1, retry)
+        _, followup = self.upstream.requests[-1]
+        self.assertEqual(followup["previous_response_id"], "socket-one")
+        self.assertNotIn("redirect", json.dumps(followup["input"]))
 
     def test_socket_stays_open_across_runs(self):
         sid = self.session("codex_responses", "/socket", "responses_websocket", stream=True)
