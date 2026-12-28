@@ -4670,6 +4670,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite 0.30.0",
  "tokio-util",
+ "tower-service",
  "url",
  "uuid",
  "windows-sys 0.101.0",
@@ -4680,7 +4681,7 @@ dependencies = [
 [[package]]
 name = "wish-core"
 version = "0.3.0"
-source = "git+https://github.com/WindustH/wish-core.git?rev=4ee9c923ab0e1b8c27ffd07a2c726d3c97137078#4ee9c923ab0e1b8c27ffd07a2c726d3c97137078"
+source = "git+https://github.com/WindustH/wish-core.git?rev=1a8a7f6b143fa0af87e208b1cdd28e0dbb490ab7#1a8a7f6b143fa0af87e208b1cdd28e0dbb490ab7"
 dependencies = [
  "base64 0.23.1",
  "futures-util",
@@ -4699,7 +4700,7 @@ dependencies = [
 [[package]]
 name = "wish-protocol"
 version = "0.3.0"
-source = "git+https://github.com/WindustH/wish-core.git?rev=4ee9c923ab0e1b8c27ffd07a2c726d3c97137078#4ee9c923ab0e1b8c27ffd07a2c726d3c97137078"
+source = "git+https://github.com/WindustH/wish-core.git?rev=1a8a7f6b143fa0af87e208b1cdd28e0dbb490ab7#1a8a7f6b143fa0af87e208b1cdd28e0dbb490ab7"
 dependencies = [
  "base64 0.23.1",
  "bytes",

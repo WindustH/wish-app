@@ -178,14 +178,16 @@ impl Files {
   }
   fn disk(&self, path: &Path, limit: usize) -> Result<Option<(Vec<u8>, Mode)>> {
     let (root, rel) = self.root(path, 0)?;
-    // Reject devices, pipes and multiply linked files before opening for data.
+    // Only the managed, read-only digest namespace can contain shared blobs.
+    let blob =
+      path.parent() == Some(Path::new("/resources")) && root.mask & (CREATE | MODIFY | DELETE) == 0;
     let handle = match open(root, rel, O::PATH) {
       Ok(f) => f,
       Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
       Err(e) => return Err(err(e)),
     };
     let kind = handle.metadata().map_err(err)?;
-    if !kind.is_file() || kind.nlink() != 1 {
+    if !kind.is_file() || (!blob && kind.nlink() != 1) {
       return Err("not a private regular file".into());
     }
     let f = match open(root, rel, O::empty()) {
@@ -194,7 +196,7 @@ impl Files {
       Err(e) => return Err(err(e)),
     };
     let m = f.metadata().map_err(err)?;
-    if !m.is_file() || m.nlink() != 1 || m.ino() != kind.ino() || m.dev() != kind.dev() {
+    if !m.is_file() || (!blob && m.nlink() != 1) || m.ino() != kind.ino() || m.dev() != kind.dev() {
       return Err("not a private regular file".into());
     }
     if m.len() > limit as u64 {
@@ -204,6 +206,12 @@ impl Files {
     f.take(limit as u64 + 1).read_to_end(&mut b).map_err(err)?;
     if b.len() > limit {
       return Err("file too large".into());
+    }
+    if blob
+      && (kind.nlink() != 1 || m.nlink() != 1)
+      && rel != Path::new(&crate::storage::resources::resource_id(&b))
+    {
+      return Err(DENIED.into());
     }
     Ok(Some((b, Mode::from_bits_truncate(m.mode() & 0o777))))
   }
@@ -240,7 +248,11 @@ impl Files {
         let m = f.metadata().map_err(err)?;
         if m.is_dir() {
           Ok(Some((true, 0)))
-        } else if m.is_file() && m.nlink() == 1 {
+        } else if m.is_file()
+          && (m.nlink() == 1
+            || path.parent() == Some(Path::new("/resources"))
+              && root.mask & (CREATE | MODIFY | DELETE) == 0)
+        {
           Ok(Some((false, m.len())))
         } else {
           Err(DENIED.into())
@@ -250,8 +262,8 @@ impl Files {
       Err(e) => Err(err(e)),
     }
   }
-  fn list(&self, path: &Path) -> Result<Vec<PathBuf>> {
-    let (root, rel) = self.root(path, LIST)?;
+  fn list(&self, path: &Path, need: u8) -> Result<Vec<PathBuf>> {
+    let (root, rel) = self.root(path, need)?;
     let mut entries = BTreeSet::new();
     if !self.dirs.contains(path) && root.dir.is_some() {
       let dir = open(root, rel, O::DIRECTORY).map_err(err)?;
@@ -395,7 +407,7 @@ impl Files {
       }
       let (dir, len) = self.stat(&p)?.ok_or("file not found")?;
       if dir {
-        let children = self.list(&p)?;
+        let children = self.list(&p, if matcher.is_some() { SEARCH | READ } else { LIST })?;
         if todo.len() + children.len() + count > 10000 {
           return Err("search limit exceeded".into());
         }
@@ -495,7 +507,7 @@ impl Files {
     match op {
       "list" => {
         let mut entries = vec![];
-        for path in self.list(&p)? {
+        for path in self.list(&p, LIST)? {
           if let Some((dir, size)) = self.stat(&path)? {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             entries.push(

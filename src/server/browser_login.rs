@@ -67,18 +67,28 @@ async fn start(
   let router = Router::new().route(path, get(callback)).with_state(context);
   let shutdown = app.lifecycle.stop.clone();
   let worker_app = Arc::clone(&app);
-  app.lifecycle.tasks.spawn(async move {
-    let _ = axum::serve(listener, router)
-      .with_graceful_shutdown(async move {
-        tokio::select! {
-          _ = end.cancelled() => {},
-          _ = shutdown.cancelled() => {},
-          _ = tokio::time::sleep(LOGIN_LIFETIME) => {},
-        }
+  let attempt = attempt_id.clone();
+  if app
+    .lifecycle
+    .while_open(|| {
+      app.lifecycle.tasks.spawn(async move {
+        let _ = axum::serve(listener, router)
+          .with_graceful_shutdown(async move {
+            tokio::select! {
+              _ = end.cancelled() => {},
+              _ = shutdown.cancelled() => {},
+              _ = tokio::time::sleep(LOGIN_LIFETIME) => {},
+            }
+          })
+          .await;
+        worker_app.browser_login.finish(&attempt_id, LoginStatus::Expired, None).await;
       })
-      .await;
-    worker_app.browser_login.finish(&attempt_id, LoginStatus::Expired, None).await;
-  });
+    })
+    .is_none()
+  {
+    app.browser_login.finish(&attempt, LoginStatus::Expired, None).await;
+    return Err(ApiError::shutting_down());
+  }
   Ok(Json(json!({"authorization_url": url.as_str(), "expires_in": LOGIN_LIFETIME.as_secs()})))
 }
 

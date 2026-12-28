@@ -23,3 +23,17 @@ impl std::io::Write for DigestWriter<'_> {
     Ok(())
   }
 }
+
+mod public_ip;
+pub(crate) use public_ip::public_ip;
+
+/// Borrowed publication/install guards must not escape to a detached worker.
+/// Hand the runtime worker back while waiting for the synchronous commit.
+pub(crate) fn blocking_section<T>(work: impl FnOnce() -> T) -> T {
+  use tokio::runtime::{Handle, RuntimeFlavor};
+  if Handle::try_current().is_ok_and(|h| h.runtime_flavor() == RuntimeFlavor::MultiThread) {
+    tokio::task::block_in_place(work)
+  } else {
+    work()
+  }
+}

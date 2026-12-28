@@ -595,12 +595,22 @@ class TasksTests(ServerTestCase):
         self.assertEqual(len([e for e in self.application_events(sid) if e.get("type")=="background_tool_finished"]),1)
 
     def test_preemption_crash_settles_background_tool_without_reexecution(self):
+        self.check_detached_shutdown(crash=True)
+
+    def test_preemption_shutdown_settles_background_tool_without_reexecution(self):
+        self.check_detached_shutdown(crash=False)
+
+    def check_detached_shutdown(self, crash):
         sid = self.preempt_session()
         self.preempt_calls(sid, [{"name":"ask_user","arguments":{"questions":[{"type":"text","question":"Crash probe"}]}}])
         self.wait_question(sid)
         self.api("POST", f"/api/sessions/{sid}/input", {"text":"respond now"}, expected=202)
         self.wait_finished(sid, drain_queue=True)
-        self.process.kill(); self.process.wait(); self.start()
+        if crash:
+            self.process.kill(); self.process.wait()
+        else:
+            self.stop()
+        self.start()
         view = self.api("GET", f"/api/sessions/{sid}")
         self.assertFalse(view["status"]["background_tools"])
         self.assertFalse(view["status"]["pending_questions"])

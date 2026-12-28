@@ -53,10 +53,18 @@ on the **server**, or leave it empty for executable discovery. Set
 built-in tool settings. The default is off. Disabling the capability, unloading
 the session or stopping the server releases the browser and its temporary profile.
 
-Server Chromium can reach loopback and LAN services on the development host.
-SSH authenticates incoming connections to Wish. A browser running on the server
-can reach the local API listener directly. Configure `bearer_token_env` to require
-a credential for those API requests as well.
+With shell access, server Chromium can reach loopback and LAN services on the
+development host. SSH alone does not authenticate local HTTP requests; configure
+`bearer_token_env` to require a credential for the API as well.
+
+Without shell access, server Chromium uses a per-profile TCP gateway. It resolves
+and checks the destination before connecting, including subresources and redirects.
+Loopback, private and link-local addresses are not available. Direct connections,
+HTTP CONNECT and unauthenticated SOCKS5 hops use the checked IP, not a second
+DNS lookup. Restricted mode does not support a manual HTTPS proxy. Changing the
+shell grant closes the old server browser. Device browsers and linked HTML preview
+origins are separate features; a linked HTML site can load non-hidden assets from
+its directory tree. Keep unrelated private files outside a site's directory.
 
 The model function and `wish browser --output-json --stdin` use the same page
 and action dispatcher. `observe` returns document-specific element references.

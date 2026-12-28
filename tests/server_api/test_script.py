@@ -203,6 +203,9 @@ class ScriptTests(ServerTestCase):
         req=self.operator_request('POST',path+'/resources',b'payload',{'Content-Type':'application/octet-stream','Authorization':'Bearer test-secret'})
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req) as response:
             key=json.load(response)['id']
+        # Peer/fork publication shares the immutable blob with another directory.
+        blob=self.root/'data'/'resources'/sid/key
+        os.link(blob,self.root/'peer-copy')
         result=self.script(sid,"const b=fs.list('/resources'); return [b.length,fs.readText(b[0].path)]")
         self.assertEqual(result['result'],[1,'payload'])
         code="fs.remove('/resources/"+key+"')"

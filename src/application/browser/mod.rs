@@ -1,6 +1,7 @@
 //! Independent agent Chromium and attached native device browser targets.
 mod actions;
 mod client;
+mod egress;
 use super::{attachments, error::ApplicationError as Error, session::SessionSlot};
 use crate::{
   protocol::{ContentBlock, Tool},
@@ -39,6 +40,7 @@ struct Instance {
   browser: Browser,
   page: Page,
   _profile: Profile,
+  _gate: Option<egress::Gate>,
   _permit: tokio::sync::OwnedSemaphorePermit,
   handler: tokio::task::JoinHandle<()>,
   used: std::time::Instant,
@@ -51,6 +53,7 @@ impl Drop for Instance {
 impl Instance {
   async fn launch(
     executable: &str,
+    restricted: bool,
     proxy: &super::config::ProxyConfig,
     tasks: tokio_util::task::TaskTracker,
   ) -> Result<Self> {
@@ -69,17 +72,27 @@ impl Instance {
       .launch_timeout(Duration::from_secs(16))
       .request_timeout(Duration::from_secs(12));
     use super::config::ProxyMode;
-    builder = match proxy.mode {
-      ProxyMode::Direct => builder.arg("no-proxy-server"),
-      ProxyMode::Environment => builder,
-      ProxyMode::Manual => {
-        if !proxy.username.is_empty() {
-          return Err(Error::invalid(
-            "server Chromium does not support authenticated manual proxies",
-          ));
+    let gate = if restricted { Some(egress::Gate::start(proxy).await?) } else { None };
+    builder = if let Some(gate) = &gate {
+      builder
+        .arg(("proxy-server", gate.address.as_str()))
+        .arg(("proxy-bypass-list", "<-loopback>"))
+        .arg(("host-resolver-rules", "MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"))
+        .arg("disable-quic")
+        .arg(("force-webrtc-ip-handling-policy", "disable_non_proxied_udp"))
+    } else {
+      match proxy.mode {
+        ProxyMode::Direct => builder.arg("no-proxy-server"),
+        ProxyMode::Environment => builder,
+        ProxyMode::Manual => {
+          if !proxy.username.is_empty() {
+            return Err(Error::invalid(
+              "server Chromium does not support authenticated manual proxies",
+            ));
+          }
+          let url = proxy.url.replacen("socks5h://", "socks5://", 1);
+          builder.arg(("proxy-server", url.as_str()))
         }
-        let url = proxy.url.replacen("socks5h://", "socks5://", 1);
-        builder.arg(("proxy-server", url.as_str()))
       }
     };
     if !executable.is_empty() {
@@ -108,6 +121,7 @@ impl Instance {
       browser,
       page,
       _profile: profile,
+      _gate: gate,
       _permit: permit,
       handler,
       used: std::time::Instant::now(),
@@ -234,12 +248,19 @@ pub struct Room {
   client: client::Client,
   instance: Arc<Mutex<Option<Instance>>>,
   enabled: AtomicBool,
+  shell: AtomicBool,
 }
 impl Room {
   pub async fn set_enabled(&self, enabled: bool) {
+    self.configure(enabled, false).await
+  }
+  pub async fn configure(&self, enabled: bool, shell: bool) {
     self.enabled.store(enabled, Ordering::Release);
     if !enabled {
       self.client.disconnect();
+    }
+    // Never reuse a profile (or its existing connections) across a permission change.
+    if self.shell.swap(shell, Ordering::AcqRel) != shell || !enabled {
       let mut guard = self.instance.lock().await;
       if let Some(instance) = guard.take() {
         instance.shutdown().await;
@@ -286,6 +307,7 @@ impl Room {
     }
     if guard.is_none() {
       let app = slot.app.upgrade().ok_or_else(Error::shutting_down)?;
+      let restricted = !self.shell.load(Ordering::Acquire) || !slot.get_descriptor().tools.shell;
       let (path, proxy) = {
         let config = app.config_file.lock().await;
         (config.config.browser_executable.clone(), config.config.proxy.clone())
@@ -298,7 +320,7 @@ impl Room {
         .lifecycle
         .while_open(|| {
           app.lifecycle.tasks.spawn(async move {
-            match Instance::launch(&path, &proxy, tasks).await {
+            match Instance::launch(&path, restricted, &proxy, tasks).await {
               Ok(instance) if send.is_closed() => instance.shutdown().await,
               Ok(instance) => {
                 *guard = Some(instance);

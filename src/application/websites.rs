@@ -200,13 +200,33 @@ async fn open_regular_file(
   path: &Path,
   forced_mime: Option<&'static str>,
 ) -> Result<StaticFile, StaticError> {
-  let mut file = tokio::fs::File::open(path).await.map_err(|error| {
-    if error.kind() == std::io::ErrorKind::NotFound {
-      StaticError::NotFound
-    } else {
-      StaticError::Internal
+  // Linked paths are canonical at registration. Do not follow a replacement
+  // symlink in any component between grant validation and the actual open.
+  #[cfg(target_os = "linux")]
+  let mut file = {
+    let path = path.to_owned();
+    let opened = crate::utils::blocking::io(move || {
+      use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
+      openat2(
+        CWD,
+        path,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
+        Mode::empty(),
+        ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS,
+      )
+    })
+    .await
+    .map_err(|_| StaticError::Internal)?
+    .map_err(|_| StaticError::NotFound)?;
+    tokio::fs::File::from_std(opened.into())
+  };
+  #[cfg(not(target_os = "linux"))]
+  let mut file = {
+    if tokio::fs::canonicalize(path).await.map_err(|_| StaticError::NotFound)? != path {
+      return Err(StaticError::NotFound);
     }
-  })?;
+    tokio::fs::File::open(path).await.map_err(|_| StaticError::NotFound)?
+  };
   let metadata = file.metadata().await.map_err(|_| StaticError::Internal)?;
   if !metadata.is_file() {
     return Err(StaticError::NotFound);
@@ -362,6 +382,9 @@ pub async fn read(
   if linked {
     let canonical =
       tokio::fs::canonicalize(&source.path).await.map_err(|_| ApplicationError::not_found())?;
+    if canonical != source.path {
+      return Err(ApplicationError::not_found());
+    }
     let root = canonical
       .parent()
       .ok_or_else(|| ApplicationError::invalid("Invalid HTML file path"))?

@@ -204,7 +204,7 @@ impl SessionTools {
   }
   /// Applies the session's tool switches without eagerly loading historical shell tasks.
   pub async fn switch(&self, switches: ToolSwitches) -> Result<(), ApplicationError> {
-    self.browser.set_enabled(switches.browser).await;
+    self.browser.configure(switches.browser, switches.shell).await;
     self.history_on.store(switches.history_search, Ordering::Release);
     self.shell_on.store(switches.shell, Ordering::Release);
     self.ask_user_on.store(switches.ask_user, Ordering::Release);
@@ -264,30 +264,33 @@ impl SessionTools {
     // unless the session was interrupted since this one began.
     let (shell, id, slot, command) = (shell.clone(), id.to_owned(), self.slot.clone(), command);
     let owner = app.clone();
-    app.lifecycle.tasks.spawn(async move {
-      let result = tokio::select! {
-        _ = owner.lifecycle.stop.cancelled() => return,
-        result = shell.wait_for_completion(&id) => result,
-      };
-      let result = match result {
-        Ok(result) => result,
-        Err(error) => json!({"execution_id":id,"error":error.to_string()}),
-      };
-      let Some(slot) = slot.upgrade().filter(|slot| slot.require_live().is_ok()) else { return };
-      let edits = shell.show(&id).ok().map(|task| task["edits"].clone());
-      if let Err(error) =
-        crate::application::background_tools::finish_shell(&slot, &id, command, result, edits).await
-      {
-        eprintln!("background notification: {error}");
-        return;
-      }
-      let _ = slot.events.send(json!({"type":"history_changed"}));
-      if slot.require_live().is_ok() {
-        slot.announce_change();
-        if epoch == Some(slot.get_schedule_epoch()) && !owner.lifecycle.stop.is_cancelled() {
-          slot.schedule(&owner);
+    app.lifecycle.while_open(|| {
+      app.lifecycle.tasks.spawn(async move {
+        let result = tokio::select! {
+          _ = owner.lifecycle.stop.cancelled() => return,
+          result = shell.wait_for_completion(&id) => result,
+        };
+        let result = match result {
+          Ok(result) => result,
+          Err(error) => json!({"execution_id":id,"error":error.to_string()}),
+        };
+        let Some(slot) = slot.upgrade().filter(|slot| slot.require_live().is_ok()) else { return };
+        let edits = shell.show(&id).ok().map(|task| task["edits"].clone());
+        if let Err(error) =
+          crate::application::background_tools::finish_shell(&slot, &id, command, result, edits)
+            .await
+        {
+          eprintln!("background notification: {error}");
+          return;
         }
-      }
+        let _ = slot.events.send(json!({"type":"history_changed"}));
+        if slot.require_live().is_ok() {
+          slot.announce_change();
+          if epoch == Some(slot.get_schedule_epoch()) && !owner.lifecycle.stop.is_cancelled() {
+            slot.schedule(&owner);
+          }
+        }
+      })
     });
   }
 }
@@ -298,11 +301,14 @@ fn questions_changed(slot: Weak<SessionSlot>) -> impl Fn() + Send + Sync + 'stat
     let Some(slot) = slot.upgrade() else { return };
     // A command trace may have reached the client before the form was registered.
     let _ = slot.events.send(json!({"type":"history_changed"}));
+    let Some(app) = slot.app.upgrade() else { return };
     let tasks = slot.tasks.clone();
-    tasks.spawn(async move {
-      if let Err(error) = blocking(move || slot.persist_index()).await {
-        eprintln!("persisting question status failed: {error}");
-      }
+    app.lifecycle.while_open(|| {
+      tasks.spawn(async move {
+        if let Err(error) = blocking(move || slot.persist_index()).await {
+          eprintln!("persisting question status failed: {error}");
+        }
+      })
     });
   }
 }

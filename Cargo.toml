@@ -13,7 +13,7 @@ name = "wish"
 path = "src/main.rs"
 
 [dependencies]
-wish-core = { git = "https://github.com/WindustH/wish-core.git", rev = "4ee9c923ab0e1b8c27ffd07a2c726d3c97137078" }
+wish-core = { git = "https://github.com/WindustH/wish-core.git", rev = "1a8a7f6b143fa0af87e208b1cdd28e0dbb490ab7" }
 boa_engine = { version = "0.22", default-features = false }
 grep-regex = "0.1"
 grep-searcher = "0.1"
@@ -23,7 +23,8 @@ bytes = "1"
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
 url = "2"
 hyper = { version = "1", features = ["http1"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
+hyper-util = { version = "0.1", features = ["tokio", "client-legacy", "client-proxy"] }
+tower-service = "0.3"
 serde = { version = "1", features = ["derive", "rc"] }
 rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"] }
 lru = "0.19.2"

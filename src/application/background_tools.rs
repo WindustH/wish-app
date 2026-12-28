@@ -144,7 +144,7 @@ impl BackgroundTools {
     let worker = worker_control.clone();
     let (owner, caller, job_id, gate, server) =
       (slot.clone(), call.clone(), id.clone(), phase.clone(), app.clone());
-    app.lifecycle.tasks.spawn(async move {
+    let task = async move {
       let (_permit, _registration, _task_token) = (permit, registration, task_token);
       let work = owner.tools.execute_published(&caller, &worker);
       tokio::pin!(work);
@@ -155,6 +155,11 @@ impl BackgroundTools {
       };
       let mut phase = gate.lock().await;
       if matches!(*phase, Phase::Detached) {
+        // A server stop may have raced an effect already committed by a worker.
+        if server.lifecycle.stop.is_cancelled() && matches!(result.outcome, ToolOutcome::Cancelled)
+        {
+          result.outcome = stopped_outcome();
+        }
         if let Err(error) = finish(&owner.sender, &job_id, &caller, &result.outcome).await {
           // The durable detached marker remains unresolved. Reopening reports Unknown, never replays.
           eprintln!("background tool completion: {error}");
@@ -171,7 +176,10 @@ impl BackgroundTools {
       }
       *phase = Phase::Completed;
       let _ = tx.send(result);
-    });
+    };
+    if app.lifecycle.while_open(|| app.lifecycle.tasks.spawn(task)).is_none() {
+      return ToolOutcome::Cancelled.into();
+    }
     let wait_result = |result: Result<PublishedOutcome, oneshot::error::RecvError>| {
       result.unwrap_or_else(|_| {
         ToolOutcome::Unknown(
@@ -219,6 +227,10 @@ impl BackgroundTools {
   }
 }
 
+fn stopped_outcome() -> ToolOutcome {
+  ToolOutcome::Unknown(
+      "Wish stopped before this background tool's completion was recorded. Inspect its effects before retrying; it was not restarted.".into())
+}
 fn completion(id: &str, call: &ToolCall, outcome: &ToolOutcome) -> Message {
   let result = outcome.encode_content();
   let rendered = result
@@ -303,8 +315,7 @@ pub async fn recover(slot: &SessionSlot) -> Result<(), ApplicationError> {
     finish_shell(slot, &id, command, result, edits).await?;
   }
   for (id, call) in unfinished {
-    finish(sender, &id, &call, &ToolOutcome::Unknown(
-      "Wish stopped before this background tool's completion was recorded. Inspect its effects before retrying; it was not restarted.".into())).await?;
+    finish(sender, &id, &call, &stopped_outcome()).await?;
   }
   Ok(())
 }

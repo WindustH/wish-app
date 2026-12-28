@@ -14,6 +14,7 @@ from wish_test.upstream import Upstream
 class BrowserPage(Upstream):
     def do_GET(self):
         if self.path == '/browser-fixture':
+            self.server.fixture_seen = True
             page = b'<title>Shared page</title><h1>Form</h1><input aria-label="Name"><button onclick="this.innerText=123">Apply</button>'
             self.send_response(200)
             self.send_header('Content-Type', 'text/html')
@@ -112,6 +113,16 @@ class BrowserTests(ServerTestCase):
         self.assertTrue(projected['path'].startswith('$WISH_RESOURCE_ROOT/'))
         self.assertEqual(self.expand_model_text(sid, projected['path']), shot['output']['path'])
         self.assertEqual(projected['bytes'], shot['output']['bytes'])
+
+    def test_restricted_browser_does_not_contact_local_fixture(self):
+        sid = self.create(model='preempt-tools', shell=False)
+        self.enable(sid)
+        self.upstream.fixture_seen = False
+        self.preempt_calls(sid, [{'name':'browser','arguments':{'action':'open','target':'server',
+            'url':f'http://127.0.0.1:{self.upstream.server_port}/browser-fixture'}}])
+        self.wait_finished(sid, drain_queue=True)
+        self.assertFalse(self.upstream.fixture_seen)
+        self.api('DELETE', f'/api/sessions/{sid}', expected=204)
 
     def test_independent_client_target(self):
         sid = self.create(model='run-command', shell=True)
