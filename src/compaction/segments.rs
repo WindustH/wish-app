@@ -160,13 +160,14 @@ pub(super) async fn summarize(
   };
   let mut pending = FuturesUnordered::new();
   let mut ready = BTreeMap::new();
+  let mut children = BTreeMap::new();
   let mut failed = false;
   loop {
     while !failed
+      && !control.is_cancelled()
       && pending.len() < PARALLELISM
       && let Some(span) = spans.next()
     {
-      check_cancelled(control)?;
       record_and_deliver(
         session,
         delivered,
@@ -177,27 +178,30 @@ pub(super) async fn summarize(
           measurement: span.measurement,
         },
       )?;
+      let child = control.child();
+      children.insert(span.start, child.clone());
+      let guard = child.cancel_on_drop();
       pending.push(async move {
-        let result = execute_span(caller, control, context, excerpts, span, budget).await;
+        let _guard = guard;
+        let result = execute_span(caller, &child, context, excerpts, span, budget).await;
         (span, result)
       });
     }
-    let Some((span, result)) = pending.next().await else { return Ok(()) };
-    failed |= result.is_err();
+    let Some((span, result)) = pending.next().await else { break };
+    children.remove(&span.start);
+    if result.0.is_err() {
+      failed = true;
+      // Earlier spans may still commit. Nothing beyond this gap can.
+      for (_, child) in children.range(span.end..) {
+        child.cancel()
+      }
+    }
     ready.insert(span.start, (span.end, result));
-    while let Some((end, result)) = ready.remove(&cursor) {
-      check_cancelled(control)?;
-      let (summary, observation) = match result {
-        Ok(result) => result,
-        Err(outcome) => {
-          record_and_deliver(
-            session,
-            delivered,
-            observe,
-            SessionEvent::CompactionSummaryFailed { outcome: outcome.clone() },
-          )?;
-          return Err(Failure::Outcome(outcome));
-        }
+    // Drain cancelled requests through the normal stream settlement path.
+    // A later failure must never replace the earliest failure or move the cursor.
+    while !control.is_cancelled() && ready.get(&cursor).is_some_and(|(_, r)| r.0.is_ok()) {
+      let Some((end, (Ok(summary), Some(observation)))) = ready.remove(&cursor) else {
+        unreachable!()
       };
       session.append_standby_summary(
         plan.active.id,
@@ -211,6 +215,26 @@ pub(super) async fn summarize(
       cursor = end;
     }
   }
+  let mut failure = None;
+  for (_, (result, observation)) in ready.into_values() {
+    if let Some(observation) = observation {
+      session.record_unused_summary(observation, observed as u64, super::call_status(&result))?;
+    }
+    if failure.is_none() {
+      failure = result.err()
+    }
+  }
+  check_cancelled(control)?;
+  if let Some(outcome) = failure {
+    record_and_deliver(
+      session,
+      delivered,
+      observe,
+      SessionEvent::CompactionSummaryFailed { outcome: outcome.clone() },
+    )?;
+    return Err(Failure::Outcome(outcome));
+  }
+  Ok(())
 }
 
 async fn execute_span(
@@ -220,26 +244,33 @@ async fn execute_span(
   excerpts: &[Option<Excerpt>],
   span: Span,
   budget: ContinuationBudget,
-) -> Result<(Message, CallObservation), RunOutcome> {
+) -> (Result<Message, RunOutcome>, Option<CallObservation>) {
   let mut request = build_summary_request(context, excerpts, span.start, span.end);
   constrain_text_call(caller, &mut request);
   budget.cap_request(caller, &mut request);
-  caller.validate_request(&request).await.map_err(RunOutcome::Failed)?;
+  match control.run_until_cancelled(caller.validate_request(&request)).await {
+    None => return (Err(RunOutcome::Interrupted), None),
+    Some(Err(error)) => return (Err(RunOutcome::Failed(error)), None),
+    Some(Ok(())) => {}
+  }
   let (result, observation) =
     execute_model(caller, &request, control, None, None, budget, &mut |_| {}).await;
-  let response = match result {
-    ModelResult::Complete(response, _) => response,
-    ModelResult::Interrupted(_) => return Err(RunOutcome::Interrupted),
-    ModelResult::Failed(RunOutcome::StreamFailed(partial)) => {
-      if let IncompleteReason::Failed(error) = &partial.reason {
-        return Err(RunOutcome::Failed(error.clone()));
+  let message = (|| {
+    let response = match result {
+      ModelResult::Complete(response, _) => response,
+      ModelResult::Interrupted(_) => return Err(RunOutcome::Interrupted),
+      ModelResult::Failed(RunOutcome::StreamFailed(partial)) => {
+        if let IncompleteReason::Failed(error) = &partial.reason {
+          return Err(RunOutcome::Failed(error.clone()));
+        }
+        return Err(RunOutcome::StreamFailed(partial));
       }
-      return Err(RunOutcome::StreamFailed(partial));
-    }
-    ModelResult::Failed(outcome) => return Err(outcome),
-  };
-  let content = collect_assistant_content(&response, "summary")?;
-  Ok((Message::User { metadata: Default::default(), content }, observation))
+      ModelResult::Failed(outcome) => return Err(outcome),
+    };
+    let content = collect_assistant_content(&response, "summary")?;
+    Ok(Message::User { metadata: Default::default(), content })
+  })();
+  (message, Some(observation))
 }
 
 const SUMMARY_EXCERPT_CHARS: usize = 240;

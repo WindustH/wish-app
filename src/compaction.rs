@@ -64,8 +64,9 @@ async fn cutover(
 ) -> Result<Option<RunOutcome>, SessionError> {
   let upstream = caller.supports_upstream_compaction();
   session.begin_compaction()?;
-  deliver_new_events(session, delivered, observe)?;
-  let result = if upstream {
+  let result = if let Err(error) = deliver_new_events(session, delivered, observe) {
+    Err(Failure::Session(error))
+  } else if upstream {
     upstream::replace_with_upstream(caller, session, control, delivered, observe, plan).await
   } else {
     match segments::summarize(caller, session, control, delivered, observe, &plan).await {

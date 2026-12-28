@@ -24,12 +24,14 @@ struct Prefix {
 }
 pub(super) struct Cache {
   files: Mutex<lru::LruCache<(String, [u8; 32]), FileCell>>,
+  creating: crate::utils::keyed_lock::KeyedLocks<(String, String), tokio::sync::Mutex<()>>,
   prefixes: Mutex<lru::LruCache<(String, String), Prefix>>,
 }
 impl Default for Cache {
   fn default() -> Self {
     Self {
       files: Mutex::new(lru::LruCache::new(NonZeroUsize::new(512).unwrap())),
+      creating: Default::default(),
       prefixes: Mutex::new(lru::LruCache::new(NonZeroUsize::new(128).unwrap())),
     }
   }

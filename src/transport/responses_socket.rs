@@ -176,7 +176,15 @@ impl ResponseFrames {
         Some(tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
           tokio::time::sleep(std::time::Duration::from_secs(120)).await;
           if let Some(slot) = slot.upgrade() {
-            slot.lock().unwrap().take();
+            let mut idle = slot.lock().unwrap();
+            // Abort-on-drop cannot preempt a task already waiting for this lock.
+            if idle
+              .as_ref()
+              .and_then(|c| c.expiry.as_ref())
+              .is_some_and(|timer| timer.as_ref().id() == tokio::task::id())
+            {
+              idle.take();
+            }
           }
         })));
       *self.slot.idle.lock().unwrap() = Some(connection);

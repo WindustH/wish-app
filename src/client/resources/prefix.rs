@@ -56,6 +56,9 @@ impl<T: Transport + Send + Sync> Client<T> {
     let (settings, mut size) = media.digest(&seed)?;
     // Start the live suffix at a user message, leaving a complete exchange in the
     // prefix. Keep using that immutable prefix as the conversation grows.
+    // A waiter must recompute the cut against the prefix actually installed
+    // by the first request. No lock is shared across authenticated clients.
+    let _creation = self.resource_cache.creating.get(key.clone()).lock_owned().await;
     let cached = self
       .resource_cache
       .prefixes

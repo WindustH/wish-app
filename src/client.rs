@@ -682,6 +682,7 @@ impl<T: Transport + Send + Sync> Client<T> {
         self.model_use,
         observer,
         account,
+        self.account_state,
         self.account_observer.clone(),
       );
       if matches!(self.model_use, ModelUseProtocol::OpenAiResponses(m) if m.deployment==ResponsesDeployment::Platform)
@@ -812,23 +813,7 @@ impl<T: Transport + Send + Sync> Client<T> {
     headers: &[(String, String)],
     body: Option<&Value>,
   ) -> Result<Option<AccountState>, Error> {
-    let state = match self.account_state {
-      Some(protocol) if protocol.is_passive() => {
-        Some(account_state::parse_reply(protocol, headers, body)?)
-      }
-      _ => None,
-    };
-    if let Some(observe) = &self.account_observer {
-      if let Some(reading) = &state {
-        observe(reading);
-      } else if self.account_state == Some(AccountStateProtocol::OpenAiCodexUsage)
-        && let Some(reading) = account_state::codex::parse_headers(headers)
-      {
-        // A missing optional header must not affect a regular model request.
-        observe(&reading);
-      }
-    }
-    Ok(state)
+    account_reading(self.account_state, &self.account_observer, headers, body)
   }
 
   /// Internal: executes a streamed call and reads its head. A non-`2xx` reply never becomes a
@@ -858,6 +843,7 @@ impl<T: Transport + Send + Sync> Client<T> {
       self.model_use,
       observer,
       account_state,
+      self.account_state,
       self.account_observer.clone(),
     ))
   }
@@ -950,4 +936,29 @@ impl<T: Transport + Send + Sync> ModelCaller for Client<T> {
   async fn call(&self, request: &Request) -> Result<CallResponse<Self::Stream>, Error> {
     Client::call(self, request).await
   }
+}
+
+fn account_reading(
+  protocol: Option<AccountStateProtocol>,
+  observer: &Option<AccountObserver>,
+  headers: &[(String, String)],
+  body: Option<&Value>,
+) -> Result<Option<AccountState>, Error> {
+  let state = match protocol {
+    Some(protocol) if protocol.is_passive() => {
+      Some(account_state::parse_reply(protocol, headers, body)?)
+    }
+    _ => None,
+  };
+  if let Some(observe) = observer {
+    if let Some(reading) = &state {
+      observe(reading);
+    } else if protocol == Some(AccountStateProtocol::OpenAiCodexUsage)
+      && let Some(reading) = account_state::codex::parse_headers(headers)
+    {
+      // A missing optional header must not affect a regular model request.
+      observe(&reading);
+    }
+  }
+  Ok(state)
 }

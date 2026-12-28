@@ -137,6 +137,13 @@ class CompactionTests(ServerTestCase):
         events = self.compaction_events(sid)
         self.assertEqual(events.count('CompactionSummary'), 1)
         self.assertEqual(events[-1], 'CompactionSummaryFailed')
+        calls = [c for c in self.api('GET', path+'/calls')['items'] if c['purpose']=='CompactionSummary']
+        self.assertIn('Failed', [c['status'] for c in calls])
+        self.assertNotIn('Running', [c['status'] for c in calls])
+        # A slot can be admitted but cancelled before its first poll. Only
+        # calls that passed local validation can carry provider usage.
+        self.assertLessEqual(len(calls), events.count('CompactionSummaryStarted'))
+        self.assertGreaterEqual(len(calls), len(self.upstream.requests) - 7)
         self.assertNotIn('ContextCompacted', events)
         for request in self.upstream.requests[7:]:
             self.assertTrue(request['stream'])

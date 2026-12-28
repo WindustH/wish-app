@@ -24,6 +24,7 @@ pub struct EventStream<T: Transport> {
   pub(super) recovery: Option<Recovery>,
   transport: std::sync::Arc<T>,
   observer: Option<Box<dyn AttemptObserver>>,
+  account_protocol: Option<super::AccountStateProtocol>,
   account_observer: Option<super::AccountObserver>,
   protocol: ModelUseProtocol,
   records: Option<RecordStream<T::Stream>>,
@@ -41,6 +42,7 @@ impl<T: Transport + Send + Sync> EventStream<T> {
     protocol: ModelUseProtocol,
     observer: Option<Box<dyn AttemptObserver>>,
     account_state: Option<AccountState>,
+    account_protocol: Option<super::AccountStateProtocol>,
     account_observer: Option<super::AccountObserver>,
   ) -> Self {
     Self {
@@ -53,6 +55,7 @@ impl<T: Transport + Send + Sync> EventStream<T> {
       socket: None,
       turn: None,
       observer,
+      account_protocol,
       account_observer,
       protocol,
       records,
@@ -164,10 +167,13 @@ impl<T: Transport + Send + Sync> EventStream<T> {
           } else {
             (record.data, None, false)
           };
+          let mut inspected = None;
           if let Some(steer) = &mut self.steering {
             let value: serde_json::Value =
               serde_json::from_str(&data).map_err(|_| steering::unknown())?;
-            match steer.inspect(&value)? {
+            let decision = steer.inspect(&value)?;
+            inspected = Some(value);
+            match decision {
               Decision::Continue => {}
               Decision::Declined => {
                 self.socket.take();
@@ -187,7 +193,11 @@ impl<T: Transport + Send + Sync> EventStream<T> {
           }
           if let Some(turn) = &self.turn
             && (turn.returned.lock().unwrap().is_none() || data.contains("\"store\""))
-            && let Ok(value) = serde_json::from_str(&data)
+            && (data.contains("\"id\"")
+              || data.contains("\"conversation_id\"")
+              || data.contains("\"store\"")
+              || data.contains("\\u"))
+            && let Some(value) = inspected.or_else(|| serde_json::from_str(&data).ok())
           {
             turn.capture(&value, true);
           }
@@ -342,6 +352,15 @@ impl<T: Transport + Send + Sync> EventStream<T> {
     .await;
     match result {
       Ok(reply) => {
+        if let Some(state) = super::account_reading(
+          self.account_protocol,
+          &self.account_observer,
+          reply.get_headers(),
+          None,
+        )? {
+          self.account_state = Some(state.clone());
+          self.pending.push_back(StreamEvent::Account(state));
+        }
         let framing = match self.protocol {
           ModelUseProtocol::BedrockConverse => crate::transport::Framing::AwsEventStream,
           _ => crate::transport::Framing::Sse,
