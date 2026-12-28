@@ -34,6 +34,7 @@ use lifecycle::Lifecycle;
 
 pub struct App {
   pub(super) storage: Storage,
+  pub(super) projection_pending: std::sync::atomic::AtomicBool,
   pub(super) reclaim: Arc<tokio::sync::Notify>,
   pub(super) management: Arc<ManagementStore>,
   pub(super) config_file: AsyncMutex<ConfigFile>,
@@ -67,7 +68,7 @@ pub struct App {
   pub(super) search: SearchHub,
   pub(super) fetch: super::fetch::FetchHub,
   pub(super) images: super::image_generation::ImageHub,
-  pub(super) sound: RwLock<super::sound::SoundConfig>,
+  pub(super) sound: RwLock<(super::sound::SoundConfig, super::config::ProxyConfig)>,
   pub(super) accounts: RwLock<AccountRegistry>,
 }
 
@@ -127,6 +128,7 @@ impl App {
       cooldowns,
       reclaim: Default::default(),
       storage,
+      projection_pending: Default::default(),
       management,
       config_file: AsyncMutex::new(config_file),
       browser_login: LoginManager::default(),
@@ -158,7 +160,7 @@ impl App {
         config.proxy.clone(),
         pools.clone(),
       )?,
-      sound: RwLock::new(config.sound.clone().unwrap_or_default()),
+      sound: RwLock::new((config.sound.clone().unwrap_or_default(), config.proxy.clone())),
       images: super::image_generation::ImageHub::new(
         &config.image_generation,
         &config.proxy,

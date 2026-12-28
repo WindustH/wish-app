@@ -184,7 +184,6 @@ impl App {
     self.search.apply(search);
     self.fetch.apply(fetch);
     self.images.apply(images);
-    *self.sound.write().unwrap() = config.sound.clone().unwrap_or_default();
     self.management.set_stream_sample_limit(config.usage.stream_sample_limit);
     let management = self.management.clone();
     self.lifecycle.while_open(|| {
@@ -207,6 +206,9 @@ impl App {
           self.cooldowns.clear_global(id);
         }
       }
+      // Publish bindings and proxy together while excluding credential readers.
+      *self.sound.write().unwrap() =
+        (config.sound.clone().unwrap_or_default(), config.proxy.clone());
       *registry = accounts;
     }
     *self.providers.write().unwrap() = providers;

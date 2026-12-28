@@ -81,6 +81,7 @@ pub(crate) async fn see(app: Arc<App>, id: String, request: Seen) -> Result<(), 
       ChatRunProjection::see(&app.storage, key.clone(), mark)?
     };
     let Some(projection) = projection else { return Ok(()) };
+    app.projection_pending.store(true, std::sync::atomic::Ordering::Release);
     match app.management.project_chat_run(&id, projection) {
       Ok(_) => {
         if let Err(error) = app.storage.ack_chat_run(key, &projection) {

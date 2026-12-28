@@ -126,24 +126,23 @@ pub(super) async fn run(
 ) -> Result<Report, Failure> {
   let app = owner.app.upgrade().ok_or("server closed")?;
   let session = owner.get_descriptor().id;
-  let config = app.config_file.lock().await;
-  let binding = config
-    .config
-    .sound
-    .as_ref()
-    .and_then(|sound| sound.providers.get(service))
-    .filter(|binding| binding.enabled)
-    .ok_or("Sound service is no longer enabled")?;
-  let credential_id = binding.credential_id.clone();
-  let account = app
-    .get_service_accounts()
-    .get(&format!("account:{credential_id}"))
-    .filter(|a| a.enabled && a.config.is_codex() && !a.client.get_api_key().is_empty())
-    .cloned()
-    .ok_or("ChatGPT account unavailable")?;
+  let (credential_id, account, proxy) = {
+    let accounts = app.accounts.read().unwrap();
+    let sound = app.sound.read().unwrap();
+    let binding = sound
+      .0
+      .providers
+      .get(service)
+      .filter(|binding| binding.enabled)
+      .ok_or("Sound service is no longer enabled")?;
+    let credential_id = binding.credential_id.clone();
+    let account = accounts
+      .get(&format!("account:{credential_id}"))
+      .filter(|a| a.enabled && a.config.is_codex() && !a.client.get_api_key().is_empty())
+      .ok_or("ChatGPT account unavailable")?;
+    (credential_id, account.clone(), sound.1.policy(binding.proxy_enabled))
+  };
   let credentials = account.client.get_credentials();
-  let proxy = config.config.proxy.policy(binding.proxy_enabled);
-  drop(config);
   let root = app.data_dir.shell(&session).join("sound");
   let receipt = request.receipt().unwrap_or_else(uuid::Uuid::new_v4);
   let path = root.join(format!("{receipt}.json"));

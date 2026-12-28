@@ -16,7 +16,12 @@ pub(super) async fn run(app: Arc<App>) {
       _ = tokio::time::sleep(Duration::from_secs(5)) => {},
     }
     app.mcp.reap();
-    if let Err(error) = chat_run_projection::repair(&app).await {
+    // Take the hint before repair so a racing commit always schedules
+    // another pass. Startup always replays the durable journal regardless.
+    if app.projection_pending.swap(false, Ordering::AcqRel)
+      && let Err(error) = chat_run_projection::repair(&app).await
+    {
+      app.projection_pending.store(true, Ordering::Release);
       eprintln!("chat run projection repair: {error}");
     }
     app.sessions.reap(app.started.elapsed().as_secs()).await;

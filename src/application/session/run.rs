@@ -551,6 +551,9 @@ impl SessionSlot {
       *status = SessionStatus::after_operation(session, ending.clone());
       status.unseen_completion = unseen;
       if let Some(projection) = settlement {
+        if let Some(app) = self.app.upgrade() {
+          app.projection_pending.store(true, std::sync::atomic::Ordering::Release);
+        }
         // Make the list's lightweight projection visible before emitting the live edge. A
         // failed catalog write leaves a durable dirty row for repair, not another live edge.
         if let Err(error) = self.management.project_chat_run(&descriptor.id, projection) {
