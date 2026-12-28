@@ -18,6 +18,8 @@ Wish is a clean, capable, and reliable AI agent harness. It runs as a single Rus
 
 ## Download & run
 
+> **Upgrading from 0.3.x?** Read the [offline migration guide](https://github.com/WindustH/wish-app/blob/v0.4.0/docs/user/deployment.md#upgrades-backups-and-health-checks) first. Wish 0.4.0 requires data format 26 and matching contract-6 clients. Fresh installs need no conversion.
+
 Install `wish-agent` (the web interface is already included):
 
 ```sh

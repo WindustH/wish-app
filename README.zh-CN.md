@@ -18,6 +18,8 @@ Wish 是一个简洁、可靠、功能完备的 AI Agent Harness。它以单个 
 
 ## 下载与使用
 
+> **从 0.3.x 升级？** 请先阅读[离线迁移说明](https://github.com/WindustH/wish-app/blob/v0.4.0/docs/user/deployment.md#upgrades-backups-and-health-checks)。Wish 0.4.0 需要数据格式 26 和契约 6 的配套客户端。全新安装无需转换。
+
 安装 `wish-agent`（已内置编译好的前端页面）：
 
 ```sh

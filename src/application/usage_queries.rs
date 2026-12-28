@@ -179,7 +179,10 @@ impl Rate {
   }
   /// Tokens a second, when any time was measured.
   fn per_second(&self) -> Option<f64> {
-    (self.duration_ms > 0).then(|| self.tokens * 1000.0 / self.duration_ms as f64)
+    if self.duration_ms <= 0 {
+      return None;
+    }
+    Some(self.tokens * 1000.0 / self.duration_ms as f64)
   }
 }
 async fn series(

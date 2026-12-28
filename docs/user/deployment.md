@@ -114,8 +114,10 @@ You can also host the frontend separately with [Wish Web](https://github.com/Win
 
 ## Upgrades, backups, and health checks
 
-Stop Wish (or use `sqlite3 .backup`) before copying `data_dir` and `config.json`.
+**Upgrading from 0.3.x to 0.4.0 requires an offline migration.** New installations and existing format-26 data directories do not need this step. The server will refuse an old directory rather than partially upgrading it.
 
-When upgrading, replace the `wish` binary and `web/` directory together and restart. If a newer version upgrades the database format, Wish automatically snapshots `wish.sqlite`, `management.sqlite`, and `config.json` into `<data_dir>/backups/` before modifying anything, so rolling back is simply restoring from that snapshot while stopped.
+1. If your data predates format 25, first upgrade to Wish 0.3.3. Drain active work and stop all clients and the server. Back up the entire data directory, configuration, binary and Web client together.
+2. Follow the [offline migration procedure](../developer/storage-and-migration.md) using the [format-26 converter](https://github.com/WindustH/wish-app/blob/v0.4.0/tools/migrate_resources.py) from the **0.4.0 source** on a Unix host with Python 3.11+. Do not run it in place. The final data path determines link identities. Never install a rehearsal copy.
+3. Switch the converted data and configuration, `wish` binary and matching `web/` as a set. Update other clients to operator API contract 6. Check health, resources and backups before resuming writes. To roll back, stop the server and restore the whole saved set, not just the executable.
 
 For monitoring, `GET /health` and `GET /version` are public; authenticated `GET /api/status` and `GET /api/storage` report live session counts, queue activity, and disk usage.

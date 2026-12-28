@@ -212,13 +212,16 @@ pub(super) struct WriteResult {
   pub error: Option<String>,
 }
 
+type ProcessIo =
+  (Option<tokio::task::JoinHandle<()>>, tokio::fs::File, Option<watch::Sender<Vec<u8>>>);
+
 pub(super) async fn supervise(
   mut child: Child,
   mut group: ProcessTree,
   execution: Arc<Execution>,
   mut kills: mpsc::UnboundedReceiver<KillMode>,
   grace: Duration,
-  io: (Option<tokio::task::JoinHandle<()>>, tokio::fs::File, Option<watch::Sender<Vec<u8>>>),
+  io: ProcessIo,
   edits: Vec<EditCapture>,
 ) {
   let (initial_input, file, preview) = io;
