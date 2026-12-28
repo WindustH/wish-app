@@ -210,7 +210,14 @@ class Conversion:
         for table,sql in [('archives','pending IS NOT NULL'),('session_releases','1'),('archive_restore_ops',"state='in_progress'"),('archive_consumptions','cleanup=1')]:
             if db.execute('SELECT 1 FROM sqlite_master WHERE type=\'table\' AND name=?',(table,)).fetchone():
                 require(not db.execute(f'SELECT 1 FROM {table} WHERE {sql} LIMIT 1').fetchone(), 'pending archive work: '+table)
-        db.executescript('''DROP TRIGGER IF EXISTS deferred_blob_remove;
+        # Released 0.3.3 databases predate deferred cleanup. Some later
+        # format-25 builds already have rows, which must be rekeyed below.
+        db.executescript('''CREATE TABLE IF NOT EXISTS deferred_cleanup(
+              session TEXT NOT NULL, name TEXT NOT NULL, cutoff INTEGER NOT NULL,
+              PRIMARY KEY(session,name)) WITHOUT ROWID;
+            CREATE TRIGGER IF NOT EXISTS deferred_cleanup_remove AFTER DELETE ON sessions
+              BEGIN DELETE FROM deferred_cleanup WHERE session=OLD.id; END;
+            DROP TRIGGER IF EXISTS deferred_blob_remove;
             DROP INDEX IF EXISTS blobs_owner_folder;
             DROP INDEX IF EXISTS blobs_owner_order;
             ALTER TABLE blobs RENAME TO resources;

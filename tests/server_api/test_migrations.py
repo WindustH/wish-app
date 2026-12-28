@@ -10,7 +10,7 @@ import time
 import unittest
 from pathlib import Path
 
-from wish_test.server import ServerTestCase
+from wish_test.server import ServerTestCase, build_server
 
 class MigrationsTests(ServerTestCase):
     def test_a_new_data_directory_is_marked_current(self):
@@ -51,7 +51,7 @@ class Format25Fixtures(ServerTestCase):
     def test_offline_resource_cutover(self):
         sid = self.create(shell=True)
         base = f'/api/sessions/{sid}'
-        self.api('POST', base + '/elicit', {'action':'create', 'title':'Trial', 'nodes':[
+        document = self.api('POST', base + '/elicit', {'action':'create', 'title':'Trial', 'nodes':[
             {'id':'a','question':'Where?', 'options':['city','farm']}]})
         old = self.api('GET', base + '/blobs')['items'][0]['id']
         self.stop()
@@ -68,6 +68,16 @@ class Format25Fixtures(ServerTestCase):
             self.assertTrue(Path(path).is_relative_to(dst/'resources'))
             self.assertNotIn(old, (dst/'resources'/sid/'.env-aliases.json').read_text())
 
+        # Open the converted copy with the new server, not just sqlite3.
+        self.config = dst / 'config.json'
+        self.binary = build_server()
+        self.operator_request = ServerTestCase.operator_request.__get__(self)
+        self.start()
+        self.assertEqual(self.api('GET', '/api/version')['api_contract'], 6)
+        self.assertEqual(self.api('GET', base + '/resources')['items'][0]['id'], rid)
+        self.assertEqual(self.api('GET', base + '/resources/' + rid + '/meta')['elicit_id'], document['id'])
+        self.assertEqual(self.api('POST', base + '/elicit', {'action': 'open', 'id': document['id']})['title'], 'Trial')
+        self.assertEqual(self.format_version(), 25)  # Original directory untouched.
 
     def test_retired_memory_migration_keeps_only_unrelated_grants(self):
         granted, denied, old = [self.create() for _ in range(3)]
