@@ -40,6 +40,7 @@ pub(crate) mod runtime_access;
 pub(crate) mod runtime_status;
 pub(crate) mod sampling;
 pub(crate) mod script;
+pub(crate) mod script_policy;
 pub(crate) mod search;
 pub(crate) mod session;
 pub(crate) mod session_access;

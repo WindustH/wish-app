@@ -11,6 +11,7 @@ pub mod management;
 pub mod mcp_files;
 pub mod measurement;
 pub mod repository_error;
+mod resource_schema;
 pub mod resources;
 pub mod snapshots;
 pub mod task_records;

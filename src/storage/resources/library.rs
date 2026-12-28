@@ -15,23 +15,8 @@ pub use folders::{
   Folder, FolderInput, FolderMove, create_folder, delete_folder, move_items, rename_folder,
 };
 
-#[derive(Clone, Default, Deserialize, Serialize)]
-pub struct Entry {
-  pub visible: bool,
-  pub pinned: bool,
-  #[serde(default, skip_serializing_if = "Option::is_none")]
-  pub name: Option<String>,
-  #[serde(default, skip_serializing_if = "Option::is_none")]
-  pub display_name: Option<String>,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Patch {
-  pub visible: Option<bool>,
-  pub pinned: Option<bool>,
-  pub display_name: Option<String>,
-}
+use crate::storage::resource_schema::BatchOutcome;
+pub use crate::storage::resource_schema::{Entry, Patch, display_name};
 
 /// Legacy `.library.json` shape (retained for validating & importing pre-v22 archive packages).
 #[derive(Deserialize, Serialize)]
@@ -139,8 +124,6 @@ pub fn delete(
   Ok(())
 }
 
-pub(in crate::storage) type BatchOutcome<T> = (Vec<T>, Vec<(String, RepositoryError)>);
-
 pub fn update_batch(
   management: &ManagementStore,
   owner: &str,
@@ -165,16 +148,6 @@ pub fn delete_batch(
     }
   }
   Ok((succeeded, failed))
-}
-
-pub fn display_name(value: &str) -> Result<String, RepositoryError> {
-  let value = value.trim();
-  if value.is_empty() || value.len() > 1024 || value.chars().any(char::is_control) {
-    return Err(RepositoryError::invalid(
-      "display name must be 1–1024 bytes without control characters",
-    ));
-  }
-  Ok(value.to_owned())
 }
 
 pub(crate) fn validate_archive(value: &serde_json::Value) -> Result<(), RepositoryError> {

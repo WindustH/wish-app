@@ -1,6 +1,8 @@
 //! Stable six-bit masks, in display order. Managed objects and task logs cannot be
 //! mutated as ordinary files, even by a client constructing its own settings patch.
 use serde::{Deserialize, Serialize};
+pub const AVAILABLE: bool =
+  cfg!(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")));
 pub const LIST: u8 = 1;
 pub const SEARCH: u8 = 2;
 pub const READ: u8 = 4;

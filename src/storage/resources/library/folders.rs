@@ -2,16 +2,7 @@
 use super::*;
 use crate::storage::management::ManagementStore;
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct Folder {
-  pub id: String,
-  pub name: String,
-  pub parent: Option<String>,
-  #[serde(default, skip_serializing_if = "Option::is_none")]
-  pub linked_path: Option<String>,
-  #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-  pub(crate) aliases: BTreeMap<String, String>,
-}
+pub use crate::storage::resource_schema::Folder;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

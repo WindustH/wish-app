@@ -4,9 +4,9 @@
 use super::ManagementStore;
 use crate::storage::{
   repository_error::RepositoryError,
-  resources::{
-    WEBSITE_MIME, is_resource_id,
-    library::{BatchOutcome, Entry, Folder, Patch, bookmarks::Bookmark},
+  resource_schema::{
+    BatchOutcome, Bookmark, Entry, Folder, Patch, SIDE_CHAT_MIME, WEBSITE_MIME, display_name,
+    is_resource_id,
   },
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -585,7 +585,6 @@ impl ManagementStore {
     previous: &str,
     name: Option<String>,
   ) -> Result<(), RepositoryError> {
-    use crate::storage::resources::SIDE_CHAT_MIME;
     let mut db = self.lock()?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let old = tx.query_row(
@@ -705,11 +704,7 @@ impl ManagementStore {
     if patch.visible.is_none() && patch.pinned.is_none() && patch.display_name.is_none() {
       return Err(RepositoryError::invalid("supply visible, pinned or display_name"));
     }
-    let display_name = patch
-      .display_name
-      .as_deref()
-      .map(crate::storage::resources::library::display_name)
-      .transpose()?;
+    let display_name = patch.display_name.as_deref().map(display_name).transpose()?;
     if patch.visible == Some(false) && patch.pinned == Some(true) {
       return Err(RepositoryError::invalid("a hidden Library item cannot be pinned"));
     }
@@ -764,11 +759,7 @@ impl ManagementStore {
     if patch.visible.is_none() && patch.pinned.is_none() && patch.display_name.is_none() {
       return Err(RepositoryError::invalid("supply visible, pinned or display_name"));
     }
-    let display_name = patch
-      .display_name
-      .as_deref()
-      .map(crate::storage::resources::library::display_name)
-      .transpose()?;
+    let display_name = patch.display_name.as_deref().map(display_name).transpose()?;
     if patch.visible == Some(false) && patch.pinned == Some(true) {
       return Err(RepositoryError::invalid("a hidden Library item cannot be pinned"));
     }

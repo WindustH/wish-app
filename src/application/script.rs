@@ -1,6 +1,4 @@
-pub mod permissions;
-pub const AVAILABLE: bool =
-  cfg!(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")));
+pub(crate) use super::script_policy::{self as permissions, AVAILABLE};
 use super::session::SessionSlot;
 use crate::{
   executor::ExecutionControl,

@@ -90,7 +90,7 @@ tool_settings! {
   pub shell: bool,
   /// Independent of Shell and script filesystem grants.
   #[serde(default)] pub context: bool,
-  #[serde(default)] pub script_permissions: super::script::permissions::Permissions,
+  #[serde(default)] pub script_permissions: super::script_policy::Permissions,
   #[serde(default = "command_delivery")]
   pub task_delivery: ToolDelivery,
   #[serde(default)]
@@ -139,8 +139,8 @@ impl ToolSwitches {
         .iter()
         .any(|registration| self.enabled(Capability::from_permission(registration.permission))),
       Capability::Perceive => true,
-      Capability::Context => self.context && super::script::AVAILABLE,
-      Capability::Script => !self.shell && super::script::AVAILABLE,
+      Capability::Context => self.context && super::script_policy::AVAILABLE,
+      Capability::Script => !self.shell && super::script_policy::AVAILABLE,
       Capability::Library => self.library,
       Capability::History => self.history_search,
       Capability::Shell | Capability::Task => self.shell,
@@ -184,7 +184,7 @@ impl ToolSwitches {
   }
   pub(crate) fn advertised(&self, capability: Capability) -> bool {
     self.enabled(capability)
-      && ((!self.shell && !super::script::AVAILABLE)
+      && ((!self.shell && !super::script_policy::AVAILABLE)
         || self.delivery(capability) == ToolDelivery::Tool)
   }
 }

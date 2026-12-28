@@ -2,17 +2,7 @@
 use super::*;
 use crate::storage::management::ManagementStore;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Bookmark {
-  pub id: String,
-  pub seq: u64,
-  pub block: Option<usize>,
-  pub start: Option<usize>,
-  pub end: Option<usize>,
-  pub text: String,
-  pub name: String,
-  pub created_at: u64,
-}
+pub use crate::storage::resource_schema::Bookmark;
 
 pub fn list(management: &ManagementStore, owner: &str) -> Result<Vec<Bookmark>, RepositoryError> {
   management.list_bookmarks(owner)
