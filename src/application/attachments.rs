@@ -119,29 +119,25 @@ where
     None => Arc::new(slot.publication().await?),
   };
   slot.require_live()?;
-  let resource = resources::save_upload_stream(
-    &app.management,
-    owner,
-    &directory,
-    stream,
-    resources::MAX_UPLOAD_BYTES,
-  )
-  .await?;
+  let limit = if previous_chat.is_some() { 8 * 1024 * 1024 } else { resources::MAX_UPLOAD_BYTES };
+  let staged = resources::stage_upload(&directory, stream, limit).await?;
   if let Some(previous) = &previous_chat {
-    if resource.mime_type != resources::SIDE_CHAT_MIME {
+    if staged.mime_type() != resources::SIDE_CHAT_MIME {
       return Err(ApplicationError::invalid("expected side chat document"));
     }
     // Only an append to the same conversation may retire a visible library entry.
     // A deleted parent is harmless: the next snapshot stands alone.
     let parent = directory.join(previous);
-    if parent.try_exists().map_err(ApplicationError::internal)? {
+    let new = read_chat(staged.path()).await?;
+    if tokio::fs::try_exists(&parent).await.map_err(ApplicationError::internal)? {
       let old = read_chat(&parent).await?;
-      let new = read_chat(&directory.join(&resource.id)).await?;
+
       if old.id != new.id || !new.turns.starts_with(&old.turns) {
         return Err(ApplicationError::invalid("side chat history mismatch"));
       }
     }
   }
+  let resource = staged.publish(&app.management, owner).await?;
   let id = resource.id.clone();
   let owner_id = owner.to_owned();
   super::error::blocking(move || {

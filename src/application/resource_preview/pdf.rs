@@ -33,7 +33,19 @@ pub async fn extract(
   if let Some(bytes) = cached(&key).await {
     return Ok(Preview { bytes });
   }
-  let _permit = tokio::time::timeout(std::time::Duration::from_secs(45), WORKERS.acquire())
+  let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(45);
+  let _decode = tokio::time::timeout_at(deadline, super::DECODING.get(key.clone()).lock_owned())
+    .await
+    .map_err(|_| ApplicationError {
+      code: None,
+      kind: ErrorKind::Timeout,
+      message: "Resource preview queue timed out".into(),
+      details: None,
+    })?;
+  if let Some(bytes) = cached(&key).await {
+    return Ok(Preview { bytes });
+  }
+  let _permit = tokio::time::timeout_at(deadline, WORKERS.acquire())
     .await
     .map_err(|_| ApplicationError {
       code: None,
@@ -42,9 +54,6 @@ pub async fn extract(
       details: None,
     })?
     .map_err(ApplicationError::internal)?;
-  if let Some(bytes) = cached(&key).await {
-    return Ok(Preview { bytes });
-  }
   let mut command = super::command(if page.is_some() { "pdf-page" } else { "pdf-info" }, &file)?;
   if let Some(number) = page {
     command.arg(number.to_string());

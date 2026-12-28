@@ -288,12 +288,14 @@ impl SessionSlot {
           Prepared::Ready(translation) => translation,
           Prepared::Interrupted => return Ok(BoundaryResult::Interrupted),
         };
-      match self.commit_switch(switch, translation, session, model, control)? {
+      match crate::utils::blocking_section(|| {
+        self.commit_switch(switch, translation, session, model, control)
+      })? {
         Committed::Done { translated } => {
           if translated {
             deliver_new_events(session, delivered, observe)?;
           }
-          self.persist_index().map_err(boundary_error)?;
+          crate::utils::blocking_section(|| self.persist_index()).map_err(boundary_error)?;
           return Ok(BoundaryResult::Changed);
         }
         Committed::Stale => continue,
@@ -366,6 +368,20 @@ impl SessionSlot {
     model: &SwitchingModel,
     control: &ExecutionControl,
   ) -> Result<Committed, SessionError> {
+    if control.is_cancelled() {
+      return Ok(Committed::Interrupted);
+    }
+    // The operation owns the session. A concurrent edit can stage another
+    // revision, but cannot apply a different provider until this boundary.
+    // Keep the handoff call attributed to its old provider before changing the descriptor.
+    let calls = self.reader.get_model_calls();
+    crate::application::sampling::persist_model_calls(
+      &self.management,
+      &switch.selected.id,
+      &switch.selected.provider,
+      &calls,
+    )
+    .map_err(boundary_error)?;
     let mut descriptor = self.descriptor.write().unwrap();
     if descriptor.revision != switch.selected.revision {
       return Ok(Committed::Stale);
@@ -373,15 +389,6 @@ impl SessionSlot {
     if control.is_cancelled() {
       return Ok(Committed::Interrupted);
     }
-    // Keep the handoff call attributed to its old provider before changing the descriptor.
-    let calls = self.reader.get_model_calls();
-    crate::application::sampling::persist_model_calls(
-      &self.management,
-      &descriptor.id,
-      &descriptor.provider,
-      &calls,
-    )
-    .map_err(boundary_error)?;
     let translated = translation.is_some();
     let Switch { pending, model: next_model, .. } = switch;
     match translation.map(|translation| *translation) {

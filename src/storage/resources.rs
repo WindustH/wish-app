@@ -27,7 +27,9 @@ pub struct Resource {
   pub url: Option<String>,
 }
 
-pub use wish_core::storage::blobs::{blob_id as resource_id, is_blob_id as is_resource_id};
+pub use super::resource_schema::is_resource_id;
+pub(crate) use super::resource_schema::{SIDE_CHAT_MIME, WEBSITE_MIME};
+pub use wish_core::storage::blobs::blob_id as resource_id;
 
 /// Stores an upload on disk and records its metadata in `management.sqlite`.
 pub async fn save_upload(
@@ -59,15 +61,60 @@ where
   B: AsRef<[u8]>,
   E: std::fmt::Display,
 {
+  stage_upload(directory, stream, limit).await?.publish(management, owner).await
+}
+struct Remove(PathBuf);
+impl Drop for Remove {
+  fn drop(&mut self) {
+    let _ = std::fs::remove_file(&self.0);
+  }
+}
+pub(crate) struct StagedUpload {
+  temporary: Remove,
+  path: PathBuf,
+  id: String,
+  count: usize,
+  mime_type: String,
+}
+impl StagedUpload {
+  pub(crate) fn path(&self) -> &Path {
+    &self.temporary.0
+  }
+  pub(crate) fn mime_type(&self) -> &str {
+    &self.mime_type
+  }
+  pub(crate) async fn publish(
+    self,
+    management: &ManagementStore,
+    owner: &str,
+  ) -> Result<Resource, RepositoryError> {
+    let Self { temporary, path, id, count, mime_type } = self;
+    tokio::fs::rename(&temporary.0, &path).await.map_err(RepositoryError::internal)?;
+    let canonical = tokio::fs::canonicalize(&path)
+      .await
+      .map_err(RepositoryError::internal)?
+      .to_string_lossy()
+      .into_owned();
+
+    crate::utils::blocking_section(|| {
+      management.upsert_file_resource(owner, &id, &mime_type, count as u64)
+    })?;
+    Ok(Resource { id, mime_type, byte_count: count, path: canonical, linked: false, url: None })
+  }
+}
+pub(crate) async fn stage_upload<S, B, E>(
+  directory: &Path,
+  stream: S,
+  limit: usize,
+) -> Result<StagedUpload, RepositoryError>
+where
+  S: futures_util::Stream<Item = Result<B, E>>,
+  B: AsRef<[u8]>,
+  E: std::fmt::Display,
+{
   use futures_util::StreamExt;
   use tokio::io::AsyncWriteExt;
   tokio::fs::create_dir_all(directory).await.map_err(RepositoryError::internal)?;
-  struct Remove(PathBuf);
-  impl Drop for Remove {
-    fn drop(&mut self) {
-      let _ = std::fs::remove_file(&self.0);
-    }
-  }
   let name = directory.join(format!(".{}.tmp", uuid::Uuid::new_v4()));
   let mut options = tokio::fs::OpenOptions::new();
   options.write(true).create_new(true);
@@ -95,23 +142,13 @@ where
   drop(file);
   let id = hex::encode(hash.finalize());
   let path = directory.join(&id);
-  tokio::fs::rename(&temporary.0, &path).await.map_err(RepositoryError::internal)?;
-  let canonical = tokio::fs::canonicalize(&path)
-    .await
-    .map_err(RepositoryError::internal)?
-    .to_string_lossy()
-    .into_owned();
-  let mime_type = sniff_mime_type(&prefix).to_owned();
-  management.upsert_file_resource(owner, &id, &mime_type, count as u64)?;
-  Ok(Resource { id, mime_type, byte_count: count, path: canonical, linked: false, url: None })
+  Ok(StagedUpload { temporary, path, id, count, mime_type: sniff_mime_type(&prefix).to_owned() })
 }
 
 pub(crate) const ELICIT_MIME: &str = "application/vnd.wish.elicit+json";
-pub(crate) const SIDE_CHAT_MIME: &str = "application/vnd.wish.side-chat+json";
 // Prefix is part of the JSON object, not a filename convention. The viewer validates all turns.
 pub(crate) const SIDE_CHAT_PREFIX: &[u8] = br#"{"format":"wish.side-chat/1","#;
 pub(crate) const WEBSITE_PREFIX: &str = "Wish-Website/1\n";
-pub(crate) const WEBSITE_MIME: &str = "application/vnd.wish.website";
 
 /// Store a live development website purely in SQLite (no disk file or sidecar).
 pub(crate) fn save_website(
@@ -166,7 +203,8 @@ pub async fn read_description(
   directory: &Path,
   id: &str,
 ) -> Result<Resource, RepositoryError> {
-  let record = management.get_resource(owner, id)?.ok_or_else(RepositoryError::not_found)?;
+  let record = crate::utils::blocking_section(|| management.get_resource(owner, id))?
+    .ok_or_else(RepositoryError::not_found)?;
   match record.kind {
     ResourceKind::Link => {
       let path = record.source_path.as_deref().ok_or_else(RepositoryError::not_found)?;

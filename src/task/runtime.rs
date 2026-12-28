@@ -232,6 +232,7 @@ impl TaskManager {
       let (background, _) = watch::channel(record["background"].as_bool().unwrap_or(true));
       let (initial_input_done, _) = watch::channel(true);
       let execution = Arc::new(Execution {
+        published: watch::channel(0).0,
         id: id.to_owned(),
         command: record["command"].as_str().unwrap_or_default().into(),
         started_at: record["started_at"].as_u64().unwrap_or_default(),
@@ -803,6 +804,7 @@ impl TaskManager {
     });
     let (initial_input_done, _) = watch::channel(data.is_none());
     let execution = Arc::new(Execution {
+      published: watch::channel(0).0,
       id: id.clone(),
       command: command.clone(),
       started_at: (timestamp / 1_000_000) as u64,
@@ -857,6 +859,9 @@ impl TaskManager {
     let deadline = resolve_deadline(timeout)?;
     let execution = self.spawn(command, data, interactive, Vec::new(), control).await?;
     let mut foreground = Foreground { execution: execution.clone(), returned: false };
+    let mut published = execution.published.subscribe();
+    let mut state = execution.state.subscribe();
+    let mut background = execution.background.subscribe();
     let reason = loop {
       if control.is_cancelled() {
         execution.terminate(KillMode::Graceful).await?;
@@ -866,16 +871,7 @@ impl TaskManager {
         break "backgrounded";
       }
       let snapshot = execution.get_snapshot();
-      let output_bytes = match tokio::fs::metadata(&execution.output_path).await {
-        Ok(metadata) => metadata.len(),
-        Err(error) => {
-          execution.terminate(KillMode::Force).await?;
-          return Err(TaskError::Unknown(format!(
-            "execution {} output unavailable: {error}",
-            execution.id
-          )));
-        }
-      };
+      let output_bytes = *published.borrow_and_update();
       if snapshot.status == Status::Unknown {
         return Err(TaskError::Unknown(snapshot.error.unwrap_or_default()));
       }
@@ -892,7 +888,13 @@ impl TaskManager {
       if tokio::time::Instant::now() >= deadline {
         break "soft_timeout";
       }
-      wait_tick(deadline, control).await;
+      tokio::select! {
+        _=control.wait_for_cancellation()=>{},
+        _=background.changed()=>{},
+        _=state.changed()=>{},
+        _=published.changed()=>{},
+        _=tokio::time::sleep_until(deadline)=>{},
+      }
     };
     let mut output =
       read_output(&execution, 0, self.inner.config.inline_bytes, DataEncoding::Utf8).await?;
@@ -925,24 +927,26 @@ impl TaskManager {
     }
     let execution = self.get_execution(id)?;
     let deadline = resolve_deadline(wait)?;
+    let mut published = execution.published.subscribe();
+    let mut state = execution.state.subscribe();
     loop {
       if control.is_cancelled() {
         return Err(TaskError::Interrupted);
       }
       if execution.get_snapshot().status != Status::Running
-        || tokio::fs::metadata(&execution.output_path).await?.len() > offset
+        || *published.borrow_and_update() > offset
         || tokio::time::Instant::now() >= deadline
       {
         return read_output(&execution, offset, max_bytes, encoding).await;
       }
-      wait_tick(deadline, control).await;
+      tokio::select! {
+        _=control.wait_for_cancellation()=>{},
+        _=state.changed()=>{},
+        _=published.changed()=>{},
+        _=tokio::time::sleep_until(deadline)=>{},
+      }
     }
   }
-}
-/// Waits one polling tick, ended early by `deadline` or by cancellation.
-async fn wait_tick(deadline: tokio::time::Instant, control: &ExecutionControl) {
-  let tick = deadline.min(tokio::time::Instant::now() + Duration::from_millis(100));
-  control.run_until_cancelled(tokio::time::sleep_until(tick)).await;
 }
 fn resolve_deadline(duration: Duration) -> Result<tokio::time::Instant, TaskError> {
   tokio::time::Instant::now()

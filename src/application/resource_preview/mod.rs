@@ -25,6 +25,8 @@ impl CachedPreview {
 }
 type Entries = VecDeque<(String, CachedPreview, std::time::Instant)>;
 static CACHE: LazyLock<Mutex<Entries>> = LazyLock::new(|| Mutex::new(VecDeque::new()));
+static DECODING: LazyLock<crate::utils::keyed_lock::KeyedLocks<String, Mutex<()>>> =
+  LazyLock::new(Default::default);
 static WORKERS: Semaphore = Semaphore::const_new(2);
 pub(super) async fn cached(key: &str) -> Option<bytes::Bytes> {
   match cached_preview(key).await? {

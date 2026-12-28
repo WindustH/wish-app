@@ -37,20 +37,22 @@ pub async fn register(
     path.to_str().ok_or_else(|| RepositoryError::invalid("file path must be valid UTF-8"))?;
   let id = id_for_path(path);
   let mut resource = describe(&id, path).await?;
-  if let Some(record) = management.get_resource(owner, &id)?
-    && record.mime_type == super::ELICIT_MIME
-    && record.source_path.as_deref() == Some(path)
-  {
-    resource.mime_type = record.mime_type;
-  }
-  management.upsert_link_resource(
-    owner,
-    &id,
-    path,
-    &resource.mime_type,
-    resource.byte_count as u64,
-  )?;
-  Ok(resource)
+  crate::utils::blocking_section(|| {
+    if let Some(record) = management.get_resource(owner, &id)?
+      && record.mime_type == super::ELICIT_MIME
+      && record.source_path.as_deref() == Some(path)
+    {
+      resource.mime_type = record.mime_type;
+    }
+    management.upsert_link_resource(
+      owner,
+      &id,
+      path,
+      &resource.mime_type,
+      resource.byte_count as u64,
+    )?;
+    Ok(resource)
+  })
 }
 
 pub(crate) fn id_for_path(canonical: &str) -> String {
@@ -67,7 +69,8 @@ pub async fn resolve(
   if !is_resource_id(id) {
     return Err(RepositoryError::not_found());
   }
-  let record = management.get_resource(owner, id)?.ok_or_else(RepositoryError::not_found)?;
+  let record = crate::utils::blocking_section(|| management.get_resource(owner, id))?
+    .ok_or_else(RepositoryError::not_found)?;
   match record.kind {
     ResourceKind::File => {
       let path = directory.join(id);

@@ -23,6 +23,17 @@ class SideChatTests(ServerTestCase):
 
         doc['turns'].append({'id': 'a', 'created': '2026-01-01', 'question': 'First', 'answer': 'A', 'quote': 'From main'})
         first = upload()
+        original = doc['id']
+        doc['id'] = str(uuid.uuid4())
+        directory = self.root / 'data' / 'resources' / sid
+        before = set(directory.iterdir())
+        with self.assertRaises(urllib.error.HTTPError) as failure:
+            upload(first)
+        failure.exception.close()
+        self.assertEqual(failure.exception.code, 400)
+        self.assertEqual(set(directory.iterdir()), before)
+        self.assertEqual([r['id'] for r in self.api('GET', base+'?include_hidden=true')['items']], [first])
+        doc['id'] = original
         self.api('PATCH', f'{base}/{first}/library', {'display_name': 'renamed', 'pinned': True})
         doc['turns'].append({'id': 'b', 'created': '2026-01-02', 'question': 'More?', 'answer': 'B'})
         second = upload(first)

@@ -344,6 +344,19 @@ async fn render_reference(
   Ok(vec![ContentBlock::Text { text: format!("{header}\n{quoted}\n") }])
 }
 
+fn validate_limits(
+  text: &str,
+  metadata_len: usize,
+  attachment_count: usize,
+) -> Result<(), ApplicationError> {
+  if text.len() > 2 * 1024 * 1024 || metadata_len > 64 * 1024 || attachment_count > 32 {
+    return Err(ApplicationError::invalid(
+      "input exceeds limits: text 2 MiB, metadata 64 KiB, attachments 32",
+    ));
+  }
+  Ok(())
+}
+
 /// The message an input makes, its attachments read from the session's resources.
 pub(super) async fn message(
   management: &Arc<ManagementStore>,
@@ -352,14 +365,7 @@ pub(super) async fn message(
   mut input: Input,
   policy: Option<&super::model_media::Policy>,
 ) -> Result<Message, ApplicationError> {
-  if input.text.len() > 2 * 1024 * 1024
-    || input.metadata.to_string().len() > 64 * 1024
-    || input.attachments.len() > 32
-  {
-    return Err(ApplicationError::invalid(
-      "input exceeds limits: text 2 MiB, metadata 64 KiB, attachments 32",
-    ));
-  }
+  validate_limits(&input.text, input.metadata.to_string().len(), input.attachments.len())?;
   validate_references(owner, &input.references)?;
   let parts = ordered_parts(&input)?;
   let mut expanded_bytes = 0usize;
@@ -602,23 +608,48 @@ impl InitialInput {
     directory: &Path,
     policy: &super::model_media::Policy,
   ) -> Result<Message, ApplicationError> {
-    let mut attachments = Vec::new();
-    for item in self.attachments {
-      let resource = match (item.id, item.data_base64) {
-        (Some(id), None) if is_resource_id(&id) => {
-          resources::read_description(management, owner, directory, &id).await?
+    validate_limits(&self.text, 0, self.attachments.len())?;
+    // Validate the entire batch before making any bytes visible. Keep at most
+    // one decoded attachment in memory; stage successful ones in temporary files.
+    enum Source {
+      Existing(resources::Resource),
+      Pending(resources::StagedUpload),
+    }
+    let mut pending = Vec::new();
+    for mut item in self.attachments {
+      if !matches!(item.kind.as_str(), "image" | "file") {
+        return Err(ApplicationError::invalid("attachment kind must be image or file"));
+      }
+      let staged = match (&item.id, item.data_base64.take()) {
+        (Some(id), None) if is_resource_id(id) => {
+          Source::Existing(resources::read_description(management, owner, directory, id).await?)
         }
         (None, Some(data)) => {
           let bytes = base64::engine::general_purpose::STANDARD
-            .decode(&data)
+            .decode(data)
             .map_err(|_| ApplicationError::invalid("attachment data is not valid base64"))?;
-          resources::save_upload(management, owner, directory, &bytes).await?
+          Source::Pending(
+            resources::stage_upload(
+              directory,
+              futures_util::stream::once(async { Ok::<_, std::io::Error>(bytes) }),
+              resources::MAX_UPLOAD_BYTES,
+            )
+            .await?,
+          )
         }
         _ => {
           return Err(ApplicationError::invalid(
             "attachment requires exactly one valid id or data_base64",
           ));
         }
+      };
+      pending.push((item, staged));
+    }
+    let mut attachments = Vec::new();
+    for (item, staged) in pending {
+      let resource = match staged {
+        Source::Existing(resource) => resource,
+        Source::Pending(upload) => upload.publish(management, owner).await?,
       };
       attachments.push(Attachment {
         id: resource.id,

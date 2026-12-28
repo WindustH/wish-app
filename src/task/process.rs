@@ -53,6 +53,7 @@ pub(super) struct Execution {
   /// Serializes record writes and handoff; true once termination is requested.
   pub record_lock: Mutex<bool>,
   pub output_path: PathBuf,
+  pub published: watch::Sender<u64>,
   pub stdin: Mutex<Option<ChildStdin>>,
   pub state: watch::Sender<Snapshot>,
   pub kills: mpsc::UnboundedSender<KillMode>,
@@ -225,7 +226,9 @@ pub(super) async fn supervise(
   let stderr = child.stderr.take().expect("stderr is piped");
   let output_execution = execution.clone();
   let mut output = tokio::spawn(async move {
-    if let Err(error) = capture_output(file, stdout, stderr, preview).await {
+    if let Err(error) =
+      capture_output(file, stdout, stderr, preview, &output_execution.published).await
+    {
       output_execution
         .state
         .send_modify(|state| state.error = Some(format!("output capture: {error}")));
@@ -317,6 +320,7 @@ async fn capture_output(
   mut stdout: tokio::process::ChildStdout,
   mut stderr: tokio::process::ChildStderr,
   mut preview: Option<watch::Sender<Vec<u8>>>,
+  published: &watch::Sender<u64>,
 ) -> io::Result<()> {
   use tokio::io::AsyncReadExt;
   const LIMIT: usize = 256 * 1024 * 1024;
@@ -354,8 +358,11 @@ async fn capture_output(
       }
     }
     written += allowed;
+    // Tokio may have only enqueued the last write. A woken poller must
+    // be able to read the advertised bytes from its own file descriptor.
+    file.flush().await?;
+    published.send_replace(written as u64);
     if allowed < count {
-      file.flush().await?;
       return Err(io::Error::other("command output exceeded 256 MiB; process group terminated"));
     }
   }

@@ -69,7 +69,19 @@ pub async fn render(
   if let Some(CachedPreview::Image(preview)) = cached_preview(&key).await {
     return Ok(preview);
   }
-  let _permit = tokio::time::timeout(std::time::Duration::from_secs(45), WORKERS.acquire())
+  let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(45);
+  let _decode = tokio::time::timeout_at(deadline, super::DECODING.get(key.clone()).lock_owned())
+    .await
+    .map_err(|_| ApplicationError {
+      code: None,
+      kind: ErrorKind::Timeout,
+      message: "Resource preview queue timed out".into(),
+      details: None,
+    })?;
+  if let Some(CachedPreview::Image(preview)) = cached_preview(&key).await {
+    return Ok(preview);
+  }
+  let _permit = tokio::time::timeout_at(deadline, WORKERS.acquire())
     .await
     .map_err(|_| ApplicationError {
       code: None,
@@ -78,9 +90,6 @@ pub async fn render(
       details: None,
     })?
     .map_err(ApplicationError::internal)?;
-  if let Some(CachedPreview::Image(preview)) = cached_preview(&key).await {
-    return Ok(preview);
-  }
   let mut command = super::command("image", &file)?;
   command.arg(width.to_string());
   let result = super::execute(command, (16 * 1024 * 1024 + Dimensions::PREFIX_LEN) as u64).await?;
