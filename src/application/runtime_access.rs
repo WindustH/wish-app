@@ -70,6 +70,9 @@ impl Submission {
         Ok(Prepared { input, receipt, binding: None })
       }
       Self::Application(caller, body) => {
+        if body.mode == InputMode::Immediate {
+          return Err(ApplicationError::invalid("immediate delivery requires an operator"));
+        }
         if body.mode.is_steer() && !caller.steer {
           return Err(ApplicationError::invalid("application lacks steer permission"));
         }

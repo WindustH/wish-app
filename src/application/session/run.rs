@@ -427,6 +427,14 @@ impl SessionSlot {
     };
     let mut delivery = self.delivery.lock().unwrap();
     let normal = matches!(&result, Ok(RunOutcome::Completed)) && !control.is_cancelled();
+    // Don't let a submission waiting behind the session lock implicitly resume
+    // after a tool whose effects are unknown. A subsequent operator action can.
+    if operation == Operation::Run
+      && !control.is_cancelled()
+      && matches!(result, Ok(RunOutcome::ToolOutcomeUnknown))
+    {
+      self.schedule_epoch.fetch_add(1, Ordering::SeqCst);
+    }
     let settled = self.finish_operation(&mut session, operation, result);
     session.claim_deferred_input(None);
     delivery.claimed = None;

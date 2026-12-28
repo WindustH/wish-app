@@ -6,6 +6,9 @@ import random
 import shutil
 import struct
 import zlib
+import threading
+import time
+import uuid
 from unittest import skipUnless
 
 from wish_test.server import ServerTestCase
@@ -78,6 +81,16 @@ class IncrementalUpstream(Upstream):
                     for e in events:
                         if "response" in e:
                             e["response"]["conversation"] = {"id": body["conversation"]}
+            if getattr(self.server, "hold_stream", False):
+                self.server.hold_stream = False
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                self.wfile.write("".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events[:3]).encode())
+                self.wfile.flush()
+                self.server.sent.set()
+                self.server.release.wait(6)
+                return
             data = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events).encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -215,6 +228,36 @@ class IncrementalTests(ServerTestCase):
         self.assertNotIn("previous_response_id", bodies[2])
         self.assertIn("first-prompt", json.dumps(bodies[2]))
         self.assertIn("data:image/", json.dumps(bodies[2]))
+
+    def test_immediate_delivery_restarts_only_the_stream(self):
+        self.assertTrue(self.api("GET", "/api/version")["immediate_input"])
+        sid = self.session("openai_responses", "/responses", "responses", stream=True)
+        self.upstream.hold_stream = True
+        self.upstream.sent = threading.Event()
+        self.upstream.release = threading.Event()
+        self.addCleanup(self.upstream.release.set)
+        path = f"/api/sessions/{sid}"
+        self.api("POST", path + "/input", {"text": "initial"}, 202)
+        self.assertTrue(self.upstream.sent.wait(2))
+        self.api("POST", path + "/input", {"text": "ordinary"}, 202)
+        time.sleep(.15)
+        self.assertEqual(len(self.upstream.requests), 1)
+        correction = {"text": "correction", "mode": "immediate", "request_id": str(uuid.uuid4())}
+        receipt = self.api("POST", path + "/input", correction, 202)
+        self.assertEqual(receipt["entry"], self.api("POST", path + "/input", correction, 202)["entry"])
+        self.api("POST", path + "/input", dict(correction, mode="steer"), 409)
+        status = self.wait_finished(sid, drain_queue=True, timeout=3)["status"]
+        self.assertEqual(status["last_operation"]["outcome"], "Completed", status)
+        self.assertEqual(len(self.upstream.requests), 2)
+        body = self.upstream.requests[-1][1]
+        self.assertNotIn("previous_response_id", body)
+        wire = json.dumps(body["input"])
+        for item in ("initial", "answer", "ordinary", "correction"):
+            self.assertEqual(wire.count('"'+item+'"'), 1, wire)
+        self.assertLess(wire.index('"answer"'),wire.index('"correction"'))
+        for kind in ("ResponseInterrupted", "Finished", "ChatRunSettled"):
+            results = self.api("POST", path + "/history/query", {"filter": {"event_types": [kind]}, "page": {"limit": 20}})
+            self.assertEqual(len(results["items"]), 1, kind)
 
     def test_socket_stays_open_across_runs(self):
         sid = self.session("codex_responses", "/socket", "responses_websocket", stream=True)

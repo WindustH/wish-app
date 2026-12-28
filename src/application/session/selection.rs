@@ -53,6 +53,15 @@ impl SwitchingModel {
 }
 impl ModelCaller for SwitchingModel {
   type Stream = super::overload::TurnStream;
+  // A mutable upstream conversation may already contain this turn: never fork it
+  // by replaying a partial response. Those transports take the next boundary.
+  fn can_yield_generation(&self) -> bool {
+    use crate::protocol::model_use::incremental::IncrementalProtocol::*;
+    matches!(
+      self.current().incremental_protocol(true),
+      None | Some(Responses | ResponsesWebsocket | ArkResponses)
+    )
+  }
   fn get_model_use_protocol(&self) -> Option<ModelUseProtocol> {
     self.current().get_model_use_protocol()
   }

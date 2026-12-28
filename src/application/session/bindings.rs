@@ -101,7 +101,7 @@ impl SessionSlot {
     let mut bindings = self.bindings.lock().unwrap();
     for (mode, scope, id) in found {
       match mode {
-        InputMode::Steer => bindings.insert(scope, id),
+        InputMode::Steer | InputMode::Immediate => bindings.insert(scope, id),
         InputMode::Queue if Some(id) == expected.input_request_id => {
           bindings.queued = Some((scope, id))
         }

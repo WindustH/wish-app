@@ -90,7 +90,7 @@ pub struct Input {
   #[serde(default, skip_serializing)]
   pub request_id: Option<String>,
   // Omitted and explicit steer share the same request fingerprint as older clients.
-  #[serde(default, skip_serializing_if = "InputMode::is_steer")]
+  #[serde(default, skip_serializing_if = "InputMode::is_default")]
   pub mode: InputMode,
   pub text: String,
   #[serde(default)]
